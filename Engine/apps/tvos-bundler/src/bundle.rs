@@ -15,13 +15,18 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::{check, extract, sim, stage, util, xcode};
+use crate::{check, device, extract, sim, stage, util, xcode};
 
 /// What the command line asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Extract,
     Check,
+    Devices,
+    BuildDevice,
+    Install,
+    Logs,
+    RestoreSave,
     Stage,
     Xcode,
     Sim,
@@ -103,6 +108,14 @@ pub struct Options {
     pub platform_dir: Option<PathBuf>,
     /// An already-built static library; skips the `cargo build` of the Xcode step.
     pub staticlib: Option<PathBuf>,
+    /// The device build's output: the archive and the IPA (default `<game data>/Device`).
+    pub out: Option<PathBuf>,
+    /// The IPA to install (default `<out>/ProjectAvalanche.ipa`).
+    pub ipa: Option<PathBuf>,
+    /// Re-export the last archive instead of building (the 7-day renewal).
+    pub resign_only: bool,
+    /// `restore-save`'s backup folder.
+    pub from: Option<PathBuf>,
     /// Run `xcodebuild` in the Xcode step (`--no-build` clears it).
     pub build: bool,
 }
@@ -131,6 +144,10 @@ impl Options {
             game_args: Vec::new(),
             platform_dir: None,
             staticlib: None,
+            out: None,
+            ipa: None,
+            resign_only: false,
+            from: None,
             build: true,
         }
     }
@@ -138,6 +155,21 @@ impl Options {
     /// The generated Xcode project's folder.
     pub fn project_folder(&self) -> PathBuf {
         self.project_dir.clone().unwrap_or_else(|| self.stage.join("xcode"))
+    }
+
+    /// The device build's output folder.
+    pub fn device_folder(&self) -> PathBuf {
+        self.out.clone().unwrap_or_else(|| self.game_data.join("Device"))
+    }
+
+    /// The IPA the archive exports and `install` puts on the TV.
+    pub fn ipa_path(&self) -> PathBuf {
+        self.ipa.clone().unwrap_or_else(|| self.device_folder().join("ProjectAvalanche.ipa"))
+    }
+
+    /// The team: the one given, else the Mac's first Apple Development identity.
+    pub fn team_or_detect(&self) -> Result<String> {
+        self.team.clone().map_or_else(device::detect_team, Ok)
     }
 
     /// The demo folder: the one given, else `demos/S5/<timestamp>`.
@@ -246,6 +278,74 @@ impl Bundle {
                 out: o.data.clone(),
             })],
             Action::Check => vec![Step::Check(check::Check { data: o.data.clone() })],
+            Action::Devices => vec![Step::Devices(device::Devices)],
+            Action::BuildDevice => {
+                let mut steps = Vec::new();
+                if !is_extracted(&o.data) {
+                    let iso = o.iso.clone().context(
+                        "build-device needs --iso <path> the first time: the extraction in Extracted/ is missing or \
+                         unfinished",
+                    )?;
+                    steps.push(Step::Extract(extract::Extract { iso, out: o.data.clone() }));
+                } else {
+                    println!("using the extraction in {}", o.data.display());
+                }
+                steps.push(Step::Stage(stage::Stage {
+                    data: o.data.clone(),
+                    out: o.stage.clone(),
+                    lang: o.lang.clone(),
+                    fonts: o.fonts_folder()?,
+                }));
+                let team = o.team_or_detect()?;
+                steps.push(Step::Xcode(xcode::Xcode {
+                    stage: o.stage.clone(),
+                    config: Config::Device,
+                    bundle_id: o.resolved_bundle_id(),
+                    team: Some(team.clone()),
+                    package: o.package.clone(),
+                    project_dir: o.project_folder(),
+                    platform_dir: o.platform_folder()?,
+                    staticlib: o.staticlib.clone(),
+                    // The archive builds the app; a separate `xcodebuild build` would build it twice.
+                    build: false,
+                }));
+                steps.push(Step::Archive(device::Archive {
+                    project_dir: o.project_folder(),
+                    out: o.device_folder(),
+                    team,
+                    export_only: false,
+                }));
+                steps
+            }
+            Action::Install => {
+                let mut steps = Vec::new();
+                if o.resign_only {
+                    steps.push(Step::Archive(device::Archive {
+                        project_dir: o.project_folder(),
+                        out: o.device_folder(),
+                        team: o.team_or_detect()?,
+                        export_only: true,
+                    }));
+                }
+                steps.push(Step::Install(device::Install {
+                    device: o.device.clone().unwrap_or_default(),
+                    ipa: o.ipa_path(),
+                    bundle_id: o.resolved_bundle_id(),
+                    backup: Some(o.game_data.join("save-backups").join(util::timestamp())),
+                }));
+                steps
+            }
+            Action::Logs => vec![Step::Logs(device::Logs {
+                device: o.device.clone().unwrap_or_default(),
+                bundle_id: o.resolved_bundle_id(),
+                out: o.demo_folder(),
+                seconds: o.seconds,
+            })],
+            Action::RestoreSave => vec![Step::RestoreSave(device::RestoreSave {
+                device: o.device.clone().unwrap_or_default(),
+                bundle_id: o.resolved_bundle_id(),
+                from: o.from.clone().context("restore-save needs --from <backup folder>")?,
+            })],
             Action::Stage => vec![Step::Stage(stage::Stage {
                 data: o.data.clone(),
                 out: o.stage.clone(),
@@ -339,12 +439,19 @@ pub struct PlanContext {
     /// The built `.app`, set by the Xcode step.
     pub app: Option<PathBuf>,
     pub bundle_id: Option<String>,
+    /// The exported `.ipa`, set by the archive step.
+    pub ipa: Option<PathBuf>,
 }
 
 /// One thing to do.
 pub enum Step {
     Extract(extract::Extract),
     Check(check::Check),
+    Devices(device::Devices),
+    Archive(device::Archive),
+    Install(device::Install),
+    Logs(device::Logs),
+    RestoreSave(device::RestoreSave),
     Stage(stage::Stage),
     Xcode(xcode::Xcode),
     Sim(sim::Sim),
@@ -355,6 +462,11 @@ impl Step {
         match self {
             Step::Extract(step) => step.run(),
             Step::Check(step) => step.run(),
+            Step::Devices(step) => step.run(),
+            Step::Archive(step) => step.run(cx),
+            Step::Install(step) => step.run(),
+            Step::Logs(step) => step.run(),
+            Step::RestoreSave(step) => step.run(),
             Step::Stage(step) => step.run(),
             Step::Xcode(step) => step.run(cx),
             Step::Sim(step) => step.run(cx),
@@ -386,6 +498,11 @@ impl Step {
         match self {
             Step::Extract(_) => "extract",
             Step::Check(_) => "check",
+            Step::Devices(_) => "devices",
+            Step::Archive(_) => "archive",
+            Step::Install(_) => "install",
+            Step::Logs(_) => "logs",
+            Step::RestoreSave(_) => "restore-save",
             Step::Stage(_) => "stage",
             Step::Xcode(_) => "xcode",
             Step::Sim(_) => "sim",

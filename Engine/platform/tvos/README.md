@@ -64,9 +64,36 @@ tvos-bundler sim --seconds 30
 
 ## The Apple TV
 
-Slice S6 adds `devices`, `build-device` and `install` (signing with automatic provisioning through `xcrun devicectl`).
-Until then the Xcode project this tool generates is a normal Xcode project: open `Stage/xcode/ProjectAvalanche.xcodeproj`,
-pick the Apple TV as the run destination and press Run.
+Before the first device build:
+
+- On the TV: Settings > System > Developer > **Developer Mode** on, and the TV on the same network as the Mac (or on USB-C).
+- In Xcode: Window > Devices and Simulators shows the TV (pair it there if it does not), and an Apple ID is signed in
+  under Settings > Accounts with an Apple Development certificate (Manage Certificates).
+- The signing team is detected from the Mac's first Apple Development identity; pass `--team <ID>` to choose another.
+
+```sh
+# the paired Apple TVs (name, UDID, model, tvOS version, connection)
+tvos-bundler devices
+
+# the ISO to a signed IPA: extract when needed, stage, archive, export
+tvos-bundler build-device --iso "$AVALANCHE_GAME_DATA/ssx.iso"
+# -> Game-Data/Device/ProjectAvalanche.ipa and ProjectAvalanche.xcarchive
+
+# the save is copied to Game-Data/save-backups/<timestamp>/ first, then the app is installed and launched
+tvos-bundler install --device "Living Room"
+
+# console for two minutes, then the system's crash logs (a JetsamEvent is a memory kill)
+tvos-bundler logs --seconds 120
+
+# put a backed-up save back
+tvos-bundler restore-save --from "$AVALANCHE_GAME_DATA/save-backups/2026-11-18T14-30-00Z"
+```
+
+A free Apple ID's install expires after **7 days**: run `tvos-bundler install --resign-only`, which re-exports and
+re-signs the last archive without rebuilding it.
+
+The generated project is a normal Xcode project too: open `Stage/xcode/ProjectAvalanche.xcodeproj`, pick the Apple TV
+as the run destination and press Run.
 
 ## Notes
 
