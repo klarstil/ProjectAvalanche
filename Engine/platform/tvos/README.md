@@ -55,7 +55,8 @@ tvos-bundler sim --seconds 90 -- --boot-movie skip --launch exp_alps_grandgollia
 
 The scripts `scripts/build-sim.sh` and `scripts/sim-demo.sh` are thin wrappers around the same commands.
 
-Until the game's own tvOS entry point lands (slice S4), build the smoke app instead:
+The game is what `build-sim` and `xcode` build by default (`--package avalanche-game`). The platform smoke app — a lit
+cube, the Metal adapter report, a 440 Hz tone and the gamepad log — is still there to check the shell on its own:
 
 ```sh
 tvos-bundler xcode --config sim --package tvos-smoke
