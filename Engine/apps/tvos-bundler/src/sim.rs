@@ -111,6 +111,11 @@ impl Sim {
         if let Some(line) = panic {
             bail!("the app panicked: {line}\nfull console: {}", log_path.display());
         }
+        // `tvos.rs` prints a fatal startup failure as a bare `error: …` (and `simctl` still reports 0), so a run that
+        // never reached Bevy would otherwise read "exited cleanly".
+        if let Some(line) = log_text.lines().find(|line| line.starts_with("error: ")) {
+            bail!("the app failed to start: {line}\nfull console: {}", log_path.display());
+        }
         if !status.success() {
             bail!("the app exited with {status}\nfull console: {}", log_path.display());
         }
