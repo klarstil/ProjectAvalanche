@@ -24,7 +24,6 @@ ssx-movie.workspace = true
 ssx-discord.workspace = true
 ssx-formats.workspace = true
 ssx-lua.workspace = true
-bevy = { workspace = true, features = ["default"] }
 winit.workspace = true
 cpal.workspace = true
 anyhow.workspace = true
@@ -43,6 +42,47 @@ ssx-net-proto = { workspace = true, optional = true }
 ssx-net-join = { workspace = true, optional = true }
 ssx-gameplay = { workspace = true, optional = true }
 ssx-script = { workspace = true, optional = true }
+# The base entry stays in `[dependencies]`: Bevy's derive macros (`ExtractComponent`, `Resource`) look the crate up
+# there (`bevy_macro_utils`), and a target-only entry hides it from them. The target tables below add the features.
+bevy.workspace = true
+
+# Project Avalanche tvOS patch S4: Bevy's features are explicit on tvOS. `default` pulls `default_platform`, whose
+# x11/wayland/bevy_clipboard/sysinfo/custom_cursor parts do not exist there, and `audio`, whose plugin the game never
+# uses (its own mixer is cpal). The desktop build keeps Bevy's defaults.
+[target.'cfg(not(target_os = "tvos"))'.dependencies]
+bevy = { workspace = true, features = ["default"] }
+# rav1d's ARM assembly does not build for tvOS (its `asm-offsets.h` is not generated for the target), and mod movies
+# are out of scope there. `ssx-movie`'s default features no longer carry `asm`; the desktop build asks for it here.
+ssx-movie = { workspace = true, features = ["asm"] }
+
+[target.'cfg(target_os = "tvos")'.dependencies]
+bevy = { workspace = true, features = [
+    # `default_app`
+    "async_executor",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_state",
+    "reflect_auto_register",
+    # `default_platform`, minus x11, wayland, bevy_clipboard, sysinfo_plugin, webgl2 and custom_cursor
+    "std",
+    "bevy_gilrs",
+    "bevy_winit",
+    "default_font",
+    "multi_threaded",
+    # `2d`, `3d` and `ui`, minus `default_platform`
+    "2d_bevy_render",
+    "3d_bevy_render",
+    "ui_api",
+    "ui_bevy_render",
+    "scene",
+    "picking",
+    "bevy_ui_widgets",
+    # image formats and tonemapping
+    "tonemapping_luts",
+    "png",
+    "hdr",
+    "zstd_rust",
+] }
 
 [dev-dependencies]
 ssx-core = { workspace = true, features = ["dev-master"] }

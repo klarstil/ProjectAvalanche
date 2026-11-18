@@ -23,6 +23,9 @@ impl Scheduling {
     }
 }
 
+// Project Avalanche tvOS patch S4: on macOS and tvOS the cfg'd calls below are the whole body, so the early return is
+// the last thing there (clippy's needless_return); on Linux and Windows it guards them.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(clippy::needless_return))]
 pub(crate) fn raise_file_thread() {
     static RAISED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if RAISED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -43,12 +46,13 @@ pub(super) struct Promotion {
 
 impl Promotion {
     pub(super) fn start(scheduling: Scheduling) -> Self {
-        let audio = scheduling == Scheduling::Audio;
+        // Underscored: neither field exists on macOS/tvOS, where the variable is unused.
+        let _audio = scheduling == Scheduling::Audio;
         Self {
             #[cfg(target_os = "linux")]
-            grant: audio.then(linux::promote).flatten(),
+            grant: _audio.then(linux::promote).flatten(),
             #[cfg(windows)]
-            _mmcss: audio.then(windows::promote).flatten(),
+            _mmcss: _audio.then(windows::promote).flatten(),
         }
     }
 

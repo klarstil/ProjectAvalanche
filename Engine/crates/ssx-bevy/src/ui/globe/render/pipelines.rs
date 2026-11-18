@@ -505,12 +505,12 @@ pub(super) fn init(
         border_trilinear: image_sampler(
             ImageSamplerDescriptor {
                 label: Some("ssx_globe_border".into()),
-                address_mode_u: ImageAddressMode::ClampToBorder,
-                address_mode_v: ImageAddressMode::ClampToBorder,
+                address_mode_u: border_mode(),
+                address_mode_v: border_mode(),
                 mag_filter: linear,
                 min_filter: linear,
                 mipmap_filter: linear,
-                border_color: Some(ImageSamplerBorderColor::TransparentBlack),
+                border_color: border_color(),
                 ..default()
             },
             &device,
@@ -519,11 +519,11 @@ pub(super) fn init(
             ImageSamplerDescriptor {
                 label: Some("ssx_globe_sky_cloud".into()),
                 address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::ClampToBorder,
+                address_mode_v: border_mode(),
                 mag_filter: linear,
                 min_filter: linear,
                 mipmap_filter: ImageFilterMode::Nearest,
-                border_color: Some(ImageSamplerBorderColor::TransparentBlack),
+                border_color: border_color(),
                 ..default()
             },
             &device,
@@ -535,4 +535,14 @@ pub(super) fn init(
         post: shaders.post.clone(),
         fade_shader: shaders.fade.clone(),
     });
+}
+
+// PORT(choice): the globe's border samplers clamp to the edge on tvOS: its Metal has no
+// `ADDRESS_MODE_CLAMP_TO_BORDER` (see `shell/level.rs`), and the console's border is transparent black.
+fn border_mode() -> ImageAddressMode {
+    if cfg!(target_os = "tvos") { ImageAddressMode::ClampToEdge } else { ImageAddressMode::ClampToBorder }
+}
+
+fn border_color() -> Option<ImageSamplerBorderColor> {
+    if cfg!(target_os = "tvos") { None } else { Some(ImageSamplerBorderColor::TransparentBlack) }
 }

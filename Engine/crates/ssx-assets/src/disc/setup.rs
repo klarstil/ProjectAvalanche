@@ -46,6 +46,13 @@ pub fn app_dir() -> PathBuf {
     if let Some(home) = env("PROJECT_AVALANCHE_HOME") {
         return home;
     }
+    // Project Avalanche tvOS patch S4: tvOS has no XDG and no Application Support; the app's writable home is
+    // Library/Caches (plan D9), which the app shell's entry point also sets PROJECT_AVALANCHE_HOME to. This branch is
+    // the fallback for a caller that arrives without it.
+    if cfg!(target_os = "tvos") {
+        let home = env("HOME").unwrap_or_else(std::env::temp_dir);
+        return home.join("Library").join("Caches").join("ProjectAvalanche");
+    }
     if cfg!(windows) {
         let base = env("LOCALAPPDATA").or_else(|| env("USERPROFILE").map(|h| h.join("AppData").join("Local")));
         return base.unwrap_or_else(|| PathBuf::from(".")).join("Project Avalanche");

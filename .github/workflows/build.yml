@@ -74,7 +74,7 @@ jobs:
   ci-ok:
     name: CI
     if: always() && github.ref_type != 'tag'
-    needs: [changes, check, windows, windows-server, windows-package, windows-tests, linux, server-headless]
+    needs: [changes, check, tvos, windows, windows-server, windows-package, windows-tests, linux, server-headless]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # this job checks out nothing; the workflow's Engine working directory does not exist here
@@ -153,6 +153,36 @@ jobs:
   # The three Windows jobs run side by side: the game's build and package, the dedicated server's, and the tests (the
   # movie decoder's sandbox, the crash-safe writes), which need neither build and report within minutes. In each job a
   # check runs when what it reads was built, whatever an earlier check said, so one run shows every failure.
+  tvos:
+    name: tvOS compile (macOS)
+    needs: changes
+    # The same fast gate as `check`: a tvOS build needs the macOS runner, so it runs where the code changed rather than
+    # in the Windows/Linux snapshot matrix.
+    if: |
+      github.ref_type != 'tag' &&
+      (github.event_name == 'push' ||
+       github.event_name == 'merge_group' ||
+       github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.draft == false &&
+        needs.changes.outputs.code == 'true'))
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain and the tvOS targets
+        # The version Engine/rust-toolchain.toml names; the targets it lists are added by rustup.
+        run: rustup toolchain install && rustup target add aarch64-apple-tvos aarch64-apple-tvos-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Engine
+          cache-on-failure: true
+      # The plan's gate: the game with the tvOS features (no online play, no mod scripts), and the platform smoke app.
+      - name: Clippy (the game, tvOS Simulator)
+        run: cargo clippy -p avalanche-game --no-default-features --target aarch64-apple-tvos-sim -- -D warnings
+      - name: Clippy (the smoke app, tvOS Simulator)
+        run: cargo clippy -p tvos-smoke --target aarch64-apple-tvos-sim -- -D warnings
+
   windows:
     name: Windows build (launcher + game)
     if: |

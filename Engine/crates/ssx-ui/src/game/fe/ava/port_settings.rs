@@ -326,15 +326,10 @@ pub enum Page {
 impl Page {
     pub fn items(self) -> &'static [Item] {
         match self {
-            Page::Display => &[
-                Item::WindowMode,
-                Item::RenderResolution,
-                Item::Subdivide,
-                Item::Shading,
-                Item::Vsync,
-                Item::Objects,
-                Item::Wireframe,
-            ],
+            // Project Avalanche tvOS patch S4: the app has one window, at the screen's size; there is no windowed /
+            // fullscreen / borderless choice to offer.
+            Page::Display if cfg!(target_os = "tvos") => &DISPLAY_ITEMS_TVOS,
+            Page::Display => &DISPLAY_ITEMS,
             Page::Effects => &[Item::Particles, Item::SnowTracks, Item::LocalLights, Item::Post, Item::Sky],
             Page::Sound => &[Item::Music, Item::MusicVolume, Item::Sfx, Item::SfxVolume],
             Page::Movies => &[Item::RangeMovies, Item::BootMovie],
@@ -344,6 +339,18 @@ impl Page {
         }
     }
 }
+
+const DISPLAY_ITEMS: [Item; 7] = [
+    Item::WindowMode,
+    Item::RenderResolution,
+    Item::Subdivide,
+    Item::Shading,
+    Item::Vsync,
+    Item::Objects,
+    Item::Wireframe,
+];
+const DISPLAY_ITEMS_TVOS: [Item; 6] =
+    [Item::RenderResolution, Item::Subdivide, Item::Shading, Item::Vsync, Item::Objects, Item::Wireframe];
 
 #[cfg(feature = "net")]
 const NET_ITEMS: [Item; 3] = [Item::DownloadLimit, Item::ResourceCache, Item::ServerScripts];
