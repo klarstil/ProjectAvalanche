@@ -158,14 +158,32 @@ pub struct PerfPlugin {
 
 impl PerfPlugin {
     pub fn from_env() -> Option<PerfPlugin> {
-        let out = std::env::var_os("SSX_PERF").filter(|v| !v.is_empty())?;
+        let out = perf_path()?;
         let window = std::env::var("SSX_PERF_WINDOW").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
-        Some(PerfPlugin { out: out.into(), window })
+        Some(PerfPlugin { out, window })
     }
+}
+
+/// The perf file: `SSX_PERF_DIR` names a folder (`perf.tsv` inside it), `SSX_PERF` the file itself.
+///
+/// A relative folder is resolved under the app's writable home (`ssx_assets::setup::app_dir`, which the tvOS entry
+/// point sets to `<Caches>/ProjectAvalanche` before Bevy starts), so a bundler run can ask for `perf` and the app —
+/// not the Mac — decides where the read-only bundle's neighbour is.
+fn perf_path() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("SSX_PERF_DIR").filter(|v| !v.is_empty()) {
+        let dir = PathBuf::from(dir);
+        let dir = if dir.is_absolute() { dir } else { ssx_assets::setup::app_dir().join(dir) };
+        return Some(dir.join("perf.tsv"));
+    }
+    std::env::var_os("SSX_PERF").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 impl Plugin for PerfPlugin {
     fn build(&self, app: &mut App) {
+        // `SSX_PERF_DIR` names a folder that may not exist yet (`perf/` in the app's Caches).
+        if let Some(parent) = self.out.parent() {
+            std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("SSX_PERF {}: {e}", parent.display()));
+        }
         let file = std::fs::File::create(&self.out).unwrap_or_else(|e| panic!("SSX_PERF {}: {e}", self.out.display()));
         let shared = PerfShared(Arc::default());
         if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
@@ -187,7 +205,7 @@ impl Plugin for PerfPlugin {
             header: false,
             exit: std::env::var("SSX_PERF_EXIT").ok().and_then(|v| v.parse().ok()),
             hitch_ms: std::env::var("SSX_PERF_HITCH").ok().and_then(|v| v.parse().ok()).unwrap_or(50.0),
-            hitches: std::fs::File::create(self.out.with_extension("hitches.tsv")).ok().map(|f| {
+            hitches: std::fs::File::create(self.out.with_file_name("hitches.tsv")).ok().map(|f| {
                 let mut w = std::io::BufWriter::new(f);
                 let _ = writeln!(
                     w,
@@ -202,7 +220,7 @@ impl Plugin for PerfPlugin {
         .add_systems(PerfFrameEnd, frame_end)
         .add_systems(Startup, (window_size, continuous));
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
-        let pipeline_log = std::fs::File::create(self.out.with_extension("pipelines.tsv")).ok().map(|f| {
+        let pipeline_log = std::fs::File::create(self.out.with_file_name("pipelines.tsv")).ok().map(|f| {
             let mut w = std::io::BufWriter::new(f);
             let _ = writeln!(w, "id\tasked_s\tcreated_s\twait_ms\tlabel\tdetail");
             w

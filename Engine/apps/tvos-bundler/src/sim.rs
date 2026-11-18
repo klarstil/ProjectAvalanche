@@ -36,6 +36,8 @@ pub struct Sim {
     pub device: Option<String>,
     /// The app's own arguments (after `--`).
     pub args: Vec<String>,
+    /// Set `SSX_PERF_DIR` and copy `perf.tsv` / `hitches.tsv` / `pipelines.tsv` out of the app's container.
+    pub perf: bool,
 }
 
 impl Sim {
@@ -61,8 +63,12 @@ impl Sim {
 
         let log_path = self.out.join("console.log");
         let log = File::create(&log_path).with_context(|| format!("creating {}", log_path.display()))?;
+        let budget = self.seconds.unwrap_or(DEFAULT_SECONDS);
         let video = record_video(&device.udid, &self.out.join("run.mp4"));
-        let mut child = match launch(&device.udid, &bundle_id, &self.args, log) {
+        // The perf run exits itself a little before the harness's budget, so the last window is written and the
+        // console bridge ends cleanly instead of being terminated mid-write.
+        let perf_exit = self.perf.then(|| budget.saturating_sub(2).max(5));
+        let mut child = match launch(&device.udid, &bundle_id, &self.args, log, perf_exit) {
             Ok(child) => child,
             Err(e) => {
                 stop_video(video);
@@ -77,7 +83,6 @@ impl Sim {
             log_path.display()
         );
 
-        let budget = self.seconds.unwrap_or(DEFAULT_SECONDS);
         let marks = marks(budget);
         if !marks.is_empty() {
             println!("sim: screenshots at {}s", marks.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));
@@ -112,6 +117,12 @@ impl Sim {
         }
         let status = child.wait().context("waiting for the app")?;
         stop_video(video);
+        if self.perf {
+            // The app writes into its own container; a failed copy must not hide the run's other evidence.
+            if let Err(e) = copy_perf(&device.udid, &bundle_id, &self.out) {
+                println!("sim: the perf files were not copied out ({e:#})");
+            }
+        }
         println!("sim: console log {} ({} bytes)", log_path.display(), fs::metadata(&log_path).map_or(0, |m| m.len()));
 
         let log_text = fs::read_to_string(&log_path).unwrap_or_default();
@@ -323,8 +334,13 @@ fn install(udid: &str, app: &Path) -> Result<()> {
     Ok(())
 }
 
-fn launch(udid: &str, bundle_id: &str, args: &[String], log: File) -> Result<Child> {
+fn launch(udid: &str, bundle_id: &str, args: &[String], log: File, perf_exit: Option<u64>) -> Result<Child> {
     let mut command = Command::new(simctl());
+    if let Some(exit) = perf_exit {
+        command.env("SIMCTL_CHILD_SSX_PERF_DIR", "perf");
+        command.env("SIMCTL_CHILD_SSX_PERF_EXIT", exit.to_string());
+        command.env("SIMCTL_CHILD_SSX_PERF_WINDOW", "2");
+    }
     command
         .args(simctl_args(&[os("launch"), os("--console-pty"), os(udid), os(bundle_id)]))
         .args(args)
@@ -332,6 +348,30 @@ fn launch(udid: &str, bundle_id: &str, args: &[String], log: File) -> Result<Chi
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
     command.spawn().with_context(|| format!("launching {bundle_id}"))
+}
+
+/// Copies the perf folder out of the app's data container into the run folder (next to `console.log`).
+fn copy_perf(udid: &str, bundle_id: &str, out: &Path) -> Result<()> {
+    let container = simctl_capture(&[os("get_app_container"), os(udid), os(bundle_id), os("data")])?;
+    let container = container.trim();
+    if container.is_empty() {
+        bail!("simctl get_app_container printed nothing");
+    }
+    let dir = Path::new(container).join("Library/Caches/ProjectAvalanche/perf");
+    let mut copied = 0;
+    for name in ["perf.tsv", "hitches.tsv", "pipelines.tsv"] {
+        let source = dir.join(name);
+        if source.is_file() {
+            let destination = out.join(name);
+            fs::copy(&source, &destination).with_context(|| format!("copying {}", source.display()))?;
+            println!("sim: perf {}", destination.display());
+            copied += 1;
+        }
+    }
+    if copied == 0 {
+        println!("sim: no perf files in {} (did the app start?)", dir.display());
+    }
+    Ok(())
 }
 
 fn screenshot(udid: &str, path: &Path) -> Result<()> {

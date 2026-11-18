@@ -336,6 +336,8 @@ pub struct Logs {
     pub bundle_id: String,
     pub out: PathBuf,
     pub seconds: Option<u64>,
+    /// Set `SSX_PERF_DIR` and copy the perf tables out of the app's container.
+    pub perf: bool,
 }
 
 impl Logs {
@@ -351,7 +353,14 @@ impl Logs {
             device.describe(),
             log_path.display()
         );
-        let mut child = std::process::Command::new("xcrun")
+        let perf_exit = self.perf.then(|| budget.saturating_sub(2).max(5));
+        let mut command = std::process::Command::new("xcrun");
+        if let Some(exit) = perf_exit {
+            command.env("DEVICECTL_CHILD_SSX_PERF_DIR", "perf");
+            command.env("DEVICECTL_CHILD_SSX_PERF_EXIT", exit.to_string());
+            command.env("DEVICECTL_CHILD_SSX_PERF_WINDOW", "2");
+        }
+        let mut child = command
             .args([
                 os("devicectl"),
                 os("device"),
@@ -380,6 +389,11 @@ impl Logs {
             let _ = child.kill();
         }
         let _ = child.wait();
+        if self.perf {
+            if let Err(e) = copy_perf(&device, &self.bundle_id, &self.out) {
+                println!("note: the perf files were not copied out ({e:#})");
+            }
+        }
 
         // The crash logs hold a JetsamEvent when tvOS killed the app for memory (plan S7).
         let crash_dir = self.out.join("crashlogs");
@@ -403,6 +417,30 @@ impl Logs {
         }
         Ok(())
     }
+}
+
+/// Copies the app's perf folder out of its container into the run folder.
+fn copy_perf(device: &Device, bundle_id: &str, out: &Path) -> Result<()> {
+    let result = devicectl(&[
+        os("device"),
+        os("copy"),
+        os("from"),
+        os("--device"),
+        os(device.udid.clone()),
+        os("--domain-type"),
+        os("appData"),
+        os("--domain-identifier"),
+        os(bundle_id),
+        os("--source"),
+        os("Library/Caches/ProjectAvalanche/perf"),
+        os("--destination"),
+        out.as_os_str().to_os_string(),
+    ]);
+    match result {
+        Ok(()) => println!("the perf tables are in {}", out.display()),
+        Err(e) => println!("note: no perf tables to fetch ({e})"),
+    }
+    Ok(())
 }
 
 /// `restore-save`: puts a backed-up save folder back into the app's container.

@@ -123,6 +123,9 @@ enum Command {
         /// How long the console is captured, in seconds (default 60).
         #[arg(long, value_name = "N")]
         seconds: Option<u64>,
+        /// Collect the perf tables (`perf.tsv`, `hitches.tsv`, `pipelines.tsv`) beside `console.log`.
+        #[arg(long)]
+        perf: bool,
     },
     /// Put a backed-up save folder back into the app's container.
     RestoreSave {
@@ -200,6 +203,9 @@ enum Command {
         /// The stage root, for the default `.app`.
         #[arg(long, value_name = "DIR")]
         stage: Option<PathBuf>,
+        /// Collect the perf tables (`perf.tsv`, `hitches.tsv`, `pipelines.tsv`) beside `console.log`.
+        #[arg(long)]
+        perf: bool,
         /// The game's own arguments, after `--`.
         #[arg(last = true)]
         args: Vec<String>,
@@ -249,6 +255,9 @@ enum Command {
         /// The Simulator's name or UDID (default the newest tvOS runtime, then the newest Apple TV 4K generation).
         #[arg(long, value_name = "NAME")]
         device: Option<String>,
+        /// Collect the perf tables (`perf.tsv`, `hitches.tsv`, `pipelines.tsv`) beside `console.log`.
+        #[arg(long)]
+        perf: bool,
         /// The game's own arguments, after `--`.
         #[arg(last = true)]
         args: Vec<String>,
@@ -302,12 +311,13 @@ fn options(command: Command) -> Options {
             o.team = team;
             o
         }
-        Command::Logs { device, bundle_id, demo, seconds } => {
+        Command::Logs { device, bundle_id, demo, seconds, perf } => {
             let mut o = Options::new(Action::Logs);
             o.device = device;
             o.bundle_id = bundle_id;
             o.demo = demo;
             o.seconds = seconds;
+            o.perf = perf;
             o
         }
         Command::RestoreSave { device, bundle_id, from } => {
@@ -351,13 +361,14 @@ fn options(command: Command) -> Options {
             o.build = !no_build;
             o
         }
-        Command::Sim { app, bundle_id, demo, seconds, device, stage, args } => {
+        Command::Sim { app, bundle_id, demo, seconds, device, stage, perf, args } => {
             let mut o = Options::new(Action::Sim);
             o.app = app;
             o.bundle_id = bundle_id;
             o.demo = demo;
             o.seconds = seconds;
             o.device = device;
+            o.perf = perf;
             if let Some(stage) = stage {
                 o.stage = stage;
             }
@@ -374,7 +385,7 @@ fn options(command: Command) -> Options {
             o.game_args = args;
             o
         }
-        Command::BuildSim { iso, data, stage, demo, lang, bundle_id, team, package, seconds, device, args } => {
+        Command::BuildSim { iso, data, stage, demo, lang, bundle_id, team, package, seconds, device, perf, args } => {
             let mut o = Options::new(Action::BuildSim);
             o.iso = iso;
             if let Some(data) = data {
@@ -390,6 +401,7 @@ fn options(command: Command) -> Options {
             o.package = package;
             o.seconds = seconds;
             o.device = device;
+            o.perf = perf;
             o.game_args = args;
             o
         }

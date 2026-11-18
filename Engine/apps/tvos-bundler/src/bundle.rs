@@ -104,6 +104,8 @@ pub struct Options {
     pub app: Option<PathBuf>,
     /// Arguments after `--`, passed to the app (the game's own test flags).
     pub game_args: Vec<String>,
+    /// Set `SSX_PERF_DIR` and collect `perf.tsv` / `hitches.tsv` / `pipelines.tsv` beside `console.log`.
+    pub perf: bool,
     /// `Engine/platform/tvos`; default this checkout's.
     pub platform_dir: Option<PathBuf>,
     /// An already-built static library; skips the `cargo build` of the Xcode step.
@@ -142,6 +144,7 @@ impl Options {
             device: None,
             app: None,
             game_args: Vec::new(),
+            perf: false,
             platform_dir: None,
             staticlib: None,
             out: None,
@@ -340,6 +343,7 @@ impl Bundle {
                 bundle_id: o.resolved_bundle_id(),
                 out: o.demo_folder(),
                 seconds: o.seconds,
+                perf: o.perf,
             })],
             Action::RestoreSave => vec![Step::RestoreSave(device::RestoreSave {
                 device: o.device.clone().unwrap_or_default(),
@@ -370,6 +374,7 @@ impl Bundle {
                 seconds: o.seconds,
                 device: o.device.clone(),
                 args: o.game_args.clone(),
+                perf: o.perf,
             })],
             Action::BuildSim => {
                 let mut steps = Vec::new();
@@ -424,6 +429,7 @@ impl Bundle {
             seconds: o.seconds,
             device: o.device.clone(),
             args: o.game_args.clone(),
+            perf: o.perf,
         })
     }
 }
