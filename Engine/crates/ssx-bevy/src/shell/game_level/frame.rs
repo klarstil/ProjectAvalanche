@@ -25,6 +25,7 @@ const DRAWN_FRAMES: u32 = 20;
 pub fn level_frame(
     mut commands: Commands,
     time: Res<Time>,
+    real: Res<Time<Real>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     (pads, slots): (Query<(Entity, &Gamepad)>, Res<game_mode::PadSlots>),
     level: Option<ResMut<LevelGame>>,
@@ -82,7 +83,8 @@ pub fn level_frame(
     }
     let secs = ride.seconds();
     l.ride_seconds = secs;
-    l.frame_ms.push(dt * 1000.0);
+    // `Time<Real>`: `time` above is the virtual clock (the ride can pause it), and the report is about the frame.
+    l.frame_ms.push(real.delta_secs_f64() * 1000.0);
     if secs >= l.next_log {
         let n = l.frame_ms.len().min(300);
         let recent = &l.frame_ms[l.frame_ms.len() - n..];
