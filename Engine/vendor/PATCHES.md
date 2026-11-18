@@ -48,6 +48,13 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `rav1d` 1.1.0 | T17, T18 |
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24 |
 | `gilrs-core` 0.6.8 | T21 |
+| `winit` 0.30.13 | T25, T26 |
+| `bevy_render` 0.20.0 | T27 |
+| `bevy_core_pipeline` 0.20.0 | T28 |
+| `bevy_asset` 0.20.0 | T29 |
+| `bevy_log` 0.20.0 | T30 |
+| `bevy_winit` 0.20.0 | T31 |
+| `nix` 0.31.3 | T38 |
 
 ## T1 — fragment reassembly is bounded (`lightyear_transport`)
 
@@ -564,3 +571,107 @@ decoder's pictures are the unpatched one's to the byte: the 65 s 1080p M-D9 movi
 threads) and the template's movie hash the same without the assembly, with it on the published crate (`bitdepth_16`),
 and with it on the patched one; the decoder's sandbox proof and its system-call list pass unchanged (`content.md`
 §20.9, §20.13).
+
+## T25 — winit builds its UIKit backend for tvOS (`winit`, vendored for it)
+
+**Why.** winit 0.30.13's `build.rs` gated its UIKit backend on `target_os = "ios"` only; tvOS hit the
+`compile_error!` in `platform_impl/mod.rs:68-78`. The game needs a window on tvOS for Bevy's rendering.
+
+**What.**
+- `build.rs`: `ios_platform` alias includes `target_os = "tvos"`; `apple` alias includes tvOS.
+- `Cargo.toml`: all `target_os = "ios"` target-dependency tables changed to `any(target_os = "ios", target_os = "tvos")`;
+  every `not(any(... target_os = "ios" ...))` exclusion list gains `target_os = "tvos"`; the softbuffer dev-dep also
+  excludes tvOS.
+- `view_controller.rs`: the view controller's iOS-only properties (status bar, home indicator, screen-edge gestures,
+  interface orientation) are gated behind `#[cfg(not(target_os = "tvos"))]` with tvOS no-ops. The `UIDevice`/`UIUserInterfaceIdiom`
+  import is iOS-only.
+- `view.rs`: all gesture recognisers (`UIPinchGestureRecognizer`, `UIRotationGestureRecognizer`, `UIPanGestureRecognizer`,
+  `UITapGestureRecognizer`), touch handling, force touch, keyboard/text input (`UIKeyInput`, `UITextInputTraits`) are
+  gated behind `#[cfg(not(target_os = "tvos"))]`. The tvOS view has no touch or keyboard support.
+- `window.rs`: `UIScreenOverscanCompensation` and `UIScreenMode`/`setCurrentMode` are gated; the `safe_area_screen_space`
+  method's iOS-only status-bar fallback path is excluded on tvOS, which always has `safeAreaInsets`.
+- `event_loop.rs`: unchanged (UIDevice.userInterfaceIdiom returns TV on tvOS; the notification observers are the same).
+- `monitor.rs`: unchanged (UIScreenMode is present on tvOS as a no-op API).
+- `app_state.rs`: unchanged (force touch capability is gated at the call site in view.rs).
+- The `compile_error!` in `platform_impl/mod.rs:68-78` no longer fires for tvOS because `ios_platform` is now true.
+
+Every patched spot carries a `Project Avalanche patch T25` comment.
+
+## T26 — winit view controller on tvOS subclasses GCEventViewController (`winit`, vendored for it)
+
+**Why.** On tvOS, the Siri Remote's Menu button (and the Xbox controller's B button) normally exit the app.
+tvOS apps must use a `GCEventViewController` with `controllerUserInteractionEnabled = false` to consume the Menu
+button, so the game handles B itself. The TV button on the Siri Remote still exits.
+
+**What.**
+- `view_controller.rs`: on tvOS, `WinitViewController` inherits from `GCEventViewController` instead of `UIViewController`;
+  the superclass is a cfg'd type alias so one `declare_class!` serves both platforms (`declare_class!` takes one
+  `#[inherits]` attribute and no second `#[cfg]` beside it). The `new` method sets
+  `controllerUserInteractionEnabled = false` with `msg_send!`.
+- The `GCEventViewController` binding is declared in `view_controller.rs` with `extern_class!` rather than taken from
+  `objc2-game-controller` 0.2.2: that crate only binds the **macOS** class (an `NSViewController`), while the tvOS one
+  is a `UIViewController` subclass. There is no extra dependency; the app project links `GameController.framework`.
+- `view.rs`: `UICoordinateSpace` stays imported on tvOS (`layoutSubviews` converts the window bounds through it).
+
+## T27 — bevy_render cfg extended to tvOS (`bevy_render`, vendored for it)
+
+**Why.** Three places in bevy_render gate Apple-specific behaviour on `target_os = "ios"` or
+`target_os = "macos"`; tvOS needs the same behaviour.
+
+**What.**
+- `view/window/mod.rs:372`: the `NonSendMarker` that keeps `create_surfaces` on the main thread now also applies to tvOS
+  (`any(target_os = "macos", target_os = "ios", target_os = "tvos")`).
+- `render_resource/bindless.rs:24,31`: the Apple bindless slab resource limit of 64 now also applies to tvOS.
+- No other `"ios"` references in bevy_render needed tvOS; a grep for `"ios"` found only shader-related iOS-only
+  paths that are not relevant to tvOS.
+
+## T28 — bevy_core_pipeline Metal workaround extended to tvOS (`bevy_core_pipeline`, vendored for it)
+
+**Why.** `upscaling/node.rs:79` has a Metal uninitialised-drawable (magenta screen) workaround gated on
+`target_os = "macos"` or `"ios"`. tvOS uses Metal and needs the same workaround.
+
+**What.**
+- `upscaling/node.rs:79`: the `begin_render_pass` call now also applies to tvOS.
+- No other `"ios"` references in bevy_core_pipeline needed tvOS.
+
+## T29 — bevy_asset Darwin open-file limiter extended to tvOS (`bevy_asset`, vendored for it)
+
+**Why.** `io/file/file_asset.rs:32,34` sets the open-file semaphore to 128 on macOS/iOS (Darwin kernel limit / 2).
+tvOS has the same kernel and needs the same limit.
+
+**What.**
+- `io/file/file_asset.rs:32`: the `#[cfg(any(target_os = "macos", target_os = "ios"))]` now includes tvOS;
+  the `not(any(...))` exclusion also excludes tvOS.
+
+## T30 — bevy_log tracing-oslog and non-Apple path extended to tvOS (`bevy_log`, vendored for it)
+
+**Why.** `lib.rs:330` gates the standard tracing subscriber path on `not(target_os = "ios")` because iOS uses
+`tracing-oslog` instead. tvOS also needs the oslog path and must skip the standard path.
+
+**What.**
+- `lib.rs:330`: the cfg gate now reads `not(any(target_os = "ios", target_os = "tvos"))`.
+- `lib.rs:396`: the `tracing-oslog` subscriber now also installs on tvOS (`any(target_os = "ios", target_os = "tvos")`).
+- `Cargo.toml:99`: the `tracing-oslog` target dep now also applies to tvOS.
+
+## T31 — bevy_winit no-is_visible gating extended to tvOS (`bevy_winit`, vendored for it)
+
+**Why.** `state.rs:698` excludes iOS (along with wasm and Android) from the `is_visible` check that drives
+render throttling. tvOS, like iOS, has no reliable window visibility API through winit.
+
+**What.**
+- `state.rs:698`: `target_os = "tvos"` added to the `not(any(...))` exclusion list.
+- The other `ios` blocks in bevy_winit (`winit_windows.rs:149`, `system.rs:39,113,551`, `converters.rs:14,744`) are
+  iOS-only UI concerns (gestures, home indicator, status bar) and stay ios-only per the plan.
+
+## T38 — nix drops fork and exec on tvOS (`nix`, vendored for it)
+
+**Why.** Bevy's `bevy_app` pulls `ctrlc` on every non-wasm target for Ctrl-C handling; `ctrlc` 3.5.2 pulls `nix` 0.31.3
+with the `signal` feature (which enables `process`). nix's `fork` and `execv`/`execve`/`execvp`/`execvpe`/`execveat`
+call `libc::fork`/`libc::exec*` unconditionally, and Apple's tvOS SDK has no `fork(2)` or `exec(3)` — libc omits them,
+as it does for iOS. The tvOS build failed with four `cannot find function` errors in `src/unistd.rs`. Nothing the game
+runs on tvOS spawns a process (mod movies, the only spawn, are out of scope), so the API is gated out rather than
+emulated.
+
+**What.**
+- `src/unistd.rs`: `fork`, `to_exec_array` and the six `exec*` functions carry `#[cfg(not(target_os = "tvos"))]`.
+- Nothing else in nix failed for tvOS; the signal and poll paths used by `ctrlc` build unchanged.

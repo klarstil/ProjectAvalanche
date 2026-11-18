@@ -26,6 +26,7 @@ members = [
     "crates/ssx-files",
     "crates/ssx-net-ops",
     "crates/ssx-discord",
+    "apps/tvos-smoke",
 ]
 exclude = ["vendor"]
 
@@ -157,6 +158,14 @@ lightyear_transport = { path = "vendor/lightyear_transport-0.31.0" }
 lightyear_udp = { path = "vendor/lightyear_udp-0.31.0" }
 bevy_replicon = { path = "vendor/bevy_replicon-0.45.2" }
 rav1d = { path = "vendor/rav1d-1.1.0" }
+# Project Avalanche tvOS patches S1 (T25-T31)
+nix = { path = "vendor/nix-0.31.3" }
+winit = { path = "vendor/winit-0.30.13" }
+bevy_render = { path = "vendor/bevy_render-0.20.0" }
+bevy_core_pipeline = { path = "vendor/bevy_core_pipeline-0.20.0" }
+bevy_winit = { path = "vendor/bevy_winit-0.20.0" }
+bevy_log = { path = "vendor/bevy_log-0.20.0" }
+bevy_asset = { path = "vendor/bevy_asset-0.20.0" }
 
 [workspace.lints.clippy]
 collapsible_else_if = "allow"

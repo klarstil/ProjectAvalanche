@@ -1,0 +1,41 @@
+# Project Avalanche tvOS — XcodeGen project template.
+# Rendered by `tvos-bundler xcode` (S5) and `scripts/build-sim.sh` (S1).
+name: ProjectAvalanche
+targets:
+  Avalanche:
+    type: application
+    platform: tvOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: ../src/main.m
+      - path: ../src/Info.plist
+      - path: ${STAGE_DIR}/GameData
+        type: folder
+        optional: true
+      - path: ${FONTS_DIR}
+        type: folder
+        optional: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID:org.projavalanche.tvos.smoke}
+        INFOPLIST_FILE: ../src/Info.plist
+        CODE_SIGN_STYLE: Automatic
+        # The Rust staticlib is linked from the target-specific release dir.
+        OTHER_LDFLAGS:
+          - "-L${RUST_TARGET_DIR}/${RUST_TRIPLE}/release"
+          - "-l${RUST_LIB_NAME:tvos_smoke}"
+          - "-lc++"
+          - "-framework"
+          - "Metal"
+          - "-framework"
+          - "QuartzCore"
+          - "-framework"
+          - "UIKit"
+          - "-framework"
+          - "GameController"
+          - "-framework"
+          - "AudioToolbox"
+          - "-framework"
+          - "AVFoundation"
+        ENABLE_BITCODE: "NO"
+        SWIFT_VERSION: "" # No Swift
