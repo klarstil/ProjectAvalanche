@@ -9,13 +9,23 @@
 //! - No terminal: the arguments come from `<App>.app/launch.json` (an array of strings the bundler writes) plus the
 //!   process's own arguments, so `simctl launch -- --boot-movie skip …` still adds the game's test flags.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use bevy::log::{info, warn};
 use clap::Parser;
-use objc2_foundation::{NSBundle, NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains};
+use objc2_foundation::{
+    NSBundle, NSData, NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString,
+    NSUserDefaults,
+};
 
 use crate::{Cli, run};
+
+/// The `NSUserDefaults` keys of the mirrored save (the `.v1` is the format version).
+const SAVE_KEY: &str = "ProjectAvalanche.Save.v1";
+const GHOSTS_KEY: &str = "ProjectAvalanche.Ghosts.v1";
+/// tvOS keeps about 1 MB of preferences; the plan's limit leaves headroom.
+const MIRROR_LIMIT: usize = 900 * 1024;
 
 /// The exported entry point the app shell calls.
 ///
@@ -34,6 +44,13 @@ fn run_from_bundle() -> Result<()> {
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
     // SAFETY: single-threaded here (before Bevy starts any thread), and `app_dir()` reads this variable first.
     unsafe { std::env::set_var("PROJECT_AVALANCHE_HOME", &home) };
+
+    // Plan D9/S8: every successful save is mirrored into `NSUserDefaults`, which survives a purge of Caches; a missing
+    // save is restored from it before the game reads one.
+    ssx_bevy::game_mode::on_saved(mirror_save);
+    if let Err(e) = restore(&home) {
+        warn!("tvos: the save could not be restored from NSUserDefaults: {e:#}");
+    }
 
     let mut args = vec![
         "avalanche-game".to_string(),
@@ -76,4 +93,129 @@ fn caches() -> Result<PathBuf> {
     // SAFETY: `paths` is a live array with at least the one Caches entry on tvOS.
     let first = unsafe { paths.firstObject_unchecked() }.context("no Caches directory")?;
     Ok(PathBuf::from(first.to_string()))
+}
+
+/// Mirrors the profile and its ghost file into `NSUserDefaults` (called on the save writer's thread after each write).
+fn mirror_save(path: &Path) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    mirror_one(&defaults, SAVE_KEY, path);
+    mirror_one(&defaults, GHOSTS_KEY, &ssx_bevy::game_mode::ghosts_path(path));
+    defaults.synchronize();
+}
+
+fn mirror_one(defaults: &NSUserDefaults, key: &str, path: &Path) {
+    let Ok(bytes) = std::fs::read(path) else { return };
+    let blob = match compress(&bytes) {
+        Ok(blob) => blob,
+        Err(e) => {
+            warn!("tvos: {} is not mirrored: {e:#}", path.display());
+            return;
+        }
+    };
+    if blob.len() > MIRROR_LIMIT {
+        warn!(
+            "tvos: {} compresses to {} bytes, over the {} bytes NSUserDefaults keeps: not mirrored",
+            path.display(),
+            blob.len(),
+            MIRROR_LIMIT
+        );
+        return;
+    }
+    let data = NSData::with_bytes(&blob);
+    let key = NSString::from_str(key);
+    // SAFETY: `data` and `key` live across the call; NSUserDefaults is thread-safe.
+    unsafe { defaults.setObject_forKey(Some(&data), &key) };
+    info!("tvos: {} mirrored ({} bytes, {} compressed) under {key}", path.display(), bytes.len(), blob.len());
+}
+
+/// Puts the mirrored save and ghost file back when the Caches copy is gone (a fresh install, or a purge).
+fn restore(home: &Path) -> Result<()> {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let save = home.join("Saves/ssxvprofile");
+    restore_one(&defaults, SAVE_KEY, &save)?;
+    restore_one(&defaults, GHOSTS_KEY, &ssx_bevy::game_mode::ghosts_path(&save))
+}
+
+fn restore_one(defaults: &NSUserDefaults, key: &str, path: &Path) -> Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    let Some(data) = defaults.dataForKey(&NSString::from_str(key)) else {
+        return Ok(());
+    };
+    let bytes = decompress(&data.to_vec()).with_context(|| format!("restoring {key}"))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    std::fs::write(path, &bytes).with_context(|| format!("writing {}", path.display()))?;
+    info!("tvos: {} restored from NSUserDefaults ({} bytes)", path.display(), bytes.len());
+    Ok(())
+}
+
+// LZFSE (libcompression, a system library the app project links): lossless, fast, and no extra crate.
+const COMPRESSION_LZFSE: u32 = 0x801;
+
+#[link(name = "compression")]
+unsafe extern "C" {
+    fn compression_encode_buffer(
+        dst_buffer: *mut u8,
+        dst_size: usize,
+        src_buffer: *const u8,
+        src_size: usize,
+        scratch_buffer: *mut u8,
+        algorithm: u32,
+    ) -> usize;
+    fn compression_decode_buffer(
+        dst_buffer: *mut u8,
+        dst_size: usize,
+        src_buffer: *const u8,
+        src_size: usize,
+        scratch_buffer: *mut u8,
+        algorithm: u32,
+    ) -> usize;
+}
+
+/// Compresses `bytes` and prefixes the original length (LZFSE does not record it).
+fn compress(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut out = vec![0u8; bytes.len() + bytes.len() / 8 + 4096];
+    // SAFETY: `out` is `out.len()` bytes and `bytes` is `bytes.len()` bytes, both alive across the call; a null
+    // scratch buffer makes libcompression use its own.
+    let n = unsafe {
+        compression_encode_buffer(
+            out.as_mut_ptr(),
+            out.len(),
+            bytes.as_ptr(),
+            bytes.len(),
+            std::ptr::null_mut(),
+            COMPRESSION_LZFSE,
+        )
+    };
+    if n == 0 {
+        anyhow::bail!("LZFSE did not compress {} bytes", bytes.len());
+    }
+    out.truncate(n);
+    let mut blob = (bytes.len() as u64).to_le_bytes().to_vec();
+    blob.extend_from_slice(&out);
+    Ok(blob)
+}
+
+fn decompress(blob: &[u8]) -> Result<Vec<u8>> {
+    let (head, body) = blob.split_at_checked(8).context("the mirrored save is shorter than its length prefix")?;
+    let size = u64::from_le_bytes(head.try_into().expect("8 bytes")) as usize;
+    let mut out = vec![0u8; size];
+    // SAFETY: `out` is `size` bytes and `body` is `body.len()` bytes, both alive across the call.
+    let n = unsafe {
+        compression_decode_buffer(
+            out.as_mut_ptr(),
+            out.len(),
+            body.as_ptr(),
+            body.len(),
+            std::ptr::null_mut(),
+            COMPRESSION_LZFSE,
+        )
+    };
+    if n != size {
+        anyhow::bail!("LZFSE decoded {n} of {size} bytes");
+    }
+    Ok(out)
 }
