@@ -46,9 +46,10 @@ mod world;
 pub use check::{UiPipelinesReady, WorldCheck, report_pipelines, ride_shot_path, screenshot, ui_cover};
 pub use display::{DisplayCli, DisplayState, WindowSpec, alt_held, print_displays};
 use frame::{shell_input, shell_step};
+pub use ghosts::ghosts_path;
 pub use live::shown_text;
 pub use pads::{PadSlots, PadState, ScriptPad, StickDpad, pad_presses, pads_frame};
-pub use save::SaveSlot;
+pub use save::{SaveSlot, on_saved};
 pub use window::{WindowHidden, hidden_frame};
 use world::shell_world;
 

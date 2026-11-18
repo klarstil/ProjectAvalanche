@@ -20,6 +20,21 @@ pub(super) struct Job {
 
 pub(super) type Writer = ssx_files::writer::Writer<Job>;
 
+/// A platform hook, called on the save writer's thread after the profile file is written whole (tvOS mirrors it into
+/// `NSUserDefaults`, where a purge of `Library/Caches` cannot reach it; plan D9/S8).
+static SAVED: Mutex<Option<fn(&Path)>> = Mutex::new(None);
+
+pub(super) fn on_saved(hook: fn(&Path)) {
+    *SAVED.lock().unwrap_or_else(PoisonError::into_inner) = Some(hook);
+}
+
+fn saved(path: &Path) {
+    let hook = *SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(hook) = hook {
+        hook(path);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Asides {
     pub(super) state_unread: Mutex<Option<String>>,
@@ -52,6 +67,7 @@ pub(super) fn write_job(job: Job, asides: &Asides) {
             ssx_files::create_dir_all(dir)?;
         }
         ssx_files::replace(&job.path, &job.bytes, &ssx_files::Options::new())?;
+        saved(&job.path);
         write_mod_state(&job.path, &job.state, &asides.state_unread)
     })();
     match r {

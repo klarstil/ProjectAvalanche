@@ -55,6 +55,8 @@ targets:
           - "-lc++"
           - "-lz"
           - "-lresolv"
+          # LZFSE for the save mirrored into NSUserDefaults (apps/game/src/tvos.rs)
+          - "-lcompression"
     dependencies:
       - sdk: Metal.framework
       - sdk: QuartzCore.framework

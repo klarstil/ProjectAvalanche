@@ -14,6 +14,11 @@ mod writer;
 
 const MAX_REASONS_SHOWN: usize = 2048;
 
+/// Registers the platform's hook, called after each successful profile write (see `writer::on_saved`).
+pub fn on_saved(hook: fn(&std::path::Path)) {
+    writer::on_saved(hook);
+}
+
 pub struct SaveSlot {
     path: PathBuf,
     pub(super) schema: SaveSchema,

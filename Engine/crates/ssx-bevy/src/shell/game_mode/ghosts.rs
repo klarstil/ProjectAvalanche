@@ -17,7 +17,7 @@ use ssx_ui::game::fe::saveload::GhostsRead;
 // `Saves/ssxvprofile`), else `<profile file name>.ghosts` beside it, so two profiles in one folder never share one; the
 // console keeps the group `ssxvghosts` (vtable 0x8203699C, `SaveLoadManager` 0x8244DCC8) as a content package of the
 // signed-in profile, beside its `ssxvprofile`.
-pub(super) fn ghosts_path(save: &Path) -> PathBuf {
+pub fn ghosts_path(save: &Path) -> PathBuf {
     let name = save.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     if name == "ssxvprofile" {
         return save.with_file_name("ssxvghosts");
