@@ -26,6 +26,7 @@ members = [
     "crates/ssx-files",
     "crates/ssx-net-ops",
     "crates/ssx-discord",
+    "apps/tvos-bundler",
 ]
 exclude = ["vendor"]
 
