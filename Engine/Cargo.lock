@@ -3176,8 +3176,6 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.17.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8942da362c0f0d895d7cac616263f2f9424edc5687364dfd1d25ef7eba506d7"
 dependencies = [
  "alsa",
  "coreaudio-rs",
@@ -6279,8 +6277,6 @@ dependencies = [
 [[package]]
 name = "mach2"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a1b95cd5421ec55b445b5ae102f5ea0e768de1f82bd3001e11f426c269c3aea"
 dependencies = [
  "libc",
 ]
@@ -9987,6 +9983,7 @@ name = "tvos-smoke"
 version = "0.4.1"
 dependencies = [
  "bevy",
+ "cpal",
 ]
 
 [[package]]
