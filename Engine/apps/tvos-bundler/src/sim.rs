@@ -100,9 +100,19 @@ impl Sim {
         if child.try_wait().context("waiting for the app")?.is_none() {
             println!("sim: {budget}s up; terminating the app");
             let _ = tool::capture(simctl(), &[os("terminate"), os(&device.udid), os(&bundle_id)], None);
+            // The `--console-pty` bridge can outlive the app; do not wait for it forever.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while child.try_wait().context("waiting for the app")?.is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if child.try_wait().context("waiting for the app")?.is_none() {
+                println!("sim: the console bridge did not end; stopping it");
+                let _ = child.kill();
+            }
         }
         let status = child.wait().context("waiting for the app")?;
         stop_video(video);
+        println!("sim: console log {} ({} bytes)", log_path.display(), fs::metadata(&log_path).map_or(0, |m| m.len()));
 
         let log_text = fs::read_to_string(&log_path).unwrap_or_default();
         let panic = log_text.lines().find(|line| line.contains("panicked")).map(str::to_string);
@@ -333,6 +343,8 @@ fn record_video(udid: &str, path: &Path) -> Option<Child> {
     if path.exists() {
         let _ = fs::remove_file(path);
     }
+    // Its errors go beside the video: a 0-byte recording means it never started.
+    let log = File::create(path.with_extension("recordvideo.log")).ok()?;
     Command::new(simctl())
         .args(simctl_args(&[
             os("io"),
@@ -342,8 +354,8 @@ fn record_video(udid: &str, path: &Path) -> Option<Child> {
             path.as_os_str().to_os_string(),
         ]))
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::from(log.try_clone().ok()?))
+        .stderr(Stdio::from(log))
         .spawn()
         .ok()
 }

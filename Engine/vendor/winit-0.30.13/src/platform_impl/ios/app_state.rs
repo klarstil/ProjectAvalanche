@@ -15,7 +15,7 @@ use core_foundation::runloop::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, sel};
+use objc2::{msg_send, sel, ClassType};
 use objc2_foundation::{
     CGRect, CGSize, MainThreadMarker, NSInteger, NSObjectProtocol, NSOperatingSystemVersion,
     NSProcessInfo,
@@ -417,6 +417,38 @@ impl AppState {
     }
 }
 
+/// Project Avalanche patch (scene lifecycle): tvOS 26+ requires UIScene. winit creates its window before the scene
+/// connects, so attach it to the first connected scene when one exists; the app shell's delegate (`main.m`) attaches
+/// it if the scene connects later.
+#[cfg(target_os = "tvos")]
+fn attach_to_connected_scene(window: &WinitUIWindow) {
+    let existing: *mut AnyObject = unsafe { msg_send![window, windowScene] };
+    if !existing.is_null() {
+        return;
+    }
+    let app: *mut UIApplication = unsafe { msg_send![UIApplication::class(), sharedApplication] };
+    if app.is_null() {
+        return;
+    }
+    let scenes: *mut AnyObject = unsafe { msg_send![app, connectedScenes] };
+    if scenes.is_null() {
+        return;
+    }
+    let all: *mut AnyObject = unsafe { msg_send![scenes, allObjects] };
+    if all.is_null() {
+        return;
+    }
+    let count: usize = unsafe { msg_send![all, count] };
+    for index in 0..count {
+        let scene: *mut AnyObject = unsafe { msg_send![all, objectAtIndex: index] };
+        if scene.is_null() {
+            continue;
+        }
+        let _: () = unsafe { msg_send![window, setWindowScene: scene] };
+        return;
+    }
+}
+
 pub(crate) fn set_key_window(mtm: MainThreadMarker, window: &Retained<WinitUIWindow>) {
     let mut this = AppState::get_mut(mtm);
     match this.state_mut() {
@@ -434,6 +466,8 @@ pub(crate) fn set_key_window(mtm: MainThreadMarker, window: &Retained<WinitUIWin
         },
     }
     drop(this);
+    #[cfg(target_os = "tvos")]
+    attach_to_connected_scene(window);
     window.makeKeyAndVisible();
 }
 
@@ -490,6 +524,8 @@ pub fn did_finish_launching(mtm: MainThreadMarker) {
         window.setRootViewController(None);
         window.setRootViewController(controller.as_deref());
 
+        #[cfg(target_os = "tvos")]
+        attach_to_connected_scene(&window);
         window.makeKeyAndVisible();
     }
 
@@ -502,6 +538,8 @@ pub fn did_finish_launching(mtm: MainThreadMarker) {
     // the above window dance hack, could possibly trigger new windows to be created.
     // we can just set those windows up normally, as they were created after didFinishLaunching
     for window in windows {
+        #[cfg(target_os = "tvos")]
+        attach_to_connected_scene(&window);
         window.makeKeyAndVisible();
     }
 }

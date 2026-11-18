@@ -48,7 +48,7 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `rav1d` 1.1.0 | T17, T18, T39, T40 |
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24 |
 | `gilrs-core` 0.6.8 | T21, T35, T36 |
-| `winit` 0.30.13 | T25, T26 |
+| `winit` 0.30.13 | T25, T26, T41 |
 | `bevy_render` 0.20.0 | T27 |
 | `bevy_core_pipeline` 0.20.0 | T28 |
 | `bevy_asset` 0.20.0 | T29 |
@@ -652,7 +652,9 @@ tvOS has the same kernel and needs the same limit.
 
 **What.**
 - `lib.rs:330`: the cfg gate now reads `not(any(target_os = "ios", target_os = "tvos"))`.
-- `lib.rs:396`: the `tracing-oslog` subscriber now also installs on tvOS (`any(target_os = "ios", target_os = "tvos")`).
+- `lib.rs:396`: the `tracing-oslog` subscriber now also installs on tvOS (`any(target_os = "ios", target_os = "tvos")`),
+  **together with** the standard fmt layer (the game's own, to stderr): the Simulator demo harness reads the app's
+  console through `simctl launch --console-pty`, and oslog alone left it empty.
 - `Cargo.toml:99`: the `tracing-oslog` target dep now also applies to tvOS.
 
 ## T31 — bevy_winit no-is_visible gating extended to tvOS (`bevy_winit`, vendored for it)
@@ -762,3 +764,18 @@ differently.
 **What.**
 - `src/ipred.rs`: the `BPC::BPC16` arm's body is `#[cfg(feature = "bitdepth_16")]`; without the feature it is a no-op
   (unreachable, as no `BitDepth16` pixel is compiled).
+
+## T41 — winit's window joins the UIScene lifecycle on tvOS (`winit`, vendored for it)
+
+**Why.** Apps linked against the tvOS 26 SDK must adopt the UIScene lifecycle; UIKit traps at launch with
+`UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption` otherwise. winit 0.30.13 predates scenes: it creates
+its `UIWindow` from the application-did-finish-launching notification, before any scene exists, and never sets
+`windowScene`, so the window is not attached and nothing is displayed.
+
+**What.**
+- `src/platform_impl/ios/app_state.rs`: a tvOS-only `attach_to_connected_scene` reads
+  `UIApplication.connectedScenes.allObjects` and sets the window's `windowScene` when one is connected; it runs before
+  `makeKeyAndVisible` in `set_key_window` and in both loops of `did_finish_launching`.
+- The app shell (`Engine/platform/tvos/src/main.m` and `Info.plist.tmpl`) declares `UIApplicationSceneManifest` with an
+  `AvalancheSceneDelegate`, which attaches the window when the scene connects *after* the window was created (and again
+  on `sceneDidBecomeActive`). Together the two cover both orders.

@@ -394,8 +394,18 @@ impl Plugin for LogPlugin {
             ));
         }
 
-        // Project Avalanche patch T30: tvOS also uses tracing-oslog.
-        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+        // Project Avalanche patch T30: the Apple targets log through oslog; tvOS also keeps the standard fmt layer
+        // (the game's own, to stderr) so the Simulator demo harness (`simctl launch --console-pty`) captures the log.
+        #[cfg(target_os = "tvos")]
+        {
+            let fmt_layer = (self.fmt_layer)(app).unwrap_or_else(|| {
+                Box::new(tracing_subscriber::fmt::Layer::default().with_writer(std::io::stderr))
+            });
+            finished_subscriber = subscriber
+                .with(fmt_layer)
+                .with(tracing_oslog::OsLogger::default());
+        }
+        #[cfg(target_os = "ios")]
         {
             finished_subscriber = subscriber.with(tracing_oslog::OsLogger::default());
         }
