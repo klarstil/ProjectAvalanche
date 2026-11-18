@@ -4,8 +4,11 @@
 //! wrapper around this command. It
 //! - boots a named Apple TV 4K (creating one with `simctl create` when none exists),
 //! - installs and launches the app with `simctl launch --console-pty`, its console in `<out>/console.log`,
-//! - takes `simctl io screenshot` shots at fixed times and records the run with `simctl io recordVideo`,
 //! - fails when the app's log says `panicked` or it exits non-zero, and prints where everything is.
+//!
+//! It records no video and takes no screenshots: `simctl io recordVideo` and `screenshot` are 4K encodes/readbacks on
+//! the host, and they cost the very frames a run is meant to measure (a 4K screenshot lands as a multi-second hitch in
+//! the frame time).
 //!
 //! The budget is this command's `--seconds` (default 120); the app's own arguments go after `--`.
 
@@ -21,8 +24,6 @@ use serde_json::Value;
 use crate::bundle::PlanContext;
 use crate::tool;
 
-/// The times a shot is taken, in seconds; ones past the budget are skipped.
-const MARKS: [u64; 6] = [5, 15, 30, 60, 90, 120];
 /// The budget when `--seconds` is not given.
 const DEFAULT_SECONDS: u64 = 120;
 
@@ -64,17 +65,10 @@ impl Sim {
         let log_path = self.out.join("console.log");
         let log = File::create(&log_path).with_context(|| format!("creating {}", log_path.display()))?;
         let budget = self.seconds.unwrap_or(DEFAULT_SECONDS);
-        let video = record_video(&device.udid, &self.out.join("run.mp4"));
         // The perf run exits itself a little before the harness's budget, so the last window is written and the
         // console bridge ends cleanly instead of being terminated mid-write.
         let perf_exit = self.perf.then(|| budget.saturating_sub(2).max(5));
-        let mut child = match launch(&device.udid, &bundle_id, &self.args, log, perf_exit) {
-            Ok(child) => child,
-            Err(e) => {
-                stop_video(video);
-                return Err(e);
-            }
-        };
+        let mut child = launch(&device.udid, &bundle_id, &self.args, log, perf_exit)?;
         println!(
             "sim: launched {bundle_id} on {} [{}] ({}) ; console log {}",
             device.name,
@@ -83,21 +77,9 @@ impl Sim {
             log_path.display()
         );
 
-        let marks = marks(budget);
-        if !marks.is_empty() {
-            println!("sim: screenshots at {}s", marks.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));
-        }
         let started = Instant::now();
-        let mut next = 0;
         while child.try_wait().context("waiting for the app")?.is_none() {
-            let elapsed = started.elapsed().as_secs();
-            while next < marks.len() && elapsed >= marks[next] {
-                let path = self.out.join(format!("shot-{:03}s.png", marks[next]));
-                screenshot(&device.udid, &path)?;
-                println!("sim: {}", path.display());
-                next += 1;
-            }
-            if elapsed >= budget {
+            if started.elapsed().as_secs() >= budget {
                 break;
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -116,7 +98,6 @@ impl Sim {
             }
         }
         let status = child.wait().context("waiting for the app")?;
-        stop_video(video);
         if self.perf {
             // The app writes into its own container; a failed copy must not hide the run's other evidence.
             if let Err(e) = copy_perf(&device.udid, &bundle_id, &self.out) {
@@ -133,23 +114,9 @@ impl Sim {
         if !status.success() {
             bail!("the app exited with {status}\nfull console: {}", log_path.display());
         }
-        println!(
-            "sim: the app ran for {}s and exited cleanly; {} screenshot(s), {}",
-            started.elapsed().as_secs(),
-            marks.len(),
-            if self.out.join("run.mp4").is_file() {
-                format!("video {}", self.out.join("run.mp4").display())
-            } else {
-                "no video (recordVideo unavailable)".to_string()
-            },
-        );
+        println!("sim: the app ran for {}s and exited cleanly", started.elapsed().as_secs());
         Ok(())
     }
-}
-
-/// The shot times inside `budget`.
-fn marks(budget: u64) -> Vec<u64> {
-    MARKS.into_iter().filter(|at| *at < budget).collect()
 }
 
 /// A Simulator device of the list.
@@ -374,62 +341,9 @@ fn copy_perf(udid: &str, bundle_id: &str, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn screenshot(udid: &str, path: &Path) -> Result<()> {
-    tool::run(simctl(), &simctl_args(&[os("io"), os(udid), os("screenshot"), path.as_os_str().to_os_string()]), None)
-        .with_context(|| format!("saving {}", path.display()))
-}
-
-fn record_video(udid: &str, path: &Path) -> Option<Child> {
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-    // Its errors go beside the video: a 0-byte recording means it never started.
-    let log = File::create(path.with_extension("recordvideo.log")).ok()?;
-    Command::new(simctl())
-        .args(simctl_args(&[
-            os("io"),
-            os(udid),
-            os("recordVideo"),
-            os("--codec=h264"),
-            path.as_os_str().to_os_string(),
-        ]))
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone().ok()?))
-        .stderr(Stdio::from(log))
-        .spawn()
-        .ok()
-}
-
-fn stop_video(mut video: Option<Child>) {
-    let Some(child) = video.as_mut() else { return };
-    #[cfg(unix)]
-    {
-        // recordVideo stops on SIGINT and finishes the file; a kill would leave it unplayable.
-        unsafe {
-            libc::kill(child.id() as libc::pid_t, libc::SIGINT);
-        }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            if child.try_wait().ok().flatten().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn marks_fit_the_budget() {
-        assert_eq!(marks(90), [5, 15, 30, 60]);
-        assert_eq!(marks(10), [5]);
-        assert!(marks(3).is_empty());
-    }
 
     #[test]
     fn picks_the_newest_runtime_and_generation() {

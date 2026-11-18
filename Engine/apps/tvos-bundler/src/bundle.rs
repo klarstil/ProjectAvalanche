@@ -9,7 +9,7 @@
 //! - `Extracted/` — the extraction's output, what the launcher makes (`big/`, `disc/`, `setup.json`, `content.tsv`).
 //! - `Stage/` — what goes into the app: `GameData/` (lower-cased), `fonts/`, `launch.json`, and `xcode/` (the
 //!   generated project and DerivedData).
-//! - `demos/<slice>/<timestamp>/` — screenshots, the video and the console log of a Simulator run.
+//! - `demos/<slice>/<timestamp>/` — the console log of a Simulator run (and its perf tables with `--perf`).
 
 use std::path::{Path, PathBuf};
 

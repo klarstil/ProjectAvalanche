@@ -183,7 +183,7 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         staticlib: Option<PathBuf>,
     },
-    /// Install the app on a booted Apple TV Simulator, run it, and keep screenshots, video and the console.
+    /// Install the app on a booted Apple TV Simulator, run it, and keep its console.
     Sim {
         /// The `.app` (default the one the Xcode step built under `<stage>/xcode`).
         #[arg(long, value_name = "APP")]
