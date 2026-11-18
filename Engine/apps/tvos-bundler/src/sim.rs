@@ -39,6 +39,8 @@ pub struct Sim {
     pub args: Vec<String>,
     /// Set `SSX_PERF_DIR` and copy `perf.tsv` / `hitches.tsv` / `pipelines.tsv` out of the app's container.
     pub perf: bool,
+    /// `K=V` variables for the app (`SSX_SUN_SHADOW=off`, `SSX_FPS_CAP=off`, …).
+    pub env: Vec<String>,
 }
 
 impl Sim {
@@ -68,7 +70,7 @@ impl Sim {
         // The perf run exits itself a little before the harness's budget, so the last window is written and the
         // console bridge ends cleanly instead of being terminated mid-write.
         let perf_exit = self.perf.then(|| budget.saturating_sub(2).max(5));
-        let mut child = launch(&device.udid, &bundle_id, &self.args, log, perf_exit)?;
+        let mut child = launch(&device.udid, &bundle_id, &self.args, log, perf_exit, &self.env)?;
         println!(
             "sim: launched {bundle_id} on {} [{}] ({}) ; console log {}",
             device.name,
@@ -306,8 +308,20 @@ fn install(udid: &str, app: &Path) -> Result<()> {
     Ok(())
 }
 
-fn launch(udid: &str, bundle_id: &str, args: &[String], log: File, perf_exit: Option<u64>) -> Result<Child> {
+fn launch(
+    udid: &str,
+    bundle_id: &str,
+    args: &[String],
+    log: File,
+    perf_exit: Option<u64>,
+    env: &[String],
+) -> Result<Child> {
     let mut command = Command::new(simctl());
+    // simctl passes `SIMCTL_CHILD_<name>` to the app as `<name>`.
+    for pair in env {
+        let (key, value) = pair.split_once('=').with_context(|| format!("--env {pair}: K=V"))?;
+        command.env(format!("SIMCTL_CHILD_{key}"), value);
+    }
     if let Some(exit) = perf_exit {
         command.env("SIMCTL_CHILD_SSX_PERF_DIR", "perf");
         command.env("SIMCTL_CHILD_SSX_PERF_EXIT", exit.to_string());

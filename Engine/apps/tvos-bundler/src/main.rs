@@ -206,6 +206,9 @@ enum Command {
         /// Collect the perf tables (`perf.tsv`, `hitches.tsv`, `pipelines.tsv`) beside `console.log`.
         #[arg(long)]
         perf: bool,
+        /// A variable for the app, `K=V` (repeatable): `--env SSX_SUN_SHADOW=off`.
+        #[arg(long = "env", value_name = "K=V")]
+        env: Vec<String>,
         /// The game's own arguments, after `--`.
         #[arg(last = true)]
         args: Vec<String>,
@@ -361,7 +364,7 @@ fn options(command: Command) -> Options {
             o.build = !no_build;
             o
         }
-        Command::Sim { app, bundle_id, demo, seconds, device, stage, perf, args } => {
+        Command::Sim { app, bundle_id, demo, seconds, device, stage, perf, env, args } => {
             let mut o = Options::new(Action::Sim);
             o.app = app;
             o.bundle_id = bundle_id;
@@ -369,6 +372,7 @@ fn options(command: Command) -> Options {
             o.seconds = seconds;
             o.device = device;
             o.perf = perf;
+            o.env = env;
             if let Some(stage) = stage {
                 o.stage = stage;
             }
