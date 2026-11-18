@@ -12,7 +12,7 @@ name = "tvos-bundler"
 path = "src/main.rs"
 
 [dependencies]
-ssx-assets = { workspace = true, default-features = false, features = ["pipeline"] }
+ssx-assets = { path = "../../crates/ssx-assets", default-features = false, features = ["pipeline"] }
 ssx-content.workspace = true
 anyhow.workspace = true
 clap.workspace = true
