@@ -329,7 +329,14 @@ fn display_frame(_main_thread: bevy::ecs::system::NonSendMarker, mut p: DisplayP
         let exclusive = state.backend.is_none_or(Backend::exclusive);
         o.host_window = Some(WindowChoice { settings: state.settings.clone(), exclusive });
     }
-    focus_frame(state, &mut p.focus, entity, &mut window, &mut cursor, &screens, now);
+    // A `&mut CursorOptions` taken through `Mut` marks the component changed, and winit's `changed_cursor_options`
+    // then tries a cursor grab every frame — which UIKit refuses (an error and a warning per frame). Only a real
+    // change (a focus event, a request) may mark it.
+    let grab_before = cursor.grab_mode;
+    focus_frame(state, &mut p.focus, entity, &mut window, cursor.bypass_change_detection(), &screens, now);
+    if cursor.grab_mode != grab_before {
+        cursor.set_changed();
+    }
     let gone = state.applied.as_ref().and_then(|r| r.monitor.filter(|_| r.effective.fullscreen()));
     if let Some(m) = gone.filter(|m| !screens.is_empty() && !screens.iter().any(|s| s.entity == *m)) {
         warn!("display: the window's monitor ({m}) is gone: placed again");

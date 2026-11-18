@@ -274,6 +274,17 @@ fn fit_character(
     board: Res<CharacterBoardJoint>,
     mut aabb: ResMut<CharacterAabb>,
 ) {
+    // The scan below walks every skinned mesh and every joint. With both the character's and the contact shadow
+    // switched off it is pure cost: turn the lights off once, then leave (the contact shadow still needs the box, so
+    // the scan stays when only the character's is off).
+    if !character_shadow_enabled() && !contact_shadow_enabled() {
+        for (_, _, mut directional) in &mut lights {
+            if directional.shadow_maps_enabled {
+                directional.shadow_maps_enabled = false;
+            }
+        }
+        return;
+    }
     let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut skinned = false;
     let in_rider = |e: Entity| parents.iter_ancestors(e).any(|a| roots.contains(a));
@@ -288,8 +299,7 @@ fn fit_character(
         }
     }
     aabb.0 = (skinned && min.x <= max.x).then_some((min, max));
-    let enabled = std::env::var("SSX_CHARACTER_SHADOW").map_or(true, |v| v != "off");
-    let active = enabled && aabb.0.is_some();
+    let active = aabb.0.is_some();
     for (light, mut cascades, mut directional) in &mut lights {
         if directional.shadow_maps_enabled != active {
             directional.shadow_maps_enabled = active;
@@ -304,6 +314,18 @@ fn fit_character(
             }
         }
     }
+}
+
+/// `SSX_CHARACTER_SHADOW=off`, read once (this runs every frame).
+fn character_shadow_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SSX_CHARACTER_SHADOW").map_or(true, |v| v != "off"))
+}
+
+/// `SSX_CONTACT_SHADOW=off`, read once (this runs every frame).
+fn contact_shadow_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SSX_CONTACT_SHADOW").map_or(true, |v| v != "off"))
 }
 
 fn contact_of(ride: &crate::ride::Ride, depth: f32) -> Option<(Vec3, Vec3, f32)> {
@@ -331,8 +353,7 @@ fn fit_contact(
         let h = -s.contact.as_ref().map_or(0.0, |g| g.distance);
         depth.0 = s.surface.snow_depth + h - s.carving.riding_height;
     }
-    let enabled = std::env::var("SSX_CONTACT_SHADOW").map_or(true, |v| v != "off");
-    let contact = ride.as_deref().and_then(|r| contact_of(r, depth.0)).filter(|_| enabled);
+    let contact = ride.as_deref().and_then(|r| contact_of(r, depth.0)).filter(|_| contact_shadow_enabled());
     let fit = contact.zip(aabb.0);
     for (mut cascades, mut directional) in &mut lights {
         if directional.shadow_maps_enabled != fit.is_some() {

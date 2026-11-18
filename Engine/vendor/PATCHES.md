@@ -800,3 +800,15 @@ so on the Apple TV's 1920×1080-point screen it filled only the middle (3200×18
 **What.**
 - `src/platform_impl/ios/window.rs`: on tvOS the frame is the screen's bounds, whatever size was asked for. iOS keeps
   the old behaviour.
+
+## T44 — winit's per-frame event notes are `trace` on tvOS (`winit`, vendored for it)
+
+**Why.** The iOS/tvOS event loop logs two lines per redraw — an `info` when a `RedrawRequested` arrives during the main
+loop and a `warn` with `{:#?}` of every other event after it (the `AboutToWait` winit itself sends each iteration). On
+the Apple TV that is ~2 600 info and ~3 100 warn lines in a three-minute run (2.1 MB of console), all of it formatted
+and written from the frame thread.
+
+**What.**
+- `src/platform_impl/ios/app_state.rs`: the four calls in both event loops (`:590`, `:592`, `:635`, `:637`) are
+  `trace!` instead of `info!`/`warn!`. Nothing is lost at the levels the game logs at; the ordering notes are winit's
+  own diagnostics.

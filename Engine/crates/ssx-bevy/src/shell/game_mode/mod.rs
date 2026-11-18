@@ -517,7 +517,9 @@ pub fn run(a: GameArgs) -> Result<AppExit> {
         config: bevy::dev_tools::fps_overlay::FpsOverlayConfig {
             text_config: bevy::text::TextFont::from_font_size(40.0),
             text_color: Color::WHITE,
-            enabled: true,
+            // `SSX_FPS=off` hides it (and a perf run hides it: the overlay's bevy_ui tree is noise there). The `fps:`
+            // log line below stays either way.
+            enabled: fps_overlay_enabled(),
             refresh_interval: std::time::Duration::from_millis(250),
             frame_time_graph_config: bevy::dev_tools::fps_overlay::FrameTimeGraphConfig {
                 enabled: false,
@@ -779,6 +781,15 @@ fn app_lifecycle(
             bevy::window::AppLifecycle::Idle => {}
         }
     }
+}
+
+/// Whether the on-screen counter is drawn (`SSX_FPS=off` or a perf run hides it).
+#[cfg(target_os = "tvos")]
+fn fps_overlay_enabled() -> bool {
+    if std::env::var("SSX_PERF").is_ok_and(|v| !v.is_empty()) {
+        return false;
+    }
+    !std::env::var("SSX_FPS").is_ok_and(|v| matches!(v.as_str(), "off" | "0" | "false"))
 }
 
 /// Project Avalanche tvOS patch: the smoothed FPS every five seconds, in the console log (the on-screen overlay is

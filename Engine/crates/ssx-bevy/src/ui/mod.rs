@@ -175,6 +175,9 @@ impl FrameBuilder<'_> {
         if let Some(&r) = self.gradient_rows.get(&key) {
             return r;
         }
+        if self.gradients.is_empty() {
+            self.gradients.resize(GRADIENT_ROWS * 256, [0; 4]);
+        }
         let row = (self.gradient_rows.len()).min(GRADIENT_ROWS - 1) as u32;
         let ramp = g.ramp();
         let at = row as usize * 256;
@@ -283,7 +286,9 @@ pub fn flatten(lib: &Library, list: &RenderList, glyphs: Option<Arc<GlyphAtlas>>
         draw_ids: Vec::new(),
         indices: Vec::new(),
         draws: Vec::new(),
-        gradients: vec![[0; 4]; GRADIENT_ROWS * 256],
+        // Allocated on the first gradient of the frame: a screen without one (a solid-colour backdrop, a level's HUD)
+        // pays nothing for a 256 KiB table it never reads.
+        gradients: Vec::new(),
         gradient_rows: HashMap::new(),
         glyph_size: glyphs.as_ref().map_or((1, 1), |a| (a.width, a.height)),
     };

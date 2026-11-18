@@ -26,6 +26,10 @@ pub struct ObjectLods {
     logged: (Vec<usize>, f32),
     by_position: std::collections::HashMap<[u32; 3], Vec<usize>>,
     source: (std::path::PathBuf, super::ObjectsSource),
+    /// The view the last pass ran for: an unchanged one (a paused game, a still menu) has nothing to decide.
+    last_view: Option<(Vec3, Vec3, f32)>,
+    /// The per-LOD counts, kept between frames so the pass does not allocate one every frame.
+    counts: Vec<usize>,
 }
 
 impl ObjectLods {
@@ -254,6 +258,8 @@ fn spawn(commands: &mut Commands, loaded: LoadedObjects, mut a: SpawnAssets) {
         logged,
         by_position,
         source,
+        last_view: None,
+        counts: Vec::new(),
     });
 }
 
@@ -288,8 +294,17 @@ pub(super) fn update_object_lods(
     let eye = view.translation();
     let forward = view.forward().as_vec3();
     let lods = &mut *lods;
+    // The LOD only depends on where the camera is and how wide it looks: with both unchanged (paused, a still
+    // camera) every slot would decide the same thing again.
+    let view_key = (eye, forward, tan_min);
+    if lods.last_view == Some(view_key) {
+        return;
+    }
+    lods.last_view = Some(view_key);
     let max_lods = lods.objects.iter().map(|o| o.thresholds.len()).max().unwrap_or(0);
-    let mut counts = vec![0usize; max_lods + 3];
+    let mut counts = std::mem::take(&mut lods.counts);
+    counts.clear();
+    counts.resize(max_lods + 3, 0);
     let mut buffer_changed = false;
     for (i, slot) in lods.slots.iter_mut().enumerate() {
         let distance = slot.centre.distance(eye);
@@ -361,8 +376,9 @@ pub(super) fn update_object_lods(
             counts[max_lods + 2],
             lods.slots.len()
         );
-        lods.logged = (counts, now);
+        lods.logged = (counts.clone(), now);
     }
+    lods.counts = counts;
 }
 
 #[cfg(test)]
