@@ -38,6 +38,25 @@
 	<false/>
 	<key>GCSupportsMultipleMicroGamepads</key>
 	<false/>
+	<!-- Project Avalanche tvOS patch: the tvOS 26 SDK requires the UIScene lifecycle. The delegate is in main.m;
+	     it attaches winit's window to the scene. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default Configuration</string>
+					<key>UISceneDelegateClassName</key>
+					<string>AvalancheSceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
 	<!-- A game: no launch screen storyboard, no light appearance. -->
 	<key>UIUserInterfaceStyle</key>
 	<string>Dark</string>

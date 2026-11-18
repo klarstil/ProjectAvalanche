@@ -300,13 +300,8 @@ fn create_device(name: Option<&str>) -> Result<Device> {
 }
 
 fn boot(udid: &str) -> Result<()> {
-    // Booting a booted device is an error simctl prints; the state is what we want either way.
-    if let Err(e) = simctl_run(&[os("boot"), os(udid)]) {
-        let text = e.to_string();
-        if !text.contains("current state: Booted") && !text.contains("Unable to boot device in current state") {
-            return Err(e);
-        }
-    }
+    // `bootstatus -b` boots the device when it is not booted yet and waits for it otherwise, so an already-booted
+    // device (a previous run's) is not an error.
     simctl_run(&[os("bootstatus"), os(udid), os("-b")])?;
     println!("sim: {udid} booted");
     Ok(())
