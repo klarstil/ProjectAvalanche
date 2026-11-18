@@ -3,8 +3,10 @@
 // lit, rotating cube. Used to prove the platform shell: winit, wgpu/Metal, and the
 // Bevy render pipeline all work on tvOS.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
+use bevy::input::gamepad::{GamepadAxis, GamepadButton, GamepadConnection, GamepadConnectionEvent};
 use bevy::prelude::*;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -17,8 +19,9 @@ extern "C" fn avalanche_tvos_main() {
             primary_window: Some(Window { title: "Project Avalanche tvOS Smoke".into(), ..default() }),
             ..default()
         }))
+        .init_resource::<LastPad>()
         .add_systems(Startup, (setup, report_gpu, play_tone))
-        .add_systems(Update, rotate_cube)
+        .add_systems(Update, (rotate_cube, pads))
         .run();
 }
 
@@ -163,4 +166,83 @@ where
         |err| warn!("smoke: audio stream error: {err}"),
         None,
     )
+}
+
+/// The last value of every button and axis, so a change can be logged once.
+#[derive(Resource, Default)]
+struct LastPad {
+    buttons: HashMap<GamepadButton, f32>,
+    axes: HashMap<GamepadAxis, f32>,
+}
+
+const BUTTONS: [GamepadButton; 19] = [
+    GamepadButton::South,
+    GamepadButton::East,
+    GamepadButton::North,
+    GamepadButton::West,
+    GamepadButton::C,
+    GamepadButton::Z,
+    GamepadButton::LeftTrigger,
+    GamepadButton::LeftTrigger2,
+    GamepadButton::RightTrigger,
+    GamepadButton::RightTrigger2,
+    GamepadButton::Select,
+    GamepadButton::Start,
+    GamepadButton::Mode,
+    GamepadButton::LeftThumb,
+    GamepadButton::RightThumb,
+    GamepadButton::DPadUp,
+    GamepadButton::DPadDown,
+    GamepadButton::DPadLeft,
+    GamepadButton::DPadRight,
+];
+
+const AXES: [GamepadAxis; 6] = [
+    GamepadAxis::LeftStickX,
+    GamepadAxis::LeftStickY,
+    GamepadAxis::RightStickX,
+    GamepadAxis::RightStickY,
+    GamepadAxis::LeftZ,
+    GamepadAxis::RightZ,
+];
+
+/// Moves the cube with the left stick, tints it while A is held, and logs every button and axis change.
+fn pads(
+    time: Res<Time>,
+    pads: Query<&Gamepad>,
+    mut cubes: Query<(&mut Transform, &MeshMaterial3d<StandardMaterial>), With<SmokeCube>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut last: ResMut<LastPad>,
+    mut connections: MessageReader<GamepadConnectionEvent>,
+) {
+    for event in connections.read() {
+        match &event.connection {
+            GamepadConnection::Connected { name, .. } => info!("smoke: gamepad connected: {name}"),
+            GamepadConnection::Disconnected => info!("smoke: gamepad disconnected"),
+        }
+    }
+    let Some(pad) = pads.iter().next() else { return };
+
+    for button in BUTTONS {
+        let value = pad.get(button).unwrap_or(0.0);
+        if last.buttons.insert(button, value) != Some(value) {
+            info!("smoke: button {button:?} = {value:.2}");
+        }
+    }
+    for axis in AXES {
+        let value = pad.get(axis).unwrap_or(0.0);
+        if last.axes.insert(axis, value).is_none_or(|old| (old - value).abs() > 0.01) {
+            info!("smoke: axis {axis:?} = {value:.2}");
+        }
+    }
+
+    let stick = pad.left_stick();
+    let tint = pad.pressed(GamepadButton::South);
+    for (mut transform, material) in &mut cubes {
+        transform.translation.x = (transform.translation.x + stick.x * 3.0 * time.delta_secs()).clamp(-2.5, 2.5);
+        transform.translation.y = (transform.translation.y + stick.y * 3.0 * time.delta_secs()).clamp(-1.5, 1.5);
+        if let Some(mut material) = materials.get_mut(&material.0) {
+            material.base_color = if tint { Color::srgb(0.2, 0.85, 0.3) } else { Color::srgb(0.8, 0.3, 0.3) };
+        }
+    }
 }

@@ -29,6 +29,11 @@ mod platform;
 #[path = "macos/mod.rs"]
 mod platform;
 
+// Project Avalanche patch T35: the GameController backend.
+#[cfg(target_os = "tvos")]
+#[path = "tvos/mod.rs"]
+mod platform;
+
 #[cfg(all(not(feature = "xinput"), not(feature = "wgi")))]
 compile_error!(
     "Windows needs one of the features `gilrs/xinput` or `gilrs/wgi` enabled. \nEither don't use \
@@ -53,6 +58,7 @@ mod platform;
 #[cfg(all(
     not(any(target_os = "linux")),
     not(target_os = "macos"),
+    not(target_os = "tvos"),
     not(target_os = "windows"),
     not(target_arch = "wasm32")
 ))]

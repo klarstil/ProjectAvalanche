@@ -47,7 +47,7 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `bevy_replicon` 0.45.2 | T12, T14 |
 | `rav1d` 1.1.0 | T17, T18 |
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24 |
-| `gilrs-core` 0.6.8 | T21 |
+| `gilrs-core` 0.6.8 | T21, T35, T36 |
 | `winit` 0.30.13 | T25, T26 |
 | `bevy_render` 0.20.0 | T27 |
 | `bevy_core_pipeline` 0.20.0 | T28 |
@@ -707,3 +707,35 @@ failed with 337 `rustc_private` errors.
 - `Cargo.toml`: the `libc` target dependency table includes `target_os = "tvos"`.
 - `src/lib.rs`: the `compile_error!` exclusion list includes `target_os = "tvos"`.
 - coreaudio-rs 0.14.2 already handles tvOS (its RemoteIO cfgs name `tvos`), so it is not vendored.
+
+## T35 — a GameController backend for tvOS (`gilrs-core`, vendored for it)
+
+**Why.** gilrs-core 0.6.8 put tvOS on its `default` backend: `Gilrs::new()` returned `NotImplemented`, so Bevy logged
+"Failed to start Gilrs" and the game had no pads. tvOS reports the paired Xbox One pad through GameController.framework.
+
+**What.**
+- New `src/platform/tvos/{mod,gamepad,ff}.rs`; `src/platform/mod.rs` gains the tvOS arm and excludes tvOS from the
+  `default` arm.
+- Connection: `GCController.controllers()` is read at start-up and on each `next_event` (Bevy calls it once a frame),
+  which gives the initial pads, later connections and disconnections without NSNotification observers and their
+  blocks. Ids are sequential: a free slot is reused on a reconnect, otherwise a new id is appended — what gilrs's
+  `Connected` handling expects (`gamepad.rs:344-370`). `Connected` always precedes a pad's first button or axis event.
+- Codes: the standard `native_ev_codes` with a nil UUID, so gilrs applies `Mapping::default` (as WGI and wasm do):
+  A/B/X/Y → `BTN_SOUTH/EAST/WEST/NORTH`, bumpers → `BTN_LT/RT`, triggers → `AXIS_LT2/RT2` with `min: 0` (the game
+  reads `LeftTrigger2`/`RightTrigger2` at 0.5), D-pad → `BTN_DPAD_*`, Menu/Options/Home → `BTN_START/SELECT/MODE`,
+  stick clicks → `BTN_LTHUMB/RTHUMB`.
+- Values: each `next_event` reads the extended gamepad and diffs it against the last snapshot; axes are quantised to
+  gilrs's `i32` range so sub-step float noise emits nothing. `IS_Y_AXIS_REVERSED = false`: GameController's up is
+  +1.0 and Bevy's `LeftStickY` is positive up.
+- `unsafe impl Send for Gilrs`: gilrs asserts its platform context is `Send`; Bevy keeps it in a `NonSend` resource, so
+  it stays on the main thread, as GameController requires.
+- Force feedback: `is_ff_supported() == false` and a no-op `FfDevice`; the game uses no rumble.
+
+## T36 — gilrs-core's tvOS dependencies (`gilrs-core`, vendored for it)
+
+**Why.** The backend needs the GameController bindings and `Retained`/`NSArray`.
+
+**What.**
+- `Cargo.toml`: tvOS target dependencies on `objc2` 0.6.4, `objc2-foundation` 0.3.2 and `objc2-game-controller` 0.3.2
+  with the `GCController`, `GCControllerAxisInput`, `GCControllerButtonInput`, `GCControllerDirectionPad`,
+  `GCControllerElement`, `GCDevice`, `GCExtendedGamepad` and `GCPhysicalInputProfile` features.
