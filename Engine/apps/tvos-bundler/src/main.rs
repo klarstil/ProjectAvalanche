@@ -256,6 +256,7 @@ enum Command {
 }
 
 fn main() -> Result<()> {
+    prepare_toolchain();
     let cli = Cli::parse();
     if !cfg!(target_os = "macos") {
         anyhow::bail!("the tvOS bundler is a macos tool: it needs Xcode's tvOS SDK, `xcodegen` and `xcrun simctl`");
@@ -393,4 +394,27 @@ fn options(command: Command) -> Options {
             o
         }
     }
+}
+
+/// Makes this process use the Rust toolchain the repository pins, whatever order the shell's `PATH` has: a Homebrew or
+/// distribution `cargo`/`rustc` earlier on `PATH` ignores `Engine/rust-toolchain.toml` and lacks the tvOS targets, and
+/// `cargo` also runs `rustc` from `PATH`. The rustup shims in `~/.cargo/bin` resolve the pin; putting that folder first
+/// and naming its `rustc` keeps both on the pinned toolchain.
+fn prepare_toolchain() {
+    // Run under `cargo run` or a test harness: the caller chose the toolchain, leave it alone.
+    if std::env::var_os("CARGO").is_some() || std::env::var_os("RUSTC").is_some() {
+        return;
+    }
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let bin = PathBuf::from(home).join(".cargo/bin");
+    if !bin.join("rustc").is_file() || !bin.join("cargo").is_file() {
+        return;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let paths = std::iter::once(bin.clone()).chain(std::env::split_paths(&path));
+    if let Ok(joined) = std::env::join_paths(paths) {
+        // SAFETY: called first in `main`, before any thread exists.
+        unsafe { std::env::set_var("PATH", joined) };
+    }
+    unsafe { std::env::set_var("RUSTC", bin.join("rustc")) };
 }
