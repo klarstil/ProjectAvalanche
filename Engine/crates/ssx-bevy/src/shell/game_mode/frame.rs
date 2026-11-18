@@ -16,6 +16,8 @@ pub(super) struct TextKeys<'w, 's> {
     alt_enter: Res<'w, super::display::AltEnter>,
     ime: MessageReader<'w, 's, bevy::window::Ime>,
     windows: Query<'w, 's, &'static mut Window, With<bevy::window::PrimaryWindow>>,
+    // Project Avalanche tvOS patch S4: tvOS has no system clipboard and the game's own keyboard has no paste.
+    #[cfg(not(target_os = "tvos"))]
     clipboard: Option<ResMut<'w, bevy::clipboard::Clipboard>>,
 }
 
@@ -45,6 +47,7 @@ pub(super) fn shell_input(
             .iter()
             .any(|k| keys.pressed(*k));
         text_input(&mut text, &mut ui, ctrl);
+        #[cfg(not(target_os = "tvos"))]
         if ctrl
             && keys.just_pressed(KeyCode::KeyV)
             && let Some(clipboard) = text.clipboard.as_deref_mut()
@@ -89,6 +92,7 @@ pub(super) fn shell_input(
     }
 }
 
+#[cfg(not(target_os = "tvos"))]
 fn paste(clipboard: &mut bevy::clipboard::Clipboard, ui: &mut GameUiRes) {
     use ssx_ui::game::fe::ava::keyboard::TextInput as T;
     match clipboard.fetch_text().poll_result() {
@@ -101,6 +105,7 @@ fn paste(clipboard: &mut bevy::clipboard::Clipboard, ui: &mut GameUiRes) {
     }
 }
 
+#[cfg(not(target_os = "tvos"))]
 const MAX_PASTE: usize = ssx_ui::game::fe::ava::keyboard::MAX_LEN;
 
 fn text_input(text: &mut TextKeys, ui: &mut GameUiRes, ctrl: bool) {

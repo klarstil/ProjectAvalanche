@@ -297,7 +297,9 @@ fn display_frame(_main_thread: bevy::ecs::system::NonSendMarker, mut p: DisplayP
         })
         .collect();
     if state.applied.is_none() {
-        if screens.is_empty() && state.waited < MONITOR_WAIT {
+        // Project Avalanche tvOS patch S4: the Apple TV's UIKit backend need not report a monitor entity, so the
+        // wait for one would only delay the first frame; the window takes the screen it is on.
+        if screens.is_empty() && !cfg!(target_os = "tvos") && state.waited < MONITOR_WAIT {
             state.waited += 1;
             return;
         }
@@ -306,8 +308,12 @@ fn display_frame(_main_thread: bevy::ecs::system::NonSendMarker, mut p: DisplayP
         window.visible = true;
     }
     if p.alt_enter.pressed {
-        let next = state.settings.toggled();
-        state.request(next, "Alt+Enter");
+        // Project Avalanche tvOS patch S4: the Apple TV has no keyboard, so Alt+Enter does nothing there.
+        #[cfg(not(target_os = "tvos"))]
+        {
+            let next = state.settings.toggled();
+            state.request(next, "Alt+Enter");
+        }
     }
     let mut options = p.ui.as_deref_mut().and_then(|u| u.fe.as_mut()).map(|fe| &mut fe.ava.options);
     if let Some(next) = options.as_deref_mut().and_then(|o| o.window_request.take()) {

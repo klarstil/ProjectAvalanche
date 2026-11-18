@@ -113,12 +113,12 @@ pub fn embedded_shader_paths(app: &App, dir: &Path, out: &mut Vec<String>) {
 
 pub fn loaded_shaders() -> Vec<(String, AssetId<Shader>, Shader)> {
     let mut app = App::new();
+    let defaults = DefaultPlugins.build().disable::<bevy::log::LogPlugin>().disable::<bevy::winit::WinitPlugin>();
+    // Project Avalanche tvOS patch S4: the tvOS build does not compile Bevy's audio plugin.
+    #[cfg(not(target_os = "tvos"))]
+    let defaults = defaults.disable::<bevy::audio::AudioPlugin>();
     app.add_plugins(
-        DefaultPlugins
-            .build()
-            .disable::<bevy::log::LogPlugin>()
-            .disable::<bevy::winit::WinitPlugin>()
-            .disable::<bevy::audio::AudioPlugin>()
+        defaults
             .set(WindowPlugin {
                 primary_window: None,
                 exit_condition: bevy::window::ExitCondition::DontExit,

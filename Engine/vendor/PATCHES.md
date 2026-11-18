@@ -45,7 +45,7 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `lightyear_udp` 0.31.0 | T4, T11, T16 |
 | `lightyear_core` 0.31.0 | T10 |
 | `bevy_replicon` 0.45.2 | T12, T14 |
-| `rav1d` 1.1.0 | T17, T18 |
+| `rav1d` 1.1.0 | T17, T18, T39, T40 |
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24 |
 | `gilrs-core` 0.6.8 | T21, T35, T36 |
 | `winit` 0.30.13 | T25, T26 |
@@ -739,3 +739,26 @@ failed with 337 `rustc_private` errors.
 - `Cargo.toml`: tvOS target dependencies on `objc2` 0.6.4, `objc2-foundation` 0.3.2 and `objc2-game-controller` 0.3.2
   with the `GCController`, `GCControllerAxisInput`, `GCControllerButtonInput`, `GCControllerDirectionPad`,
   `GCControllerElement`, `GCDevice`, `GCExtendedGamepad` and `GCPhysicalInputProfile` features.
+
+## T39 — rav1d's ARM assembly offsets header is restored (`rav1d`)
+
+**Why.** The published rav1d 1.1.0 crate omits `src/arm/asm-offsets.h`, which the repository checks in (it is a
+generated file that the crate's packaging drops). Every ARM `.S` file includes it, so `--features asm` failed with
+`fatal error: 'src/arm/asm-offsets.h' file not found` on aarch64 — macOS and tvOS alike. The header is restored
+verbatim from the published commit `782dab2135ea64a057c097088a13eb8ed3cc3320` (VideoLAN/dav1d, BSD-2-Clause; its
+notice is in the file, and the crate's `COPYING` already covers it).
+
+**What.**
+- `src/arm/asm-offsets.h`: added, unchanged from the repository at the published commit.
+
+## T40 — the 16-bit ARM pixel-set call is gated with its feature (`rav1d`)
+
+**Why.** `src/ipred.rs`'s `rav1d_ipred_pixel_set_neon` calls `dav1d_ipred_pixel_set_16bpc_neon` in its `BPC::BPC16`
+arm unconditionally, while the declaration and the assembly are gated on `bitdepth_16` (T18). On aarch64 with `asm` and
+`bitdepth_8` only — the workspace's configuration — the symbol does not exist, so the crate failed with
+`cannot find function dav1d_ipred_pixel_set_16bpc_neon`. x86 CI never hit it because its 16-bit paths are gated
+differently.
+
+**What.**
+- `src/ipred.rs`: the `BPC::BPC16` arm's body is `#[cfg(feature = "bitdepth_16")]`; without the feature it is a no-op
+  (unreachable, as no `BitDepth16` pixel is compiled).

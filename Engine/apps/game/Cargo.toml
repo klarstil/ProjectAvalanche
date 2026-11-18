@@ -7,13 +7,33 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+# The tvOS app shell links this as a static library (`Engine/platform/tvos`); the desktop binaries link the rlib.
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = ["net", "scripts"]
+net = ["ssx-bevy/net"]
+scripts = ["ssx-bevy/scripts"]
+
 [dependencies]
-ssx-bevy = { workspace = true, features = ["net", "scripts"] }
+ssx-bevy.workspace = true
 ssx-assets.workspace = true
 ssx-core.workspace = true
 bevy.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
+
+# Project Avalanche tvOS patch S4: the app shell's Caches folder and the bundle's resource path.
+[target.'cfg(target_os = "tvos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSString",
+    "NSPathUtilities",
+] }

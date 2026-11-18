@@ -488,20 +488,19 @@ pub fn run(a: GameArgs) -> Result<AppExit> {
     let fe_audio_data = std::sync::Mutex::new(fe_audio::load(Some(&a.big_root)));
     start_failure_hook();
     let mut app = App::new();
-    app.add_plugins((
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: Some(a.window.window("Project Avalanche")),
-                close_when_requested: false,
-                ..default()
-            })
-            .set(level::render_plugin())
-            .set(level::log_plugin())
-            .disable::<bevy::audio::AudioPlugin>(),
-        FrameTimeDiagnosticsPlugin::default(),
-        ui::UiPlugin,
-        ui::globe::GlobePlugin,
-    ));
+    let defaults = DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: Some(a.window.window("Project Avalanche")),
+            close_when_requested: false,
+            ..default()
+        })
+        .set(level::render_plugin())
+        .set(level::log_plugin());
+    // Project Avalanche tvOS patch S4: the tvOS build does not compile Bevy's audio plugin at all (the game's own
+    // mixer plays through cpal); the desktop build keeps it disabled at runtime.
+    #[cfg(not(target_os = "tvos"))]
+    let defaults = defaults.disable::<bevy::audio::AudioPlugin>();
+    app.add_plugins((defaults, FrameTimeDiagnosticsPlugin::default(), ui::UiPlugin, ui::globe::GlobePlugin));
     app.add_systems(Startup, report_gpu);
     app.insert_resource(crate::shell::device_loss::ShellEndsOnRenderStop::default());
     if let Some(watch) = dev {

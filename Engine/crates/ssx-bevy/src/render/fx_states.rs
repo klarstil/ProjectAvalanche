@@ -124,6 +124,10 @@ impl SamplerStates {
                 0 => ImageAddressMode::Repeat,
                 1 => ImageAddressMode::MirrorRepeat,
                 2 => ImageAddressMode::ClampToEdge,
+                // PORT(choice): address mode 6 is the console's transparent-black border. The Apple TV's Metal has no
+                // `ADDRESS_MODE_CLAMP_TO_BORDER` (and `render_plugin` does not request it there), so tvOS clamps to the
+                // edge instead; the console's border is transparent black, so this can differ on the effects that use it.
+                6 if cfg!(target_os = "tvos") => ImageAddressMode::ClampToEdge,
                 6 => ImageAddressMode::ClampToBorder,
                 _ => bail!("texture address mode {v} not translated"),
             })
@@ -136,7 +140,7 @@ impl SamplerStates {
             })
         };
         let aniso = [self.mag, self.min].contains(&state::FILTER_ANISOTROPIC);
-        let border = self.address.contains(&6);
+        let border = self.address.contains(&6) && !cfg!(target_os = "tvos");
         Ok(ImageSamplerDescriptor {
             label: None,
             address_mode_u: address(self.address[0])?,
