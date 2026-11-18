@@ -1,0 +1,31 @@
+[package]
+name = "tvos-smoke"
+description = "tvOS smoke test app: a lit, rotating cube in Bevy on tvOS."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+bevy = { workspace = true, default-features = false, features = [
+    # S1 explicit feature list: the minimum for a 3D scene on tvOS.
+    # From bevy 0.20.0's default_platform minus x11, wayland, bevy_clipboard,
+    # sysinfo_plugin, webgl2, custom_cursor, audio.
+    "std",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_winit",
+    "bevy_gilrs",
+    "bevy_log",
+    "multi_threaded",
+    "tonemapping_luts",
+    "zstd_rust",
+] }
+
+[lints]
+workspace = true
