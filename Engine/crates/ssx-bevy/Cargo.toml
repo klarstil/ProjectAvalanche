@@ -56,6 +56,8 @@ bevy = { workspace = true, features = ["default"] }
 ssx-movie = { workspace = true, features = ["asm"] }
 
 [target.'cfg(target_os = "tvos")'.dependencies]
+# Project Avalanche tvOS patch: frame pacing against the display's refresh rate.
+bevy_framepace = "0.23"
 bevy = { workspace = true, features = [
     # `default_app`
     "async_executor",

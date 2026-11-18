@@ -502,6 +502,11 @@ pub fn run(a: GameArgs) -> Result<AppExit> {
     #[cfg(not(target_os = "tvos"))]
     let defaults = defaults.disable::<bevy::audio::AudioPlugin>();
     app.add_plugins((defaults, FrameTimeDiagnosticsPlugin::default(), ui::UiPlugin, ui::globe::GlobePlugin));
+    // Project Avalanche tvOS patch: frame pacing against the display's refresh rate (the Apple TV reports 60, newer
+    // ones 120 through `UIScreen.maximumFramesPerSecond`), so the frames are spread evenly instead of bursting under
+    // vsync. `Limiter::Auto` is the plugin's default.
+    #[cfg(target_os = "tvos")]
+    app.add_plugins(bevy_framepace::FramepacePlugin);
     app.add_systems(Startup, report_gpu);
     app.add_systems(Update, app_lifecycle);
     app.insert_resource(crate::shell::device_loss::ShellEndsOnRenderStop::default());
