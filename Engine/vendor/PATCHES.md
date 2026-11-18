@@ -55,6 +55,8 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `bevy_log` 0.20.0 | T30 |
 | `bevy_winit` 0.20.0 | T31 |
 | `nix` 0.31.3 | T38 |
+| `cpal` 0.17.3 | T32, T33 |
+| `mach2` 0.5.0 | T34 |
 
 ## T1 — fragment reassembly is bounded (`lightyear_transport`)
 
@@ -675,3 +677,33 @@ emulated.
 **What.**
 - `src/unistd.rs`: `fork`, `to_exec_array` and the six `exec*` functions carry `#[cfg(not(target_os = "tvos"))]`.
 - Nothing else in nix failed for tvOS; the signal and poll paths used by `ctrlc` build unchanged.
+
+## T32 — cpal's CoreAudio (RemoteIO) host serves tvOS (`cpal`, vendored for it)
+
+**Why.** cpal 0.17.3 selected its hosts by `target_os`. tvOS matched none of them and fell into the `null` host, so the
+game's mixer would have run silent. tvOS uses the same AVAudioSession/RemoteIO path as iOS.
+
+**What.**
+- `src/platform/mod.rs`: the `any(target_os = "macos", target_os = "ios")` host arm includes tvOS; the `null` host's
+  exclusion list gains `target_os = "tvos"` (both the `cfg` and its `doc(cfg)` copy).
+- `src/host/mod.rs`: the `coreaudio` module is compiled for tvOS; the `null` module is not.
+- `src/host/coreaudio/mod.rs`: the `ios` submodule and its re-exports are selected for tvOS as well. No iOS-only API in
+  `src/host/coreaudio/ios/` needed gating: it compiles unchanged for tvOS.
+
+## T33 — cpal's AVAudioSession dependency on tvOS (`cpal`, vendored for it)
+
+**Why.** The iOS host configures the audio session through `objc2-avf-audio` (`AVAudioSession`); tvOS needs the same.
+
+**What.**
+- `Cargo.toml`: the `objc2-avf-audio` target dependency table now covers `any(target_os = "ios", target_os = "tvos")`.
+
+## T34 — mach2 declares its libc for tvOS (`mach2`, vendored for it)
+
+**Why.** cpal depends on `mach2` for every `target_vendor = "apple"` target, and mach2 0.5.0 declared `libc` and its
+`compile_error!` only for macOS and iOS. On tvOS `::libc` then resolved to the sysroot's private `libc` and the build
+failed with 337 `rustc_private` errors.
+
+**What.**
+- `Cargo.toml`: the `libc` target dependency table includes `target_os = "tvos"`.
+- `src/lib.rs`: the `compile_error!` exclusion list includes `target_os = "tvos"`.
+- coreaudio-rs 0.14.2 already handles tvOS (its RemoteIO cfgs name `tvos`), so it is not vendored.

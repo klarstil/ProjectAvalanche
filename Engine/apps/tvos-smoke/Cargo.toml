@@ -11,6 +11,7 @@ publish.workspace = true
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+cpal.workspace = true
 bevy = { workspace = true, default-features = false, features = [
     # S1 explicit feature list: the minimum for a 3D scene on tvOS.
     # From bevy 0.20.0's default_platform minus x11, wayland, bevy_clipboard,

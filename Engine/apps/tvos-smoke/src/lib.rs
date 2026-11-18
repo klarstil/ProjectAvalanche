@@ -3,7 +3,10 @@
 // lit, rotating cube. Used to prove the platform shell: winit, wgpu/Metal, and the
 // Bevy render pipeline all work on tvOS.
 
+use std::time::Duration;
+
 use bevy::prelude::*;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 /// Called from the Objective-C `main.m` on tvOS.
 // Project Avalanche patch: the entry point for the tvOS staticlib.
@@ -14,7 +17,7 @@ extern "C" fn avalanche_tvos_main() {
             primary_window: Some(Window { title: "Project Avalanche tvOS Smoke".into(), ..default() }),
             ..default()
         }))
-        .add_systems(Startup, (setup, report_gpu))
+        .add_systems(Startup, (setup, report_gpu, play_tone))
         .add_systems(Update, rotate_cube)
         .run();
 }
@@ -77,4 +80,87 @@ fn rotate_cube(time: Res<Time>, mut query: Query<&mut Transform, With<SmokeCube>
         transform.rotate_y(time.delta_secs() * 0.8);
         transform.rotate_x(time.delta_secs() * 0.4);
     }
+}
+
+/// Plays a 440 Hz tone for two seconds through `cpal::default_host()`.
+///
+/// The point is the host, not the sound: on tvOS the default host must be CoreAudio's RemoteIO backend, not the
+/// `NullHost` cpal would otherwise give an unknown Apple target. The log line names the host, the device and the
+/// stream's format; the engineer confirms the tone by ear (the Simulator's video recording has no audio).
+fn play_tone() {
+    let host = cpal::default_host();
+    let Some(device) = host.default_output_device() else {
+        warn!("smoke: no default audio output device on host {:?}", host.id());
+        return;
+    };
+    let name =
+        device.description().map_or_else(|e| format!("<description unavailable: {e}>"), |d| d.name().to_string());
+    let supported = match device.default_output_config() {
+        Ok(config) => config,
+        Err(e) => {
+            warn!("smoke: no default output config on {name:?}: {e}");
+            return;
+        }
+    };
+    let format = supported.sample_format();
+    let config: cpal::StreamConfig = supported.into();
+    info!(
+        "smoke: audio host {:?}, device {name:?}, {format:?}, {} Hz, {} channels",
+        host.id(),
+        config.sample_rate,
+        config.channels
+    );
+    let built = match format {
+        cpal::SampleFormat::F32 => tone_stream::<f32>(&device, &config),
+        cpal::SampleFormat::I16 => tone_stream::<i16>(&device, &config),
+        cpal::SampleFormat::U16 => tone_stream::<u16>(&device, &config),
+        other => {
+            warn!("smoke: the device's format {other:?} is not one this tone supports");
+            return;
+        }
+    };
+    let stream = match built {
+        Ok(stream) => stream,
+        Err(e) => {
+            warn!("smoke: could not open the audio stream: {e}");
+            return;
+        }
+    };
+    if let Err(e) = stream.play() {
+        warn!("smoke: could not start the audio stream: {e}");
+        return;
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    info!("smoke: the 440 Hz tone played for 2 s");
+}
+
+fn tone_stream<T>(device: &cpal::Device, config: &cpal::StreamConfig) -> Result<cpal::Stream, cpal::BuildStreamError>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    let rate = config.sample_rate as f32;
+    let channels = config.channels as usize;
+    // Two seconds of frames, then silence until the stream is dropped.
+    let mut left = (rate * 2.0) as u64;
+    let mut phase = 0.0f32;
+    device.build_output_stream(
+        config,
+        move |data: &mut [T], _| {
+            for frame in data.chunks_mut(channels) {
+                let value = if left > 0 {
+                    let sample = (phase * std::f32::consts::TAU).sin() * 0.2;
+                    phase = (phase + 440.0 / rate).fract();
+                    left -= 1;
+                    sample
+                } else {
+                    0.0
+                };
+                for slot in frame {
+                    *slot = T::from_sample(value);
+                }
+            }
+        },
+        |err| warn!("smoke: audio stream error: {err}"),
+        None,
+    )
 }

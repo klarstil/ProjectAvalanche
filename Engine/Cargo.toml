@@ -167,6 +167,9 @@ bevy_core_pipeline = { path = "vendor/bevy_core_pipeline-0.20.0" }
 bevy_winit = { path = "vendor/bevy_winit-0.20.0" }
 bevy_log = { path = "vendor/bevy_log-0.20.0" }
 bevy_asset = { path = "vendor/bevy_asset-0.20.0" }
+# Project Avalanche tvOS patches S2 (T32-T34)
+cpal = { path = "vendor/cpal-0.17.3" }
+mach2 = { path = "vendor/mach2-0.5.0" }
 
 [workspace.lints.clippy]
 collapsible_else_if = "allow"
