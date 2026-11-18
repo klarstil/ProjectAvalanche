@@ -15,12 +15,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::{extract, sim, stage, util, xcode};
+use crate::{check, extract, sim, stage, util, xcode};
 
 /// What the command line asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Extract,
+    Check,
     Stage,
     Xcode,
     Sim,
@@ -100,6 +101,8 @@ pub struct Options {
     pub game_args: Vec<String>,
     /// `Engine/platform/tvos`; default this checkout's.
     pub platform_dir: Option<PathBuf>,
+    /// An already-built static library; skips the `cargo build` of the Xcode step.
+    pub staticlib: Option<PathBuf>,
     /// Run `xcodebuild` in the Xcode step (`--no-build` clears it).
     pub build: bool,
 }
@@ -127,6 +130,7 @@ impl Options {
             app: None,
             game_args: Vec::new(),
             platform_dir: None,
+            staticlib: None,
             build: true,
         }
     }
@@ -241,6 +245,7 @@ impl Bundle {
                 iso: o.iso.clone().context("extract needs --iso <path to the SSX Xbox 360 ISO>")?,
                 out: o.data.clone(),
             })],
+            Action::Check => vec![Step::Check(check::Check { data: o.data.clone() })],
             Action::Stage => vec![Step::Stage(stage::Stage {
                 data: o.data.clone(),
                 out: o.stage.clone(),
@@ -301,6 +306,7 @@ impl Bundle {
             package: o.package.clone(),
             project_dir: o.project_folder(),
             platform_dir: o.platform_folder()?,
+            staticlib: o.staticlib.clone(),
             build: o.build,
         })
     }
@@ -338,6 +344,7 @@ pub struct PlanContext {
 /// One thing to do.
 pub enum Step {
     Extract(extract::Extract),
+    Check(check::Check),
     Stage(stage::Stage),
     Xcode(xcode::Xcode),
     Sim(sim::Sim),
@@ -347,6 +354,7 @@ impl Step {
     pub fn run(&self, cx: &mut PlanContext) -> Result<()> {
         match self {
             Step::Extract(step) => step.run(),
+            Step::Check(step) => step.run(),
             Step::Stage(step) => step.run(),
             Step::Xcode(step) => step.run(cx),
             Step::Sim(step) => step.run(cx),
@@ -377,6 +385,7 @@ impl Step {
     fn name(&self) -> &'static str {
         match self {
             Step::Extract(_) => "extract",
+            Step::Check(_) => "check",
             Step::Stage(_) => "stage",
             Step::Xcode(_) => "xcode",
             Step::Sim(_) => "sim",

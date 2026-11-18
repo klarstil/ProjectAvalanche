@@ -71,3 +71,14 @@ targets:
       - sdk: IOKit.framework
       - sdk: UniformTypeIdentifiers.framework
       - sdk: libc++.tbd
+# A shared scheme, or `xcodebuild -scheme` (and the bundler's `sim` step) has nothing to build: Xcode would make one
+# only when the project is opened by hand.
+schemes:
+  {{APP_NAME}}:
+    build:
+      targets:
+        {{APP_NAME}}: all
+    run:
+      config: Release
+    archive:
+      config: Release

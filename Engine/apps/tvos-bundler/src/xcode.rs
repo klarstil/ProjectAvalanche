@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
@@ -33,6 +33,8 @@ pub struct Xcode {
     pub package: String,
     pub project_dir: PathBuf,
     pub platform_dir: PathBuf,
+    /// An already-built static library (skips `cargo build`).
+    pub staticlib: Option<PathBuf>,
     /// Run `xcodebuild` too (the `sim`/`build-sim` commands need the `.app`; `xcode` alone may only want the project).
     pub build: bool,
 }
@@ -71,6 +73,13 @@ impl Xcode {
 
     /// Builds the Rust static library for this configuration and returns its path.
     fn build_staticlib(&self, engine: &Path) -> Result<PathBuf> {
+        if let Some(path) = &self.staticlib {
+            if !path.is_file() {
+                bail!("--staticlib {} is not a file", path.display());
+            }
+            println!("using the static library {}", path.display());
+            return Ok(path.clone());
+        }
         let triple = self.config.triple();
         let lib = staticlib_path(engine, triple, &self.package);
         println!(
@@ -235,15 +244,32 @@ pub fn engine_root() -> Result<PathBuf> {
     bail!("cannot find the Engine workspace (no Cargo.toml with crates/ssx-bevy); run the bundler from the checkout")
 }
 
-/// An absolute path for the project file (XcodeGen resolves relative paths against the spec's folder, but absolute
-/// paths survive the project being opened from Xcode).
+/// An absolute, `.`- and `..`-free path for the project file: XcodeGen resolves relative paths against the spec's
+/// folder, but absolute paths survive the project being opened from Xcode, and a path with `..` in it reads badly in
+/// the project and in a build log.
 fn absolute(path: &Path) -> Result<String> {
     let path = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().context("no current folder")?.join(path)
     };
-    Ok(path.to_string_lossy().into_owned())
+    Ok(normalize(&path).to_string_lossy().into_owned())
+}
+
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(part.as_os_str());
+                }
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -335,6 +361,12 @@ mod tests {
         assert!(device.contains(&"DEVELOPMENT_TEAM=AB12".to_string()));
         assert!(device.contains(&"-allowProvisioningUpdates".to_string()));
         assert!(device.contains(&"CODE_SIGN_STYLE=Automatic".to_string()));
+    }
+
+    #[test]
+    fn paths_lose_their_dot_dot() {
+        assert_eq!(normalize(Path::new("/a/b/../c/./d")), PathBuf::from("/a/c/d"));
+        assert_eq!(normalize(Path::new("/a/b/../../c")), PathBuf::from("/c"));
     }
 
     #[test]

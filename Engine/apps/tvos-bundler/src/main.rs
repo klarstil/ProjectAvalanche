@@ -14,6 +14,7 @@
 //! **The output contains the user's own disc data. It must never be shared.**
 
 mod bundle;
+mod check;
 mod extract;
 mod paths;
 mod sim;
@@ -52,6 +53,12 @@ enum Command {
         /// Where the extraction goes (default `<game data>/Extracted`).
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
+    },
+    /// Report whether a folder is a complete extraction (the marker, the content index and every file's size).
+    Check {
+        /// The folder to check (default `<game data>/Extracted`).
+        #[arg(long, value_name = "DIR")]
+        data: Option<PathBuf>,
     },
     /// `Extracted/` to `Stage/`: lower-cased `GameData/`, `fonts/` and `launch.json`.
     Stage {
@@ -94,6 +101,9 @@ enum Command {
         /// `Engine/platform/tvos` (default this checkout's).
         #[arg(long, value_name = "DIR")]
         platform_dir: Option<PathBuf>,
+        /// An already-built static library: skip the `cargo build` (it must match the configuration's triple).
+        #[arg(long, value_name = "FILE")]
+        staticlib: Option<PathBuf>,
     },
     /// Install the app on a booted Apple TV Simulator, run it, and keep screenshots, video and the console.
     Sim {
@@ -189,6 +199,13 @@ fn options(command: Command) -> Options {
             }
             o
         }
+        Command::Check { data } => {
+            let mut o = Options::new(Action::Check);
+            if let Some(data) = data {
+                o.data = data;
+            }
+            o
+        }
         Command::Stage { data, out, lang, fonts } => {
             let mut o = Options::new(Action::Stage);
             if let Some(data) = data {
@@ -201,7 +218,7 @@ fn options(command: Command) -> Options {
             o.fonts = fonts;
             o
         }
-        Command::Xcode { stage, config, bundle_id, team, package, project_dir, no_build, platform_dir } => {
+        Command::Xcode { stage, config, bundle_id, team, package, project_dir, no_build, platform_dir, staticlib } => {
             let mut o = Options::new(Action::Xcode);
             o.config = config;
             o.bundle_id = bundle_id;
@@ -209,6 +226,7 @@ fn options(command: Command) -> Options {
             o.package = package;
             o.project_dir = project_dir;
             o.platform_dir = platform_dir;
+            o.staticlib = staticlib;
             if let Some(stage) = stage {
                 o.stage = stage;
             }
