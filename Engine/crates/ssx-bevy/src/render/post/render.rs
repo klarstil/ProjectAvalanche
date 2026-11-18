@@ -68,9 +68,7 @@ struct PostPipelines {
     topogrid_sampler: Sampler,
     blank_depth: TextureView,
     blank_normal: TextureView,
-    fxaa_sampler: Sampler,
     downsample_layout: BindGroupLayoutDescriptor,
-    fxaa_layout: BindGroupLayoutDescriptor,
     adapt_layout: BindGroupLayoutDescriptor,
     bloom_layout: BindGroupLayoutDescriptor,
     final_layout: BindGroupLayoutDescriptor,
@@ -79,7 +77,6 @@ struct PostPipelines {
     blur_h: CachedRenderPipelineId,
     blur_v: CachedRenderPipelineId,
     tonemap: CachedRenderPipelineId,
-    fxaa: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
     adapt: CachedComputePipelineId,
     reduce: CachedComputePipelineId,
@@ -146,13 +143,6 @@ fn init_pipelines(
             ),
         ),
     );
-    let fxaa_layout = BindGroupLayoutDescriptor::new(
-        "ssx_post_fxaa",
-        &BindGroupLayoutEntries::sequential(
-            frag,
-            (uniform_buffer::<PostUniform>(false), texture_2d(float), sampler(SamplerBindingType::Filtering)),
-        ),
-    );
     let render = |label: &'static str, layout: &BindGroupLayoutDescriptor, file: &str, entry: &'static str, format| {
         cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some(label.into()),
@@ -183,13 +173,12 @@ fn init_pipelines(
         topogrid_sampler: device.create_sampler(&topogrid_sampler()),
         blank_depth: blank_view(&device, "ssx_post_blank_depth", TextureFormat::Depth32Float),
         blank_normal: blank_view(&device, "ssx_post_blank_normal", TextureFormat::Rgb10a2Unorm),
-        fxaa_sampler: device.create_sampler(&fxaa_sampler()),
         downsample: render("ssx_post_downsample", &downsample_layout, "post_downsample", "downsample", QUARTER_FORMAT),
         threshold: render("ssx_post_threshold", &bloom_layout, "post_bloom", "threshold", BLOOM_FORMAT),
         blur_h: render("ssx_post_blur_h", &bloom_layout, "post_bloom", "blur_h", BLOOM_FORMAT),
         blur_v: render("ssx_post_blur_v", &bloom_layout, "post_bloom", "blur_v", BLOOM_FORMAT),
         tonemap: render("ssx_post_tonemap", &final_layout, "post_final", "tonemap_pass", FRAME_FORMAT),
-        fxaa: render("ssx_post_fxaa", &fxaa_layout, "post_fxaa", "fxaa_pass", FRAME_FORMAT),
+        // FXAA and the composite are one pass: `composite_pass` runs the FXAA first (`post_final.wesl`).
         composite: render("ssx_post_composite", &final_layout, "post_final", "composite_pass", HDR_FORMAT),
         adapt: compute("ssx_post_adapt", "adapt"),
         reduce: compute("ssx_post_reduce", "reduce"),
@@ -197,7 +186,6 @@ fn init_pipelines(
         adapt_layout,
         bloom_layout,
         final_layout,
-        fxaa_layout,
     };
     commands.insert_resource(pipelines);
 }
@@ -208,7 +196,6 @@ struct ViewTargets {
     bloom_a: TextureView,
     bloom_b: TextureView,
     frame: TextureView,
-    frame_aa: TextureView,
     adapted: Buffer,
     exposure: Buffer,
     uniform: QueuedUniform<PostUniform>,
@@ -256,7 +243,6 @@ fn create_targets(device: &RenderDevice, size: UVec2) -> ViewTargets {
         bloom_a: texture("ssx_post_bloom_a", BLOOM_FORMAT),
         bloom_b: texture("ssx_post_bloom_b", BLOOM_FORMAT),
         frame: sized("ssx_post_frame", FRAME_FORMAT, size),
-        frame_aa: sized("ssx_post_frame_aa", FRAME_FORMAT, size),
         adapted: buffer("ssx_post_adapted", (u64::from(q.x * q.y) * 2 + 64) * 4),
         exposure: buffer("ssx_post_exposure", EXPOSURE_BYTES),
         uniform: QueuedUniform::default(),
@@ -399,7 +385,7 @@ fn post_chain(
     else {
         return;
     };
-    let (Some(tonemap), Some(fxaa), Some(composite)) = (render(p.tonemap), render(p.fxaa), render(p.composite)) else {
+    let (Some(tonemap), Some(composite)) = (render(p.tonemap), render(p.composite)) else {
         return;
     };
     let (Some(adapt), Some(reduce)) = (cache.get_compute_pipeline(p.adapt), cache.get_compute_pipeline(p.reduce))
@@ -518,29 +504,10 @@ fn post_chain(
         crate::particles::render::draw(world, &mut ctx, depth, &t.frame, bloom, post_uniform, &t.exposure);
     }
     draw_ldr_translucents(world, &mut ctx, &ldr.post, LDR_POST_PARTICLES_LABEL, view_entity, depth, &t.frame);
-    let fxaa_bg = device.create_bind_group(
-        "ssx_post_fxaa",
-        &layout(&p.fxaa_layout),
-        &BindGroupEntries::sequential((&t.uniform, &t.frame, &p.fxaa_sampler)),
-    );
-    fullscreen_pass(&mut ctx, "ssx_post_fxaa", &t.frame_aa, fxaa, &fxaa_bg);
-    let composite_bg = final_bg("ssx_post_composite", &t.frame_aa);
+    // FXAA runs inside the composite (`post_final.wesl`): the tonemapped frame is its input, the HDR destination its
+    // output.
+    let composite_bg = final_bg("ssx_post_composite", &t.frame);
     fullscreen_pass(&mut ctx, "ssx_post_composite", post.destination, composite, &composite_bg);
-}
-
-fn fxaa_sampler() -> SamplerDescriptor<'static> {
-    match crate::render::fx_states::sampler("fxaa", "Default", "FrameBufferSampler").and_then(|s| s.descriptor()) {
-        Ok(d) => SamplerDescriptor { label: Some("ssx_post_fxaa"), ..d.as_wgpu() },
-        Err(e) => {
-            warn!("fxaa.fxo sampler states unavailable ({e:#}); clamp + linear");
-            SamplerDescriptor {
-                label: Some("ssx_post_fxaa"),
-                mag_filter: FilterMode::Linear,
-                min_filter: FilterMode::Linear,
-                ..default()
-            }
-        }
-    }
 }
 
 fn overlay_sampler() -> SamplerDescriptor<'static> {

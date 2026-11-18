@@ -67,7 +67,6 @@ impl Plugin for PostPlugin {
         embedded_asset!(app, "post_adapt.wesl");
         embedded_asset!(app, "post_bloom.wesl");
         embedded_asset!(app, "post_final.wesl");
-        embedded_asset!(app, "post_fxaa.wesl");
         app.add_systems(Update, (tick.run_if(resource_exists::<PostSettings>), msaa_off));
         use crate::render::lighting::fade::{LightingFadeSet, faded};
         app.add_systems(Update, follow_lighting.after(LightingFadeSet).run_if(faded));

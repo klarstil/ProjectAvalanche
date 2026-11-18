@@ -44,16 +44,16 @@ impl TopogridUniform {
     }
 }
 
+/// Whether the level loaded the topogrid's grid texture (it can run the pass): `ride::draw` only writes the uniform's
+/// params for such a level. The prepass itself follows the uniform, not this (see `follow_gbuffer`).
+#[derive(Resource)]
+pub struct TopogridLevel;
+
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct PostTopogrid {
     pub uniform: TopogridUniform,
     pub grid: Handle<Image>,
-}
-
-#[derive(Resource)]
-pub struct TopogridLevel {
-    pub gbuffer: bool,
 }
 
 fn blank() -> Image {
@@ -88,6 +88,10 @@ fn grid_image(big_root: &Path) -> Result<(Image, Recipe)> {
 
 pub struct TopogridLoad {
     switched: Vec<String>,
+    /// The goggles' preset runs now, so the prepass is on from the level's first frame.
+    equipped: bool,
+    /// The level has a preset that can run: the grid texture is loaded even while the goggles are in the bag, so
+    /// equipping them mid-ride does not need a load.
     gbuffer: bool,
     grid: Option<(Image, Recipe)>,
     secs: f32,
@@ -95,7 +99,8 @@ pub struct TopogridLoad {
 
 pub fn load(big_root: &Path, scene: &PostFxScene, goggles: Option<&PostFxState>) -> Result<TopogridLoad> {
     let start = std::time::Instant::now();
-    let gbuffer = goggles.is_some_and(runs) || can_run(scene);
+    let equipped = goggles.is_some_and(runs);
+    let gbuffer = equipped || can_run(scene);
     let grid = if gbuffer { Some(grid_image(big_root)?) } else { None };
     let switched = scene
         .presets
@@ -103,11 +108,11 @@ pub fn load(big_root: &Path, scene: &PostFxScene, goggles: Option<&PostFxState>)
         .filter(|(_, (_, st))| st.float(ssx_assets::postfx_topogrid::FIELD_ON).is_some())
         .map(|(n, (p, _))| format!("{n} (layer priority {p:?})"))
         .collect();
-    Ok(TopogridLoad { switched, gbuffer, grid, secs: start.elapsed().as_secs_f32() })
+    Ok(TopogridLoad { switched, equipped, gbuffer, grid, secs: start.elapsed().as_secs_f32() })
 }
 
 pub fn insert(world: &mut World, load: TopogridLoad) -> Result<String> {
-    let TopogridLoad { switched, gbuffer, grid, secs } = load;
+    let TopogridLoad { switched, equipped, gbuffer, grid, secs } = load;
     if let Some((image, recipe)) = grid {
         let handle = {
             let mut images = world.get_resource_mut::<Assets<Image>>().context("no image assets")?;
@@ -117,25 +122,33 @@ pub fn insert(world: &mut World, load: TopogridLoad) -> Result<String> {
     }
     let line = format!(
         "TOPOGRID: gbuffer pass {}, presets with the pass's switch: {} ({secs:.3} s)",
-        if gbuffer { "on" } else { "off" },
+        match (equipped, gbuffer) {
+            (true, _) => "on",
+            (false, true) => "off until the goggles are equipped",
+            (false, false) => "off",
+        },
         switched.join(", ")
     );
-    world.insert_resource(TopogridLevel { gbuffer });
+    world.insert_resource(TopogridLevel);
     Ok(line)
 }
 
 // PORT(choice): the level camera draws Bevy 0.20's depth and normal prepass (`DepthPrepass` + `NormalPrepass`: each
 // game material's prepass fragment shader writes its gbuffer normal, world space ×0.5 + 0.5, into an Rgb10a2Unorm
-// target; the depth goes to a Depth32Float copy) only while the level can run TOPOGRID (the equipped goggles' preset
-// or a startable preset with `on` > 0.001), the pass's only reader; a frame with it costs the prepass's draws, without
-// it the level draws as before. The port's own Bevy-material meshes (script markers, placeholders) take Bevy's prepass
-// shaders. The console's deferred renderer drew its gbuffer pass (8-bit RT, view-space normal) every frame.
+// target; the depth goes to a Depth32Float copy) only while the topogrid is drawing, the pass's only reader; a frame
+// with it costs the prepass's draws, without it the level draws as before. The port's own Bevy-material meshes (script
+// markers, placeholders) take Bevy's prepass shaders. The console's deferred renderer drew its gbuffer pass (8-bit RT,
+// view-space normal) every frame.
+//
+// The uniform, not "a preset exists", decides: `can_run` used to turn the prepass on for every level that *could* run
+// the topogrid — a full-res depth + normal pass of the whole scene every frame with the goggles in the bag. The grid
+// texture is still loaded for those levels, so equipping the goggles mid-ride only adds the pass.
 fn follow_gbuffer(
-    level: Option<Res<TopogridLevel>>,
+    topogrid: Option<Res<PostTopogrid>>,
     cameras: Query<(Entity, Has<NormalPrepass>), With<GamePostCamera>>,
     mut commands: Commands,
 ) {
-    let wanted = level.is_some_and(|l| l.gbuffer);
+    let wanted = topogrid.is_some_and(|t| t.uniform.colour.w > 0.0);
     for (camera, has) in &cameras {
         if wanted && !has {
             commands.entity(camera).insert((DepthPrepass, NormalPrepass));
