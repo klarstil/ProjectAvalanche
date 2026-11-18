@@ -324,12 +324,10 @@ fn launch(udid: &str, bundle_id: &str, args: &[String], log: File, perf_exit: Op
 
 /// Copies the perf folder out of the app's data container into the run folder (next to `console.log`).
 fn copy_perf(udid: &str, bundle_id: &str, out: &Path) -> Result<()> {
-    let container = simctl_capture(&[os("get_app_container"), os(udid), os(bundle_id), os("data")])?;
-    let container = container.trim();
-    if container.is_empty() {
-        bail!("simctl get_app_container printed nothing");
-    }
-    let dir = Path::new(container).join("Library/Caches/ProjectAvalanche/perf");
+    let dir = perf_dir(udid, bundle_id);
+    let Some(dir) = dir else {
+        bail!("no Library/Caches/ProjectAvalanche/perf in {udid}'s app containers");
+    };
     let mut copied = 0;
     for name in ["perf.tsv", "hitches.tsv", "pipelines.tsv"] {
         let source = dir.join(name);
@@ -344,6 +342,31 @@ fn copy_perf(udid: &str, bundle_id: &str, out: &Path) -> Result<()> {
         println!("sim: no perf files in {} (did the app start?)", dir.display());
     }
     Ok(())
+}
+
+/// The perf folder: `simctl get_app_container` when it answers, else the newest data container of the device (the
+/// service can refuse a call from a sandboxed or re-signed process while the folder is still on disk).
+fn perf_dir(udid: &str, bundle_id: &str) -> Option<PathBuf> {
+    if let Ok(container) = simctl_capture(&[os("get_app_container"), os(udid), os(bundle_id), os("data")]) {
+        let dir = Path::new(container.trim()).join("Library/Caches/ProjectAvalanche/perf");
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
+    let home = std::env::var_os("HOME")?;
+    let root = PathBuf::from(home)
+        .join("Library/Developer/CoreSimulator/Devices")
+        .join(udid)
+        .join("data/Containers/Data/Application");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let dir = entry.path().join("Library/Caches/ProjectAvalanche/perf");
+        let Ok(modified) = fs::metadata(&dir).and_then(|m| m.modified()) else { continue };
+        if best.as_ref().is_none_or(|(t, _)| modified > *t) {
+            best = Some((modified, dir));
+        }
+    }
+    best.map(|(_, dir)| dir)
 }
 
 #[cfg(test)]

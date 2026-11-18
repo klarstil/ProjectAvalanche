@@ -133,7 +133,8 @@ pub fn sun_components(travel: Vec3, illuminance: f32) -> impl Bundle {
     (
         DirectionalLight {
             illuminance,
-            shadow_maps_enabled: true,
+            // `SSX_SUN_SHADOW=off` for an A/B of the three cascades (and the 20 depth taps a lit fragment does).
+            shadow_maps_enabled: sun_shadow_enabled(),
             shadow_depth_bias: 0.0,
             shadow_normal_bias: 0.0,
             ..default()
@@ -314,6 +315,12 @@ fn fit_character(
             }
         }
     }
+}
+
+/// `SSX_SUN_SHADOW=off`, read once: a measurement switch for the three 1024² cascades.
+fn sun_shadow_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SSX_SUN_SHADOW").map_or(true, |v| v != "off"))
 }
 
 /// `SSX_CHARACTER_SHADOW=off`, read once (this runs every frame).
