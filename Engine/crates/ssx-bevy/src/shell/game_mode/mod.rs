@@ -7,8 +7,8 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::{
     App, AppExit, Camera, Camera2d, ClearColorConfig, Color, Component, DefaultPlugins, Deref, DerefMut, Entity,
-    IntoScheduleConfigs, MessageReader, Msaa, PluginGroup, PreUpdate, Res, ResMut, Resource, Sprite, Startup, Update,
-    Vec2, Visibility, WindowPlugin, World, default, error, info, warn,
+    IntoScheduleConfigs, Local, MessageReader, Msaa, PluginGroup, PreUpdate, Res, ResMut, Resource, Sprite, Startup,
+    Update, Vec2, Visibility, WindowPlugin, World, default, error, info, warn,
 };
 use bevy::render::view::Tonemapping;
 use bevy::render::{ExtractSchedule, RenderApp};
@@ -252,6 +252,9 @@ fn spawn_front_end_camera(world: &mut World) {
         Tonemapping::None,
         Msaa::Off,
         ui::UiCamera,
+        // The FPS overlay is Bevy UI text: the front end's camera is its UI camera (a level's 3-D camera is marked in
+        // `game_level`).
+        bevy::ui::IsDefaultUiCamera,
         FrontEndCamera,
     ));
 }
@@ -507,6 +510,24 @@ pub fn run(a: GameArgs) -> Result<AppExit> {
     // vsync. `Limiter::Auto` is the plugin's default.
     #[cfg(target_os = "tvos")]
     app.add_plugins(bevy_framepace::FramepacePlugin);
+    // Project Avalanche tvOS patch: the FPS and frame-time overlay (the frame-time graph is off; the text is sized for
+    // the 1920x1080-point screen).
+    #[cfg(target_os = "tvos")]
+    app.add_plugins(bevy::dev_tools::fps_overlay::FpsOverlayPlugin {
+        config: bevy::dev_tools::fps_overlay::FpsOverlayConfig {
+            text_config: bevy::text::TextFont::from_font_size(40.0),
+            text_color: Color::WHITE,
+            enabled: true,
+            refresh_interval: std::time::Duration::from_millis(250),
+            frame_time_graph_config: bevy::dev_tools::fps_overlay::FrameTimeGraphConfig {
+                enabled: false,
+                ..bevy::dev_tools::fps_overlay::FrameTimeGraphConfig::target_fps(60.0)
+            },
+        },
+    });
+    // The same number in the console, for the demo logs and the device measurements.
+    #[cfg(target_os = "tvos")]
+    app.add_systems(Update, log_fps);
     app.add_systems(Startup, report_gpu);
     app.add_systems(Update, app_lifecycle);
     app.insert_resource(crate::shell::device_loss::ShellEndsOnRenderStop::default());
@@ -757,5 +778,19 @@ fn app_lifecycle(
             }
             bevy::window::AppLifecycle::Idle => {}
         }
+    }
+}
+
+/// Project Avalanche tvOS patch: the smoothed FPS every five seconds, in the console log (the on-screen overlay is
+/// Bevy UI and can be covered by a full-screen movie; the log is always there).
+#[cfg(target_os = "tvos")]
+fn log_fps(diagnostics: Res<bevy::diagnostic::DiagnosticsStore>, mut last: Local<Option<Instant>>) {
+    let now = Instant::now();
+    if last.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_secs(5)) {
+        return;
+    }
+    *last = Some(now);
+    if let Some(fps) = diagnostics.get(&bevy::diagnostic::FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()) {
+        info!("fps: {fps:.1}");
     }
 }

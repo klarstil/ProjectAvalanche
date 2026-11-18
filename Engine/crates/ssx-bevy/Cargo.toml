@@ -79,6 +79,8 @@ bevy = { workspace = true, features = [
     "scene",
     "picking",
     "bevy_ui_widgets",
+    # the on-screen FPS overlay (`render_dev_tools` is the feature that turns on `bevy_dev_tools`' render part)
+    "render_dev_tools",
     # image formats and tonemapping
     "tonemapping_luts",
     "png",
