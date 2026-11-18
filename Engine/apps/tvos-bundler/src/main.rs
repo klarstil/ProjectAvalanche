@@ -15,6 +15,7 @@
 
 mod bundle;
 mod check;
+mod device;
 mod extract;
 mod paths;
 mod sim;
@@ -59,6 +60,80 @@ enum Command {
         /// The folder to check (default `<game data>/Extracted`).
         #[arg(long, value_name = "DIR")]
         data: Option<PathBuf>,
+    },
+    /// List the Apple TVs paired with this Mac.
+    Devices,
+    /// The ISO to a signed IPA for the Apple TV: extract when needed, stage, archive, export.
+    BuildDevice {
+        /// The ISO; needed only when `Extracted/` is missing or unfinished.
+        #[arg(long, value_name = "ISO")]
+        iso: Option<PathBuf>,
+        /// The extraction to use (default `<game data>/Extracted`).
+        #[arg(long, value_name = "DIR")]
+        data: Option<PathBuf>,
+        /// The stage root (default `<game data>/Stage`).
+        #[arg(long, value_name = "DIR")]
+        stage: Option<PathBuf>,
+        /// Where the archive and the IPA go (default `<game data>/Device`).
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// The app's bundle id (default `org.projavalanche.tvos.<team>`, stable across runs).
+        #[arg(long, value_name = "ID")]
+        bundle_id: Option<String>,
+        /// The Apple Developer Team ID (default: the Mac's first Apple Development identity).
+        #[arg(long, value_name = "TEAM")]
+        team: Option<String>,
+        /// The crate with the `staticlib`.
+        #[arg(long, value_name = "PACKAGE", default_value = "avalanche-game")]
+        package: String,
+        /// The text language the game starts in.
+        #[arg(long, value_name = "LANG", default_value = "eng_us")]
+        lang: String,
+    },
+    /// Install the signed IPA on the Apple TV and launch it (the save is backed up first).
+    Install {
+        /// The Apple TV's UDID or name (default the first paired one).
+        #[arg(long, value_name = "UDID|NAME")]
+        device: Option<String>,
+        /// The IPA (default `<out>/ProjectAvalanche.ipa`).
+        #[arg(long, value_name = "FILE")]
+        ipa: Option<PathBuf>,
+        /// The device build's folder, for the IPA and the archive (default `<game data>/Device`).
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        #[arg(long, value_name = "ID")]
+        bundle_id: Option<String>,
+        /// Re-export and re-sign the last archive (the 7-day renewal) instead of installing what is there.
+        #[arg(long)]
+        resign_only: bool,
+        /// The Apple Developer Team ID, for --resign-only.
+        #[arg(long, value_name = "TEAM")]
+        team: Option<String>,
+    },
+    /// The app's console for a while, then the system's crash logs (a Jetsam kill is one).
+    Logs {
+        /// The Apple TV's UDID or name (default the first paired one).
+        #[arg(long, value_name = "UDID|NAME")]
+        device: Option<String>,
+        #[arg(long, value_name = "ID")]
+        bundle_id: Option<String>,
+        /// Where the console log and the crash logs go (default `demos/S6/<timestamp>`).
+        #[arg(long, value_name = "DIR")]
+        demo: Option<PathBuf>,
+        /// How long the console is captured, in seconds (default 60).
+        #[arg(long, value_name = "N")]
+        seconds: Option<u64>,
+    },
+    /// Put a backed-up save folder back into the app's container.
+    RestoreSave {
+        /// The Apple TV's UDID or name (default the first paired one).
+        #[arg(long, value_name = "UDID|NAME")]
+        device: Option<String>,
+        #[arg(long, value_name = "ID")]
+        bundle_id: Option<String>,
+        /// The backup folder (a `Game-Data/save-backups/<timestamp>`).
+        #[arg(long, value_name = "DIR")]
+        from: PathBuf,
     },
     /// `Extracted/` to `Stage/`: lower-cased `GameData/`, `fonts/` and `launch.json`.
     Stage {
@@ -197,6 +272,48 @@ fn options(command: Command) -> Options {
             if let Some(out) = out {
                 o.data = out;
             }
+            o
+        }
+        Command::Devices => Options::new(Action::Devices),
+        Command::BuildDevice { iso, data, stage, out, bundle_id, team, package, lang } => {
+            let mut o = Options::new(Action::BuildDevice);
+            o.iso = iso;
+            if let Some(data) = data {
+                o.data = data;
+            }
+            if let Some(stage) = stage {
+                o.stage = stage;
+            }
+            o.out = out;
+            o.bundle_id = bundle_id;
+            o.team = team;
+            o.package = package;
+            o.lang = lang;
+            o
+        }
+        Command::Install { device, ipa, out, bundle_id, resign_only, team } => {
+            let mut o = Options::new(Action::Install);
+            o.device = device;
+            o.ipa = ipa;
+            o.out = out;
+            o.bundle_id = bundle_id;
+            o.resign_only = resign_only;
+            o.team = team;
+            o
+        }
+        Command::Logs { device, bundle_id, demo, seconds } => {
+            let mut o = Options::new(Action::Logs);
+            o.device = device;
+            o.bundle_id = bundle_id;
+            o.demo = demo;
+            o.seconds = seconds;
+            o
+        }
+        Command::RestoreSave { device, bundle_id, from } => {
+            let mut o = Options::new(Action::RestoreSave);
+            o.device = device;
+            o.bundle_id = bundle_id;
+            o.from = Some(from);
             o
         }
         Command::Check { data } => {

@@ -174,7 +174,12 @@ pub fn app_path(project_dir: &Path, config: Config) -> PathBuf {
 
 /// The `cargo build` of the static library.
 pub fn cargo_args(package: &str, triple: &str) -> Vec<OsString> {
-    ["build", "--release", "-p", package, "--no-default-features", "--target", triple].map(OsString::from).to_vec()
+    // `--lib`: the app links the static library; the package's own binary is not needed, and on tvOS its link fails
+    // (`ld: library 'dispatch' not found`, the SDK's libdispatch not being on rustc's link line) while the library is
+    // what the Xcode project takes.
+    ["build", "--release", "--lib", "-p", package, "--no-default-features", "--target", triple]
+        .map(OsString::from)
+        .to_vec()
 }
 
 /// The `xcodebuild` of the `.app`: unsigned for the Simulator, automatic provisioning for the device.
@@ -331,6 +336,7 @@ mod tests {
             [
                 "build",
                 "--release",
+                "--lib",
                 "-p",
                 "avalanche-game",
                 "--no-default-features",
