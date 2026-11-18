@@ -146,6 +146,12 @@ impl WindowSpec {
         }
         if let Some(h) = cli.render_height {
             display.render_height = Some(h);
+        } else if cfg!(target_os = "tvos") && display.render_height.is_none() {
+            // Project Avalanche tvOS: the Apple TV 4K's window is 3840x2160 (1920x1080 points at scale 2), but the
+            // game is a 1080p title and every pass of the custom chain runs four times cheaper at 1920x1080; the
+            // present sprite upscales it. A settings.json value wins, and `--render-height` still overrides this
+            // (`render_size` is a no-op on a 1080p screen: the height is not below the window's).
+            display.render_height = Some(1080);
         }
         let ((width, height), physical) = match window {
             Some(s) => {
