@@ -510,6 +510,11 @@ pub fn run(a: GameArgs) -> Result<AppExit> {
     // vsync. `Limiter::Auto` is the plugin's default.
     #[cfg(target_os = "tvos")]
     app.add_plugins(bevy_framepace::FramepacePlugin);
+    // The plugin's `Limiter::Auto` asks winit for the window's monitor refresh rate; tvOS reports no monitor, so the
+    // limiter returned early and never paced anything — the app free-ran at whatever the GPU managed (47-71 fps in a
+    // simulator run, varying). A fixed cap needs no monitor. `SSX_FPS_CAP=off` (or `auto`, or a rate) overrides it.
+    #[cfg(target_os = "tvos")]
+    app.insert_resource(bevy_framepace::FramepaceSettings { limiter: framepace_limiter() });
     // Project Avalanche tvOS patch: the FPS and frame-time overlay (the frame-time graph is off; the text is sized for
     // the 1920x1080-point screen).
     #[cfg(target_os = "tvos")]
@@ -780,6 +785,22 @@ fn app_lifecycle(
             }
             bevy::window::AppLifecycle::Idle => {}
         }
+    }
+}
+
+/// The frame pacing target: 60 unless `SSX_FPS_CAP` names another rate, `off` or `auto`.
+#[cfg(target_os = "tvos")]
+fn framepace_limiter() -> bevy_framepace::Limiter {
+    use bevy_framepace::Limiter;
+    match std::env::var("SSX_FPS_CAP").as_deref() {
+        Ok("off") => Limiter::Off,
+        Ok("auto") => Limiter::Auto,
+        Ok(rate) => rate
+            .parse::<f64>()
+            .ok()
+            .filter(|f| (10.0..=240.0).contains(f))
+            .map_or_else(|| Limiter::from_framerate(60.0), Limiter::from_framerate),
+        Err(_) => Limiter::from_framerate(60.0),
     }
 }
 
