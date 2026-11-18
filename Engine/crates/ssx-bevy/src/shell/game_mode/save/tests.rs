@@ -1,8 +1,14 @@
+// Project Avalanche tvOS patch S4: the one test that builds a schema is Linux-only (it counts the save writer's
+// writes through a Linux-only counter), so its helper and imports are gated with it (clippy -D warnings on macOS).
+#[cfg(target_os = "linux")]
 use ssx_assets::career::save::PROFILE_GROUP;
+#[cfg(target_os = "linux")]
 use ssx_formats::t3db::{Database, MetaSchema};
 
+#[cfg(target_os = "linux")]
 use super::*;
 
+#[cfg(target_os = "linux")]
 fn schema() -> SaveSchema {
     let tables: [(&str, &[&str]); 6] = [
         ("attribs", &["NAME", "VALUE"]),
