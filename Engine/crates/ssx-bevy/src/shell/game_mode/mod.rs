@@ -7,8 +7,8 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::{
     App, AppExit, Camera, Camera2d, ClearColorConfig, Color, Component, DefaultPlugins, Deref, DerefMut, Entity,
-    IntoScheduleConfigs, Msaa, PluginGroup, PreUpdate, Res, ResMut, Resource, Sprite, Startup, Update, Vec2,
-    Visibility, WindowPlugin, World, default, error, info, warn,
+    IntoScheduleConfigs, MessageReader, Msaa, PluginGroup, PreUpdate, Res, ResMut, Resource, Sprite, Startup, Update,
+    Vec2, Visibility, WindowPlugin, World, default, error, info, warn,
 };
 use bevy::render::view::Tonemapping;
 use bevy::render::{ExtractSchedule, RenderApp};
@@ -503,6 +503,7 @@ pub fn run(a: GameArgs) -> Result<AppExit> {
     let defaults = defaults.disable::<bevy::audio::AudioPlugin>();
     app.add_plugins((defaults, FrameTimeDiagnosticsPlugin::default(), ui::UiPlugin, ui::globe::GlobePlugin));
     app.add_systems(Startup, report_gpu);
+    app.add_systems(Update, app_lifecycle);
     app.insert_resource(crate::shell::device_loss::ShellEndsOnRenderStop::default());
     if let Some(watch) = dev {
         app.add_plugins(crate::render::reload::ReloadPlugin { big_root: a.big_root.clone(), watch });
@@ -724,4 +725,32 @@ fn mount_mods(
 
 fn audio_values(list: &[(u16, i32)]) -> Vec<(u32, i32)> {
     list.iter().filter(|(id, _)| (0x21..=0x2A).contains(id)).map(|&(id, v)| (u32::from(id), v)).collect()
+}
+
+/// Project Avalanche tvOS patch: the Home button suspends the app. Bevy runs one last update before the suspension and
+/// none while it lasts, but the first update after the resume would advance the game by the time spent in the
+/// background (capped at the virtual clock's maximum delta). Pausing the virtual clock before the suspension makes the
+/// resume continue exactly where it was. tvOS interrupts the audio with the suspension itself, so nothing else stops.
+fn app_lifecycle(
+    mut events: MessageReader<bevy::window::WindowEvent>,
+    mut time: ResMut<bevy::time::Time<bevy::time::Virtual>>,
+) {
+    for event in events.read() {
+        let bevy::window::WindowEvent::AppLifecycle(lifecycle) = event else { continue };
+        match lifecycle {
+            bevy::window::AppLifecycle::WillSuspend | bevy::window::AppLifecycle::Suspended => {
+                if !time.is_paused() {
+                    time.pause();
+                    info!("shell: the app is suspended: the game's clock paused");
+                }
+            }
+            bevy::window::AppLifecycle::WillResume | bevy::window::AppLifecycle::Running => {
+                if time.is_paused() {
+                    time.unpause();
+                    info!("shell: the app resumed: the game's clock continues");
+                }
+            }
+            bevy::window::AppLifecycle::Idle => {}
+        }
+    }
 }
