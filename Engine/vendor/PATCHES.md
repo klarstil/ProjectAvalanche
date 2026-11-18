@@ -48,13 +48,14 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `rav1d` 1.1.0 | T17, T18, T39, T40 |
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24 |
 | `gilrs-core` 0.6.8 | T21, T35, T36 |
-| `winit` 0.30.13 | T25, T26, T41 |
+| `winit` 0.30.13 | T25, T26, T41, T43 |
 | `bevy_render` 0.20.0 | T27 |
 | `bevy_core_pipeline` 0.20.0 | T28 |
 | `bevy_asset` 0.20.0 | T29 |
 | `bevy_log` 0.20.0 | T30 |
 | `bevy_winit` 0.20.0 | T31 |
 | `nix` 0.31.3 | T38 |
+| `naga` 30.0.1 | T42 |
 | `cpal` 0.17.3 | T32, T33 |
 | `mach2` 0.5.0 | T34 |
 
@@ -779,3 +780,23 @@ its `UIWindow` from the application-did-finish-launching notification, before an
 - The app shell (`Engine/platform/tvos/src/main.m` and `Info.plist.tmpl`) declares `UIApplicationSceneManifest` with an
   `AvalancheSceneDelegate`, which attaches the window when the scene connects *after* the window was created (and again
   on `sceneDidBecomeActive`). Together the two cover both orders.
+
+## T42 — naga picks Metal's gradient helper by image dimension (`naga`, vendored for it)
+
+**Why.** naga's MSL backend wrote `gradient2d` for every `textureSampleGrad`. A cube texture's gradients are `vec3`, and
+the tvOS 27 Metal compiler rejects `metal::gradient2d(float3, float3)` with "no known conversion from 'float3' to
+'float2'". Bevy's PBR environment reflection is exactly that call, so `pbr_opaque_mesh_pipeline` failed to build and the
+level drew nothing (the splash and menus, on other pipelines, still worked).
+
+**What.**
+- `src/back/msl/writer.rs`: `put_image_sample_level` chooses `gradientcube` for `ImageDimension::Cube`, `gradient3d` for
+  `D3`, and `gradient2d` otherwise.
+
+## T43 — a full-screen window on tvOS (`winit`, vendored for it)
+
+**Why.** winit sized the window from the requested inner size; the game's desktop default is 1600×900 logical points,
+so on the Apple TV's 1920×1080-point screen it filled only the middle (3200×1800 of 3840×2160 pixels).
+
+**What.**
+- `src/platform_impl/ios/window.rs`: on tvOS the frame is the screen's bounds, whatever size was asked for. iOS keeps
+  the old behaviour.

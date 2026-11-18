@@ -161,6 +161,7 @@ bevy_replicon = { path = "vendor/bevy_replicon-0.45.2" }
 rav1d = { path = "vendor/rav1d-1.1.0" }
 # Project Avalanche tvOS patches S1 (T25-T31)
 nix = { path = "vendor/nix-0.31.3" }
+naga = { path = "vendor/naga-30.0.1" }
 winit = { path = "vendor/winit-0.30.13" }
 bevy_render = { path = "vendor/bevy_render-0.20.0" }
 bevy_core_pipeline = { path = "vendor/bevy_core_pipeline-0.20.0" }

@@ -513,16 +513,22 @@ impl Window {
 
         let screen_bounds = screen.bounds();
 
-        let frame = match window_attributes.inner_size {
-            Some(dim) => {
-                let scale_factor = screen.scale();
-                let size = dim.to_logical::<f64>(scale_factor as f64);
-                CGRect {
-                    origin: screen_bounds.origin,
-                    size: CGSize { width: size.width as _, height: size.height as _ },
-                }
-            },
-            None => screen_bounds,
+        // Project Avalanche patch T43: the Apple TV app has one full-screen window. The game's desktop size
+        // (1600x900 logical) would otherwise leave most of the screen black.
+        let frame = if cfg!(target_os = "tvos") {
+            screen_bounds
+        } else {
+            match window_attributes.inner_size {
+                Some(dim) => {
+                    let scale_factor = screen.scale();
+                    let size = dim.to_logical::<f64>(scale_factor as f64);
+                    CGRect {
+                        origin: screen_bounds.origin,
+                        size: CGSize { width: size.width as _, height: size.height as _ },
+                    }
+                },
+                None => screen_bounds,
+            }
         };
 
         let view = WinitView::new(mtm, &window_attributes, frame);
