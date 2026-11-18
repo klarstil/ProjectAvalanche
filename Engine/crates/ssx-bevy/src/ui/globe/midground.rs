@@ -124,10 +124,14 @@ pub fn texture_bytes<'a>(textures: impl IntoIterator<Item = (&'a [Vec<u8>], Opti
 
 pub fn bytes_line(n: usize, [k, bc, rgba, all]: [usize; 4]) -> String {
     let mb = |b: usize| b as f64 / 1048576.0;
+    // Both footprints: which one the GPU gets depends on `TEXTURE_COMPRESSION_BC` (Apple9 and later, i.e. the A19; the
+    // A15's and the simulator's devices may not have it), and `render/terrain/textures.rs` logs the path taken.
     format!(
-        "{k} of {n} textures with the disc's blocks ({:.1} MB), the rest RGBA8 only ({:.1} MB); all as RGBA8 {:.1} MB",
+        "{k} of {n} textures with the disc's blocks ({:.1} MB), the rest RGBA8 only ({:.1} MB); {:.1} MB as BC, {:.1} MB \
+         decoded",
         mb(bc),
         mb(rgba),
+        mb(bc + rgba),
         mb(all)
     )
 }
