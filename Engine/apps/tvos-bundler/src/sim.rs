@@ -138,6 +138,8 @@ pub struct Device {
     pub name: String,
     pub state: String,
     pub runtime: String,
+    /// The runtime's version (`(27, 2)` for `…SimRuntime.tvOS-27-2`).
+    pub version: (u32, u32),
 }
 
 fn simctl() -> OsString {
@@ -164,25 +166,69 @@ fn simctl_capture(args: &[OsString]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The named device, else a booted Apple TV, else the first Apple TV, else a newly created one.
+/// The named device, else the newest Apple TV (newest tvOS runtime, then newest generation), else a newly created one.
+///
+/// The newest runtime matters: the app's deployment target is tvOS 26.0, so a tvOS 17.2 simulator cannot install it.
+/// `simctl`'s JSON lists the runtimes oldest first, so "the first Apple TV" would be the oldest one.
 fn ensure_device(requested: Option<&str>) -> Result<Device> {
     let json: Value = serde_json::from_str(&simctl_capture(&[os("list"), os("devices"), os("--json")])?)
         .context("simctl list devices --json is not JSON")?;
     let devices = devices_from_json(&json);
-    if let Some(want) = requested {
-        if let Some(device) = devices.iter().find(|d| d.udid == want || d.name == want) {
-            return Ok(device.clone());
+    let device = if let Some(want) = requested {
+        match devices.iter().find(|d| d.udid == want || d.name == want) {
+            Some(device) => device.clone(),
+            None => {
+                println!("sim: no Simulator named {want}; creating one");
+                create_device(Some(want))?
+            }
         }
-        println!("sim: no Simulator named {want}; creating one");
-        return create_device(Some(want));
+    } else if let Some(device) = best_device(&devices) {
+        device.clone()
+    } else {
+        create_device(None)?
+    };
+    check_runtime(&device)?;
+    Ok(device)
+}
+
+/// The best existing Apple TV: the newest tvOS runtime, then the newest generation (4th over 3rd).
+fn best_device(devices: &[Device]) -> Option<&Device> {
+    devices.iter().filter(|d| d.name.contains("Apple TV")).max_by_key(|d| (d.version, generation(&d.name)))
+}
+
+/// The runtime's version from its identifier (`…SimRuntime.tvOS-27-2` → `(27, 2)`).
+fn runtime_version(runtime: &str) -> (u32, u32) {
+    let tail = runtime.rsplit("tvOS-").next().unwrap_or_default();
+    let mut parts = tail.split('-').filter_map(|p| p.parse::<u32>().ok());
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
+/// The generation in a device type's name (`Apple TV 4K (4th generation)` → 4; 0 without one).
+fn generation(name: &str) -> u32 {
+    let inner = name.rsplit_once('(').map_or(name, |(_, rest)| rest);
+    inner.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0)
+}
+
+/// The app's deployment target as numbers (`26.0` → `(26, 0)`).
+fn deployment_version() -> (u32, u32) {
+    let mut parts = crate::xcode::DEPLOYMENT_TARGET.split('.').filter_map(|p| p.parse::<u32>().ok());
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
+/// The simulator must be able to install an app built for the deployment target.
+fn check_runtime(device: &Device) -> Result<()> {
+    let floor = deployment_version();
+    if device.version < floor {
+        bail!(
+            "the best tvOS Simulator is {} ({}), but the app's deployment target is {}: install tvOS {}.x in Xcode > \
+             Settings > Platforms (or pass --device with a newer one)",
+            device.name,
+            device.runtime,
+            crate::xcode::DEPLOYMENT_TARGET,
+            floor.0
+        );
     }
-    if let Some(device) = devices.iter().find(|d| d.state == "Booted" && d.name.contains("Apple TV")) {
-        return Ok(device.clone());
-    }
-    if let Some(device) = devices.iter().find(|d| d.name.contains("Apple TV")) {
-        return Ok(device.clone());
-    }
-    create_device(None)
+    Ok(())
 }
 
 fn devices_from_json(json: &Value) -> Vec<Device> {
@@ -204,6 +250,7 @@ fn devices_from_json(json: &Value) -> Vec<Device> {
                 name: name.to_string(),
                 state: device["state"].as_str().unwrap_or("Unknown").to_string(),
                 runtime: runtime.clone(),
+                version: runtime_version(runtime),
             });
         }
     }
@@ -220,7 +267,7 @@ fn create_device(name: Option<&str>) -> Result<Device> {
         .flatten()
         .filter(|r| r["isAvailable"].as_bool() != Some(false))
         .filter(|r| r["identifier"].as_str().is_some_and(|id| id.contains("SimRuntime.tvOS")))
-        .max_by_key(|r| version_key(r["version"].as_str().unwrap_or("")))
+        .max_by_key(|r| runtime_version(r["identifier"].as_str().unwrap_or("")))
         .and_then(|r| r["identifier"].as_str())
         .context("no tvOS Simulator runtime is installed: Xcode > Settings > Platforms, install tvOS, then run again")?
         .to_string();
@@ -228,10 +275,13 @@ fn create_device(name: Option<&str>) -> Result<Device> {
     let types: Value = serde_json::from_str(&simctl_capture(&[os("list"), os("devicetypes"), os("--json")])?)
         .context("simctl list devicetypes --json is not JSON")?;
     let list: Vec<&Value> = types["devicetypes"].as_array().into_iter().flatten().collect();
-    let pick = list
-        .iter()
-        .find(|t| t["name"].as_str().is_some_and(|n| n.contains("Apple TV 4K")))
-        .or_else(|| list.iter().find(|t| t["name"].as_str().is_some_and(|n| n.contains("Apple TV"))))
+    let newest = |filter: fn(&str) -> bool| {
+        list.iter()
+            .filter(|t| t["name"].as_str().is_some_and(filter))
+            .max_by_key(|t| generation(t["name"].as_str().unwrap_or("")))
+    };
+    let pick = newest(|n| n.contains("Apple TV 4K"))
+        .or_else(|| newest(|n| n.contains("Apple TV")))
         .and_then(|t| Some((t["identifier"].as_str()?, t["name"].as_str()?)))
         .context("no Apple TV device type is installed: Xcode > Settings > Platforms, install tvOS")?;
     let name = name.unwrap_or(pick.1);
@@ -239,14 +289,14 @@ fn create_device(name: Option<&str>) -> Result<Device> {
     if udid.is_empty() {
         bail!("simctl create printed no UDID");
     }
-    println!("sim: created the Simulator {name} ({udid})");
-    Ok(Device { udid, name: name.to_string(), state: "Shutdown".into(), runtime })
-}
-
-/// The version of a runtime as numbers, so `26.0` beats `9.0` (string order would not).
-fn version_key(version: &str) -> (u32, u32) {
-    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+    println!("sim: created the Simulator {name} ({udid}, {})", runtime_version(&runtime).0);
+    Ok(Device {
+        udid,
+        name: name.to_string(),
+        state: "Shutdown".into(),
+        runtime: runtime.clone(),
+        version: runtime_version(&runtime),
+    })
 }
 
 fn boot(udid: &str) -> Result<()> {
@@ -332,6 +382,49 @@ mod tests {
         assert_eq!(marks(90), [5, 15, 30, 60]);
         assert_eq!(marks(10), [5]);
         assert!(marks(3).is_empty());
+    }
+
+    #[test]
+    fn picks_the_newest_runtime_and_generation() {
+        let json: Value = serde_json::from_str(
+            r#"{"devices":{
+                "com.apple.CoreSimulator.SimRuntime.tvOS-17-2":[
+                    {"udid":"TV-OLD","name":"Apple TV 4K (3rd generation)","state":"Booted","isAvailable":true}
+                ],
+                "com.apple.CoreSimulator.SimRuntime.tvOS-27-2":[
+                    {"udid":"TV-4K-3","name":"Apple TV 4K (3rd generation)","state":"Shutdown","isAvailable":true},
+                    {"udid":"TV-4K-4","name":"Apple TV 4K (4th generation)","state":"Shutdown","isAvailable":true}
+                ]}}"#,
+        )
+        .unwrap();
+        let devices = devices_from_json(&json);
+        let best = best_device(&devices).expect("an Apple TV");
+        assert_eq!(best.udid, "TV-4K-4", "a runtime that can install, then the newest generation");
+        assert_eq!(best.version, (27, 2));
+
+        // A 4th generation on an old runtime must not win over a 3rd generation that can install the app.
+        let json: Value = serde_json::from_str(
+            r#"{"devices":{
+                "com.apple.CoreSimulator.SimRuntime.tvOS-17-2":[
+                    {"udid":"TV-4K-OLD","name":"Apple TV 4K (4th generation)","state":"Shutdown","isAvailable":true}
+                ],
+                "com.apple.CoreSimulator.SimRuntime.tvOS-27-2":[
+                    {"udid":"TV-3K-NEW","name":"Apple TV 4K (3rd generation)","state":"Shutdown","isAvailable":true}
+                ]}}"#,
+        )
+        .unwrap();
+        let devices = devices_from_json(&json);
+        assert_eq!(best_device(&devices).unwrap().udid, "TV-3K-NEW");
+    }
+
+    #[test]
+    fn reads_versions_and_generations() {
+        assert_eq!(runtime_version("com.apple.CoreSimulator.SimRuntime.tvOS-27-2"), (27, 2));
+        assert_eq!(runtime_version("com.apple.CoreSimulator.SimRuntime.tvOS-17-2"), (17, 2));
+        assert_eq!(generation("Apple TV 4K (4th generation)"), 4);
+        assert_eq!(generation("Apple TV 4K (3rd generation)"), 3);
+        assert_eq!(generation("Apple TV"), 0);
+        assert_eq!(deployment_version(), (26, 0));
     }
 
     #[test]
