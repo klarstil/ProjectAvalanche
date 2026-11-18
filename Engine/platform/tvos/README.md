@@ -1,51 +1,77 @@
-# Project Avalanche on tvOS — Platform Support
+# Project Avalanche on tvOS
 
-## Prerequisites
+A signed tvOS app of Project Avalanche, made from your own SSX (2012) Xbox 360 disc. The work is split into slices (see
+`.brian/plan-tvos-port.md`); this folder holds what the app shell needs, and `Engine/apps/tvos-bundler` is the tool that
+puts it together.
 
-- macOS with Xcode 26+ and the tvOS platform installed
-  - Open Xcode > Settings > Platforms and download the tvOS Simulator runtime
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
-- Rust targets installed (done automatically by `rust-toolchain.toml`):
-  ```sh
-  rustup target add aarch64-apple-tvos aarch64-apple-tvos-sim
-  ```
+**The app and any IPA made from it contain your own disc's data. Never share them.**
 
-## Quick Start (S1 Smoke App)
+## What you need
 
-1. Build the smoke app for the tvOS Simulator:
-   ```sh
-   ./Engine/platform/tvos/scripts/build-sim.sh
-   ```
+- A Mac with **Xcode** and its tvOS platform installed (Xcode > Settings > Platforms > tvOS), and the command line
+  tools (`xcode-select --install`).
+- **XcodeGen**: `brew install xcodegen`.
+- A Rust toolchain with the tvOS targets: `rustup target add aarch64-apple-tvos aarch64-apple-tvos-sim` (both are in
+  `Engine/rust-toolchain.toml`).
+- Your SSX (2012) Xbox 360 ISO.
+- For the device: an Apple TV with developer mode on, paired in Xcode > Window > Devices and Simulators, and an Apple
+  ID signed in to Xcode > Settings > Accounts.
 
-2. Run the demo harness:
-   ```sh
-   ./Engine/platform/tvos/scripts/sim-demo.sh \
-     ./Engine/platform/tvos/.xcode/DerivedData/Build/Products/Debug-appletvsimulator/Avalanche.app \
-     org.projavalanche.tvos.smoke \
-     ./Game-Data/demos/S1
-   ```
+## Folders
 
-## Directory Layout
+Everything lives under `$AVALANCHE_GAME_DATA` (default `<main checkout>/Game-Data`, so a git worktree finds the main
+checkout's data):
 
 ```
-platform/tvos/
-├── xcodegen/
-│   └── project.yml.tmpl   # XcodeGen project template
-├── src/
-│   ├── main.m              # Objective-C app entry point
-│   └── Info.plist.tmpl     # App Info.plist template
-├── scripts/
-│   ├── build-sim.sh        # Build for tvOS Simulator
-│   └── sim-demo.sh         # Demo harness (install, launch, capture)
-└── README.md               # This file
+Game-Data/
+  ssx.iso            your disc image (git ignores it)
+  Extracted/         big/, disc/, setup.json, content.tsv      (the launcher's extraction)
+  Stage/
+    GameData/        the same data, lower-cased                (what the app reads)
+    fonts/           the six shipped fonts                     (beside the executable)
+    launch.json      the game arguments the app adds
+    xcode/           project.yml, Info.plist, .xcodeproj, DerivedData
+  demos/S5/<time>/   screenshots, run.mp4, console.log
 ```
 
-## Targets
+`GameData/` is lower-cased because the game lower-cases every asset request and the Apple TV's volume is
+case-sensitive: the Simulator would not catch a mismatch, the device would.
 
-- `aarch64-apple-tvos` — Apple TV device (A19)
-- `aarch64-apple-tvos-sim` — tvOS Simulator (Apple Silicon Mac)
+## Build and run in the Simulator
 
-## Bundler (S5+)
+```sh
+cargo build -p tvos-bundler --release
 
-The `tvos-bundler` CLI wraps these scripts and automates extraction, staging,
-and code signing. See `.brian/plan-tvos-port.md` §S5.
+# one command: extract (when needed), stage, build, run 90 s, keep the evidence
+Engine/target/release/tvos-bundler build-sim \
+  --iso "$AVALANCHE_GAME_DATA/ssx.iso" --seconds 90
+
+# or step by step
+tvos-bundler extract --iso "$AVALANCHE_GAME_DATA/ssx.iso"
+tvos-bundler stage
+tvos-bundler xcode --config sim
+tvos-bundler sim --seconds 90 -- --boot-movie skip --launch exp_alps_grandgolliat_drop_1_race@12 --autoplay
+```
+
+The scripts `scripts/build-sim.sh` and `scripts/sim-demo.sh` are thin wrappers around the same commands.
+
+Until the game's own tvOS entry point lands (slice S4), build the smoke app instead:
+
+```sh
+tvos-bundler xcode --config sim --package tvos-smoke
+tvos-bundler sim --seconds 30
+```
+
+## The Apple TV
+
+Slice S6 adds `devices`, `build-device` and `install` (signing with automatic provisioning through `xcrun devicectl`).
+Until then the Xcode project this tool generates is a normal Xcode project: open `Stage/xcode/ProjectAvalanche.xcodeproj`,
+pick the Apple TV as the run destination and press Run.
+
+## Notes
+
+- Deployment target: tvOS 26.0 (the engineer's Apple TV 4K).
+- The app icon is not set yet: a development install gets the generic icon. App Store distribution is out of scope.
+- `GameData/` is a folder reference in the Xcode project, so the app bundle holds the data as one folder. It is read-only.
+- The save and settings live in the app's `Library/Caches/ProjectAvalanche`; slice S8 mirrors the save into
+  `NSUserDefaults` so a cache purge does not lose it.

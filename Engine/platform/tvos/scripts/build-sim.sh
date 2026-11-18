@@ -1,46 +1,28 @@
-#!/usr/bin/env bash
-# Project Avalanche tvOS — Build the smoke app for the tvOS Simulator.
-# Usage: ./build-sim.sh [--release]
-# Prerequisites: Xcode with tvOS platform, `brew install xcodegen`, Rust tvOS targets.
-set -euo pipefail
+#!/bin/sh
+# Extract (when needed), stage, build the Xcode project and run the app in the tvOS Simulator, in one go.
+#
+# Usage: build-sim.sh [--iso <path>] [--seconds N] [-- demo args...]
+#
+# A thin wrapper around `tvos-bundler build-sim`; build the bundler once with
+#   cargo build -p tvos-bundler --release
+# The folders come from $AVALANCHE_GAME_DATA (default <main checkout>/Game-Data).
+set -eu
 
-cd "$(dirname "$0")/../../.."
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+engine=$(CDPATH= cd -- "$here/../../.." && pwd)
 
-RELEASE_FLAG=""
-TARGET_DIR="debug"
-RUST_TRIPLE="aarch64-apple-tvos-sim"
-
-if [[ "${1:-}" == "--release" ]]; then
-    RELEASE_FLAG="--release"
-    TARGET_DIR="release"
+bundler=${TVOS_BUNDLER:-}
+if [ -z "$bundler" ]; then
+    for candidate in "$engine/target/release/tvos-bundler" "$engine/target/debug/tvos-bundler"; do
+        if [ -x "$candidate" ]; then
+            bundler=$candidate
+            break
+        fi
+    done
+fi
+if [ -z "$bundler" ]; then
+    echo "build-sim: no tvos-bundler binary; run: cargo build -p tvos-bundler --release" >&2
+    exit 2
 fi
 
-echo "=== Building Rust staticlib for $RUST_TRIPLE ==="
-cargo build $RELEASE_FLAG -p tvos-smoke --target "$RUST_TRIPLE"
-
-RUST_TARGET_DIR="$(pwd)/target"
-STAGE_DIR="$(pwd)/platform/tvos"
-FONTS_DIR="$(pwd)/assets/fonts"
-BUNDLE_ID="org.projavalanche.tvos.smoke"
-RUST_LIB_NAME="tvos_smoke"
-
-echo "=== Generating Xcode project with XcodeGen ==="
-# Render the template with env vars
-export RUST_TARGET_DIR RUST_TRIPLE STAGE_DIR FONTS_DIR BUNDLE_ID RUST_LIB_NAME
-mkdir -p "$STAGE_DIR/.xcode"
-xcodegen generate \
-    --spec "$STAGE_DIR/xcodegen/project.yml.tmpl" \
-    --project "$STAGE_DIR/.xcode" \
-    --use-cache
-
-echo "=== Building with xcodebuild for tvOS Simulator ==="
-xcodebuild \
-    -project "$STAGE_DIR/.xcode/ProjectAvalanche.xcodeproj" \
-    -scheme Avalanche \
-    -sdk appletvsimulator \
-    -configuration "${TARGET_DIR^}" \
-    -derivedDataPath "$STAGE_DIR/.xcode/DerivedData" \
-    build
-
-echo "=== Build complete ==="
-echo "App: $STAGE_DIR/.xcode/DerivedData/Build/Products/${TARGET_DIR^}-appletvsimulator/Avalanche.app"
+exec "$bundler" build-sim "$@"

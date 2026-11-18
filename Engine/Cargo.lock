@@ -9971,6 +9971,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tvos-bundler"
+version = "0.4.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "serde_json",
+ "ssx-assets",
+ "ssx-content",
+]
+
+[[package]]
 name = "tvos-smoke"
 version = "0.4.1"
 dependencies = [

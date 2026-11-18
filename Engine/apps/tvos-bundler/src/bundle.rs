@@ -1,0 +1,442 @@
+//! The bundle: what to do, in which order, with which folders.
+//!
+//! One `Bundle` holds the resolved options of one command; [`Bundle::plan`] turns them into a [`Plan`], an ordered list
+//! of [`Step`]s; [`Plan::run`] runs them and passes the app path and the bundle id from one step to the next. The
+//! commands are then one line each: `build-sim` is `extract` + `stage` + `xcode` + `sim`, and the steps are the same
+//! code the single commands use.
+//!
+//! Folders (all under `$AVALANCHE_GAME_DATA`, default `<main checkout>/Game-Data`):
+//! - `Extracted/` — the extraction's output, what the launcher makes (`big/`, `disc/`, `setup.json`, `content.tsv`).
+//! - `Stage/` — what goes into the app: `GameData/` (lower-cased), `fonts/`, `launch.json`, and `xcode/` (the
+//!   generated project and DerivedData).
+//! - `demos/<slice>/<timestamp>/` — screenshots, the video and the console log of a Simulator run.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+use crate::{check, extract, sim, stage, util, xcode};
+
+/// What the command line asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Extract,
+    Check,
+    Stage,
+    Xcode,
+    Sim,
+    SimDemo,
+    BuildSim,
+}
+
+/// The app's configuration: the Simulator or the Apple TV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Config {
+    Sim,
+    Device,
+}
+
+impl Config {
+    /// The Rust target triple the static library is built for.
+    pub fn triple(self) -> &'static str {
+        match self {
+            Config::Sim => "aarch64-apple-tvos-sim",
+            Config::Device => "aarch64-apple-tvos",
+        }
+    }
+
+    /// The `xcodebuild -sdk` of this configuration.
+    pub fn sdk(self) -> &'static str {
+        match self {
+            Config::Sim => "appletvsimulator",
+            Config::Device => "appletvos",
+        }
+    }
+
+    /// The product folder inside DerivedData.
+    pub fn products(self) -> &'static str {
+        match self {
+            Config::Sim => "Release-appletvsimulator",
+            Config::Device => "Release-appletvos",
+        }
+    }
+}
+
+impl std::fmt::Display for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Config::Sim => "sim",
+            Config::Device => "device",
+        })
+    }
+}
+
+/// Every value one bundle run uses, with the defaults of a fresh checkout.
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub command: Action,
+    /// `$AVALANCHE_GAME_DATA`: the folder holding `Extracted/`, `Stage/`, `demos/` and the ISO.
+    pub game_data: PathBuf,
+    /// The extraction (`big/`, `disc/`, `setup.json`, `content.tsv`).
+    pub data: PathBuf,
+    /// The stage: what the app bundle takes.
+    pub stage: PathBuf,
+    pub iso: Option<PathBuf>,
+    pub lang: String,
+    /// Where `fonts/` comes from; default `Engine/assets/fonts` of this checkout.
+    pub fonts: Option<PathBuf>,
+    pub config: Config,
+    pub bundle_id: Option<String>,
+    pub team: Option<String>,
+    /// The crate that produces the static library (`avalanche-game`; `tvos-smoke` until S4 lands).
+    pub package: String,
+    pub project_dir: Option<PathBuf>,
+    pub demo: Option<PathBuf>,
+    pub seconds: Option<u64>,
+    /// The Simulator device's name; default the first Apple TV 4K.
+    pub device: Option<String>,
+    /// An already-built `.app` (the `sim-demo` command and `sim --app`).
+    pub app: Option<PathBuf>,
+    /// Arguments after `--`, passed to the app (the game's own test flags).
+    pub game_args: Vec<String>,
+    /// `Engine/platform/tvos`; default this checkout's.
+    pub platform_dir: Option<PathBuf>,
+    /// An already-built static library; skips the `cargo build` of the Xcode step.
+    pub staticlib: Option<PathBuf>,
+    /// Run `xcodebuild` in the Xcode step (`--no-build` clears it).
+    pub build: bool,
+}
+
+impl Options {
+    /// The defaults of a checkout, for one command.
+    pub fn new(command: Action) -> Self {
+        let game_data = game_data_root();
+        Self {
+            command,
+            data: game_data.join("Extracted"),
+            stage: game_data.join("Stage"),
+            game_data,
+            iso: None,
+            lang: "eng_us".into(),
+            fonts: None,
+            config: Config::Sim,
+            bundle_id: None,
+            team: None,
+            package: "avalanche-game".into(),
+            project_dir: None,
+            demo: None,
+            seconds: None,
+            device: None,
+            app: None,
+            game_args: Vec::new(),
+            platform_dir: None,
+            staticlib: None,
+            build: true,
+        }
+    }
+
+    /// The generated Xcode project's folder.
+    pub fn project_folder(&self) -> PathBuf {
+        self.project_dir.clone().unwrap_or_else(|| self.stage.join("xcode"))
+    }
+
+    /// The demo folder: the one given, else `demos/S5/<timestamp>`.
+    pub fn demo_folder(&self) -> PathBuf {
+        self.demo.clone().unwrap_or_else(|| self.game_data.join("demos").join("S5").join(util::timestamp()))
+    }
+
+    /// `Engine/platform/tvos`: the template, `main.m` and `Info.plist.tmpl`.
+    pub fn platform_folder(&self) -> Result<PathBuf> {
+        if let Some(dir) = &self.platform_dir {
+            return Ok(dir.clone());
+        }
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../platform/tvos");
+        if bundled.is_dir() {
+            return Ok(bundled);
+        }
+        // A copied binary: look for the checkout from where we stand.
+        if let Some(root) = checkout_root() {
+            let dir = root.join("Engine/platform/tvos");
+            if dir.is_dir() {
+                return Ok(dir);
+            }
+        }
+        bail!("no Engine/platform/tvos found (looked in {}); pass --platform-dir", bundled.display())
+    }
+
+    /// The fonts folder: the one given, else this checkout's `Engine/assets/fonts`.
+    pub fn fonts_folder(&self) -> Result<PathBuf> {
+        if let Some(dir) = &self.fonts {
+            return Ok(dir.clone());
+        }
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        if bundled.is_dir() {
+            return Ok(bundled);
+        }
+        if let Some(root) = checkout_root() {
+            let dir = root.join("Engine/assets/fonts");
+            if dir.is_dir() {
+                return Ok(dir);
+            }
+        }
+        bail!("no fonts folder found (looked in {}); pass --fonts", bundled.display())
+    }
+
+    /// The bundle id: the one given, else a stable one derived from the team (free Apple IDs have a weekly quota of
+    /// new App IDs, so it must not change between runs).
+    pub fn resolved_bundle_id(&self) -> String {
+        if let Some(id) = &self.bundle_id {
+            return id.clone();
+        }
+        let suffix = self.team.as_deref().map_or_else(|| "sim".to_string(), stable_suffix);
+        format!("org.projavalanche.tvos.{suffix}")
+    }
+}
+
+/// A bundle-id-safe, stable suffix of a team id: lower-case ASCII letters and digits, a dash for anything else.
+pub fn stable_suffix(team: &str) -> String {
+    let mut out: String =
+        team.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    out = out.trim_matches('-').to_string();
+    if out.is_empty() { "team".to_string() } else { out }
+}
+
+/// The checkout this binary was built in, found through git so a worktree finds its main checkout's `Game-Data`
+/// (which is ignored by git and never copied into a worktree).
+pub fn checkout_root() -> Option<PathBuf> {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let git_dir = PathBuf::from(text.trim());
+    git_dir.parent().map(Path::to_path_buf)
+}
+
+/// `$AVALANCHE_GAME_DATA`, else `<main checkout>/Game-Data`, else `./Game-Data`.
+pub fn game_data_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("AVALANCHE_GAME_DATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Some(root) = checkout_root() {
+        return root.join("Game-Data");
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("Game-Data")
+}
+
+/// The bundle, and the plan of the command it was asked for.
+pub struct Bundle {
+    pub opts: Options,
+}
+
+impl Bundle {
+    pub fn new(opts: Options) -> Self {
+        Self { opts }
+    }
+
+    /// The ordered steps of this command.
+    pub fn plan(&self) -> Result<Plan> {
+        let o = &self.opts;
+        let steps = match o.command {
+            Action::Extract => vec![Step::Extract(extract::Extract {
+                iso: o.iso.clone().context("extract needs --iso <path to the SSX Xbox 360 ISO>")?,
+                out: o.data.clone(),
+            })],
+            Action::Check => vec![Step::Check(check::Check { data: o.data.clone() })],
+            Action::Stage => vec![Step::Stage(stage::Stage {
+                data: o.data.clone(),
+                out: o.stage.clone(),
+                lang: o.lang.clone(),
+                fonts: o.fonts_folder()?,
+            })],
+            Action::Xcode => vec![Step::Xcode(self.xcode_step()?)],
+            Action::Sim => {
+                let mut steps = Vec::new();
+                // With no .app given, build it first: `sim` is the plan's "xcodebuild, then the demo harness" for the
+                // Simulator. `sim --app <path>` (and `sim-demo`) only runs an existing app.
+                if o.app.is_none() {
+                    steps.push(Step::Xcode(self.xcode_step()?));
+                }
+                steps.push(Step::Sim(self.sim_step()?));
+                steps
+            }
+            Action::SimDemo => vec![Step::Sim(sim::Sim {
+                app: Some(o.app.clone().context("sim-demo needs the .app's path")?),
+                bundle_id: Some(o.resolved_bundle_id()),
+                out: o.demo_folder(),
+                seconds: o.seconds,
+                device: o.device.clone(),
+                args: o.game_args.clone(),
+            })],
+            Action::BuildSim => {
+                let mut steps = Vec::new();
+                if !is_extracted(&o.data) {
+                    let iso = o.iso.clone().context(
+                        "build-sim needs --iso <path> the first time: the extraction in Extracted/ is missing or \
+                         unfinished (run `tvos-bundler extract` once, or point --data at one)",
+                    )?;
+                    steps.push(Step::Extract(extract::Extract { iso, out: o.data.clone() }));
+                } else {
+                    println!("using the extraction in {}", o.data.display());
+                }
+                steps.push(Step::Stage(stage::Stage {
+                    data: o.data.clone(),
+                    out: o.stage.clone(),
+                    lang: o.lang.clone(),
+                    fonts: o.fonts_folder()?,
+                }));
+                steps.push(Step::Xcode(self.xcode_step()?));
+                steps.push(Step::Sim(self.sim_step()?));
+                steps
+            }
+        };
+        Ok(Plan { steps })
+    }
+
+    fn xcode_step(&self) -> Result<xcode::Xcode> {
+        let o = &self.opts;
+        Ok(xcode::Xcode {
+            stage: o.stage.clone(),
+            config: o.config,
+            bundle_id: o.resolved_bundle_id(),
+            team: o.team.clone(),
+            package: o.package.clone(),
+            project_dir: o.project_folder(),
+            platform_dir: o.platform_folder()?,
+            staticlib: o.staticlib.clone(),
+            build: o.build,
+        })
+    }
+
+    fn sim_step(&self) -> Result<sim::Sim> {
+        let o = &self.opts;
+        let app = o.app.clone().or_else(|| {
+            let path = xcode::app_path(&o.project_folder(), o.config);
+            path.is_dir().then_some(path)
+        });
+        Ok(sim::Sim {
+            app,
+            bundle_id: Some(o.resolved_bundle_id()),
+            out: o.demo_folder(),
+            seconds: o.seconds,
+            device: o.device.clone(),
+            args: o.game_args.clone(),
+        })
+    }
+}
+
+/// Whether the extraction is complete enough to stage (`ssx-assets`' own check).
+pub fn is_extracted(data: &Path) -> bool {
+    ssx_assets::folder::state(data).is_complete()
+}
+
+/// What one step hands the next.
+#[derive(Clone, Debug, Default)]
+pub struct PlanContext {
+    /// The built `.app`, set by the Xcode step.
+    pub app: Option<PathBuf>,
+    pub bundle_id: Option<String>,
+}
+
+/// One thing to do.
+pub enum Step {
+    Extract(extract::Extract),
+    Check(check::Check),
+    Stage(stage::Stage),
+    Xcode(xcode::Xcode),
+    Sim(sim::Sim),
+}
+
+impl Step {
+    pub fn run(&self, cx: &mut PlanContext) -> Result<()> {
+        match self {
+            Step::Extract(step) => step.run(),
+            Step::Check(step) => step.run(),
+            Step::Stage(step) => step.run(),
+            Step::Xcode(step) => step.run(cx),
+            Step::Sim(step) => step.run(cx),
+        }
+    }
+}
+
+/// The steps of one command, in order.
+pub struct Plan {
+    pub steps: Vec<Step>,
+}
+
+impl Plan {
+    pub fn run(self) -> Result<()> {
+        let mut cx = PlanContext::default();
+        let total = self.steps.len();
+        for (i, step) in self.steps.iter().enumerate() {
+            if total > 1 {
+                println!("\n[{}/{}] {}", i + 1, total, step.name());
+            }
+            step.run(&mut cx)?;
+        }
+        Ok(())
+    }
+}
+
+impl Step {
+    fn name(&self) -> &'static str {
+        match self {
+            Step::Extract(_) => "extract",
+            Step::Check(_) => "check",
+            Step::Stage(_) => "stage",
+            Step::Xcode(_) => "xcode",
+            Step::Sim(_) => "sim",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundle_ids_are_stable_and_safe() {
+        assert_eq!(stable_suffix("AB12CD34EF"), "ab12cd34ef");
+        assert_eq!(stable_suffix("Team/Id 9"), "team-id-9");
+        assert_eq!(stable_suffix("///"), "team");
+        let mut opts = Options::new(Action::Sim);
+        opts.team = Some("AB12CD34EF".into());
+        assert_eq!(opts.resolved_bundle_id(), "org.projavalanche.tvos.ab12cd34ef");
+        assert_eq!(opts.resolved_bundle_id(), "org.projavalanche.tvos.ab12cd34ef");
+        opts.bundle_id = Some("com.example.own".into());
+        assert_eq!(opts.resolved_bundle_id(), "com.example.own");
+    }
+
+    #[test]
+    fn the_demo_folder_is_under_game_data() {
+        let mut opts = Options::new(Action::Sim);
+        opts.game_data = PathBuf::from("/tmp/gd");
+        let demo = opts.demo_folder();
+        assert!(demo.starts_with("/tmp/gd/demos/S5"), "{}", demo.display());
+        opts.demo = Some(PathBuf::from("/tmp/out"));
+        assert_eq!(opts.demo_folder(), PathBuf::from("/tmp/out"));
+    }
+
+    #[test]
+    fn sim_builds_first_unless_given_an_app() {
+        let mut opts = Options::new(Action::Sim);
+        opts.platform_dir = Some(PathBuf::from("/tmp"));
+        let plan = Bundle::new(opts.clone()).plan().unwrap();
+        assert_eq!(plan.steps.len(), 2, "xcode, then sim");
+
+        opts.app = Some(PathBuf::from("/tmp/ProjectAvalanche.app"));
+        let plan = Bundle::new(opts).plan().unwrap();
+        assert_eq!(plan.steps.len(), 1, "only sim");
+    }
+
+    #[test]
+    fn build_sim_needs_an_iso_only_when_nothing_is_extracted() {
+        let mut opts = Options::new(Action::BuildSim);
+        opts.data = PathBuf::from("/definitely/not/extracted");
+        let err = Bundle::new(opts).plan().err().expect("no --iso must fail").to_string();
+        assert!(err.contains("--iso"), "{err}");
+    }
+}
