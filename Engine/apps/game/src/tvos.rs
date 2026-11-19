@@ -8,6 +8,8 @@
 //!   tvOS branch for a caller that arrives without it.
 //! - No terminal: the arguments come from `<App>.app/launch.json` (an array of strings the bundler writes) plus the
 //!   process's own arguments, so `simctl launch -- --boot-movie skip …` still adds the game's test flags.
+//! - The DLC the bundler staged into `<App>.app/GameData/DLC` is mounted as the game's base content (plan S9); a title
+//!   update inside it is mounted too. `SSX_DLC=off` / `SSX_TU=off` skip them for an A/B run.
 
 use std::path::{Path, PathBuf};
 
@@ -62,6 +64,18 @@ fn run_from_bundle() -> Result<()> {
         "--discord-presence".to_string(),
         "off".to_string(),
     ];
+    // The bundler installs the user's DLC dump into `GameData/DLC`; mount it as the game's base content. The title
+    // update, when the same dump had one, is the folder `DLC/Title Updates`.
+    let dlc = resources.join("GameData/DLC");
+    if dlc.is_dir() && !env_off("SSX_DLC") {
+        args.push("--dlc-root".into());
+        args.push(dlc.to_string_lossy().into_owned());
+        let tu = dlc.join(ssx_assets::content::title_update::TU_DIR);
+        if tu.is_dir() && !env_off("SSX_TU") {
+            args.push("--tu-root".into());
+            args.push(tu.to_string_lossy().into_owned());
+        }
+    }
     let launch = resources.join("launch.json");
     if launch.is_file() {
         let text = std::fs::read_to_string(&launch).with_context(|| format!("reading {}", launch.display()))?;
@@ -74,6 +88,11 @@ fn run_from_bundle() -> Result<()> {
     let cli = Cli::try_parse_from(&args).map_err(|e| anyhow::anyhow!("{e}"))?;
     run(cli)?;
     Ok(())
+}
+
+/// Whether `key` is set to a value that means off (`off`, `0`, `false`), like the game's other `SSX_*` switches.
+fn env_off(key: &str) -> bool {
+    std::env::var(key).is_ok_and(|v| matches!(v.as_str(), "off" | "0" | "false"))
 }
 
 /// The app bundle's resource folder: `<App>.app`, where the stage put `GameData/`, `fonts/` and `launch.json`.

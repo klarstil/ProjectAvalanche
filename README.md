@@ -128,6 +128,11 @@ then. Changes apply the next time the game starts, and nothing needs to be extra
    originals are never changed. A damaged package is not installed, and a package whose data does not decode is
    listed but not loaded.
 
+**On tvOS** there is no launcher. `tvos-bundler stage` installs `Game-Data/dlc.zip` into the app's `GameData/DLC`
+when that file exists; pass `--dlc <file|folder>` for another dump, or `--no-dlc` to leave it out. The app mounts it at
+startup, and `SSX_DLC=off` skips it for an A/B run. The DLC lives inside the app bundle (read-only, never purged); a
+changed zip is picked up by the next `stage`. The Mount Eddie and Presell Pack dump is about 467 MB extracted.
+
 Each installed package has a switch to turn it off and a **Remove** button (it goes to the system trash). The DLC's
 tracks, riders, outfits, boards and texts then show up in the game as on the console. The DLC's Global Events needed
 EA's servers and cannot be played.

@@ -25,11 +25,14 @@ checkout's data):
 ```
 Game-Data/
   ssx.iso            your disc image (git ignores it)
+  dlc.zip            your DLC dump, when you have one        (optional; never shared)
   Extracted/         big/, disc/, setup.json, content.tsv      (the launcher's extraction)
   Stage/
     GameData/        the same data, lower-cased                (what the app reads)
+      DLC/           the installed DLC packages                (when a dump was staged)
     fonts/           the six shipped fonts                     (beside the executable)
     launch.json      the game arguments the app adds
+    .dlc.json        which dump produced Stage/GameData/DLC
     xcode/           project.yml, Info.plist, .xcodeproj, DerivedData
   demos/S5/<time>/   screenshots, run.mp4, console.log
 ```
@@ -66,6 +69,30 @@ cube, the Metal adapter report, a 440 Hz tone and the gamepad log — is still t
 tvos-bundler xcode --config sim --package tvos-smoke
 tvos-bundler sim --seconds 30
 ```
+
+## DLC
+
+The bundler installs your own DLC dump into the app bundle, and the app mounts it at startup. The engine, the package
+checks and the mount are the same as the launcher's.
+
+```sh
+# Game-Data/dlc.zip is found and installed automatically
+tvos-bundler stage
+
+# or name the dump (a .zip or a folder of LIVE/CON/PIRS packages)
+tvos-bundler stage --dlc "$AVALANCHE_GAME_DATA/DLC- 4541096D"
+
+# leave it out (and remove a staged copy)
+tvos-bundler stage --no-dlc
+```
+
+The install extracts each package under `GameData/DLC/<mount name>`, writes `dlc.toml`, and deletes the original
+package files: the game reads the extracted folders. A title update inside the dump goes to
+`GameData/DLC/Title Updates` and is mounted too. The app passes `--dlc-root`/`--tu-root` itself; `SSX_DLC=off` and
+`SSX_TU=off` skip them for an A/B run (`tvos-bundler sim --env SSX_DLC=off`).
+
+A changed zip is reinstalled by the next `stage`; an unchanged one is skipped (the `.dlc.json` stamp). The DLC is
+inside the read-only bundle, so it survives a cache purge, and the save mirror (S8) is unaffected.
 
 ## The Apple TV
 

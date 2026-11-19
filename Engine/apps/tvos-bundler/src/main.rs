@@ -3,7 +3,7 @@
 //! One command per step, and one that runs them all:
 //! ```text
 //! tvos-bundler extract  --iso ~/ssx.iso                 # ISO → Extracted/
-//! tvos-bundler stage                                   # Extracted/ → Stage/ (lower-cased GameData, fonts, launch.json)
+//! tvos-bundler stage                                   # Extracted/ → Stage/ (lower-cased GameData, fonts, launch.json, DLC)
 //! tvos-bundler xcode --config sim                      # Stage/ → xcode/ (project, static library, .app)
 //! tvos-bundler sim --seconds 90 -- --boot-movie skip   # install and run in the Simulator
 //! tvos-bundler build-sim --iso ~/ssx.iso --seconds 90  # all of it, extracting only when needed
@@ -89,6 +89,12 @@ enum Command {
         /// The text language the game starts in.
         #[arg(long, value_name = "LANG", default_value = "eng_us")]
         lang: String,
+        /// A DLC dump: a .zip or a folder of content packages (default `<game data>/dlc.zip` when it exists).
+        #[arg(long, value_name = "FILE|DIR")]
+        dlc: Option<PathBuf>,
+        /// Leave the DLC out and remove one a previous stage installed.
+        #[arg(long, conflicts_with = "dlc")]
+        no_dlc: bool,
     },
     /// Install the signed IPA on the Apple TV and launch it (the save is backed up first).
     Install {
@@ -138,7 +144,7 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         from: PathBuf,
     },
-    /// `Extracted/` to `Stage/`: lower-cased `GameData/`, `fonts/` and `launch.json`.
+    /// `Extracted/` to `Stage/`: lower-cased `GameData/`, `fonts/`, `launch.json`, and a DLC dump when there is one.
     Stage {
         /// The extraction to stage (default `<game data>/Extracted`).
         #[arg(long, value_name = "DIR")]
@@ -152,6 +158,13 @@ enum Command {
         /// The fonts folder (default this checkout's `Engine/assets/fonts`).
         #[arg(long, value_name = "DIR")]
         fonts: Option<PathBuf>,
+        /// A DLC dump: a .zip or a folder of LIVE/CON/PIRS content packages (default `<game data>/dlc.zip` when it
+        /// exists). Installed into `GameData/DLC` and mounted by the app.
+        #[arg(long, value_name = "FILE|DIR")]
+        dlc: Option<PathBuf>,
+        /// Leave the DLC out and remove one a previous stage installed.
+        #[arg(long, conflicts_with = "dlc")]
+        no_dlc: bool,
     },
     /// `Stage/` to an Xcode project and (by default) a `.app`.
     Xcode {
@@ -243,6 +256,12 @@ enum Command {
         /// The text language the game starts in.
         #[arg(long, value_name = "LANG", default_value = "eng_us")]
         lang: String,
+        /// A DLC dump: a .zip or a folder of content packages (default `<game data>/dlc.zip` when it exists).
+        #[arg(long, value_name = "FILE|DIR")]
+        dlc: Option<PathBuf>,
+        /// Leave the DLC out and remove one a previous stage installed.
+        #[arg(long, conflicts_with = "dlc")]
+        no_dlc: bool,
         /// The app's bundle id (default `org.projavalanche.tvos.<team>`, stable across runs).
         #[arg(long, value_name = "ID")]
         bundle_id: Option<String>,
@@ -288,7 +307,7 @@ fn options(command: Command) -> Options {
             o
         }
         Command::Devices => Options::new(Action::Devices),
-        Command::BuildDevice { iso, data, stage, out, bundle_id, team, package, lang } => {
+        Command::BuildDevice { iso, data, stage, out, bundle_id, team, package, lang, dlc, no_dlc } => {
             let mut o = Options::new(Action::BuildDevice);
             o.iso = iso;
             if let Some(data) = data {
@@ -302,6 +321,8 @@ fn options(command: Command) -> Options {
             o.team = team;
             o.package = package;
             o.lang = lang;
+            o.dlc = dlc;
+            o.no_dlc = no_dlc;
             o
         }
         Command::Install { device, ipa, out, bundle_id, resign_only, team } => {
@@ -337,7 +358,7 @@ fn options(command: Command) -> Options {
             }
             o
         }
-        Command::Stage { data, out, lang, fonts } => {
+        Command::Stage { data, out, lang, fonts, dlc, no_dlc } => {
             let mut o = Options::new(Action::Stage);
             if let Some(data) = data {
                 o.data = data;
@@ -347,6 +368,8 @@ fn options(command: Command) -> Options {
             }
             o.lang = lang;
             o.fonts = fonts;
+            o.dlc = dlc;
+            o.no_dlc = no_dlc;
             o
         }
         Command::Xcode { stage, config, bundle_id, team, package, project_dir, no_build, platform_dir, staticlib } => {
@@ -389,7 +412,22 @@ fn options(command: Command) -> Options {
             o.game_args = args;
             o
         }
-        Command::BuildSim { iso, data, stage, demo, lang, bundle_id, team, package, seconds, device, perf, args } => {
+        Command::BuildSim {
+            iso,
+            data,
+            stage,
+            demo,
+            lang,
+            dlc,
+            no_dlc,
+            bundle_id,
+            team,
+            package,
+            seconds,
+            device,
+            perf,
+            args,
+        } => {
             let mut o = Options::new(Action::BuildSim);
             o.iso = iso;
             if let Some(data) = data {
@@ -400,6 +438,8 @@ fn options(command: Command) -> Options {
             }
             o.demo = demo;
             o.lang = lang;
+            o.dlc = dlc;
+            o.no_dlc = no_dlc;
             o.bundle_id = bundle_id;
             o.team = team;
             o.package = package;

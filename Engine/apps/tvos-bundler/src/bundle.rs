@@ -90,6 +90,10 @@ pub struct Options {
     pub lang: String,
     /// Where `fonts/` comes from; default `Engine/assets/fonts` of this checkout.
     pub fonts: Option<PathBuf>,
+    /// A DLC dump to install under `GameData/DLC` (`--dlc`).
+    pub dlc: Option<PathBuf>,
+    /// `--no-dlc`: leave the DLC out and remove one a previous stage installed.
+    pub no_dlc: bool,
     pub config: Config,
     pub bundle_id: Option<String>,
     pub team: Option<String>,
@@ -136,6 +140,8 @@ impl Options {
             iso: None,
             lang: "eng_us".into(),
             fonts: None,
+            dlc: None,
+            no_dlc: false,
             config: Config::Sim,
             bundle_id: None,
             team: None,
@@ -220,6 +226,22 @@ impl Options {
         bail!("no fonts folder found (looked in {}); pass --fonts", bundled.display())
     }
 
+    /// The DLC dump to install: `--dlc`, else `<game data>/dlc.zip` (or the extraction's sibling) when it exists.
+    pub fn dlc_source(&self) -> Option<PathBuf> {
+        if self.no_dlc {
+            return None;
+        }
+        if let Some(dlc) = &self.dlc {
+            return Some(dlc.clone());
+        }
+        let beside = self.data.parent().unwrap_or(&self.game_data).join("dlc.zip");
+        if beside.is_file() {
+            return Some(beside);
+        }
+        let root = self.game_data.join("dlc.zip");
+        root.is_file().then_some(root)
+    }
+
     /// The bundle id: the one given, else a stable one derived from the team (free Apple IDs have a weekly quota of
     /// new App IDs, so it must not change between runs).
     pub fn resolved_bundle_id(&self) -> String {
@@ -301,6 +323,8 @@ impl Bundle {
                     out: o.stage.clone(),
                     lang: o.lang.clone(),
                     fonts: o.fonts_folder()?,
+                    dlc: o.dlc_source(),
+                    no_dlc: o.no_dlc,
                 }));
                 let team = o.team_or_detect()?;
                 steps.push(Step::Xcode(xcode::Xcode {
@@ -358,6 +382,8 @@ impl Bundle {
                 out: o.stage.clone(),
                 lang: o.lang.clone(),
                 fonts: o.fonts_folder()?,
+                dlc: o.dlc_source(),
+                no_dlc: o.no_dlc,
             })],
             Action::Xcode => vec![Step::Xcode(self.xcode_step()?)],
             Action::Sim => {
@@ -396,6 +422,8 @@ impl Bundle {
                     out: o.stage.clone(),
                     lang: o.lang.clone(),
                     fonts: o.fonts_folder()?,
+                    dlc: o.dlc_source(),
+                    no_dlc: o.no_dlc,
                 }));
                 steps.push(Step::Xcode(self.xcode_step()?));
                 steps.push(Step::Sim(self.sim_step()?));

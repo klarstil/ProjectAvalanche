@@ -5,6 +5,9 @@
 //!   asset request, and the Apple TV's volume is case-sensitive, so this is what makes the bundle load on the device.
 //!   `content.tsv` is rewritten to match and `setup.json`'s recorded index hash is updated, or the game would call its
 //!   own index damaged (and the multiplayer/sim-id hashes that read it would fail).
+//! - `GameData/DLC/` — the user's DLC packages, installed from `--dlc` (or `<game data>/dlc.zip`) when one is given.
+//!   The app mounts them at startup (`--dlc-root`), and a title update inside the dump as `--tu-root`. The original
+//!   package files are removed after extraction: the game reads the extracted folders, not the packages.
 //! - `fonts/` — the six shipped fonts and their manifest, beside the executable inside the `.app` (that is where
 //!   `ssx-content/src/font/shipped.rs` looks first).
 //! - `launch.json` — the game's arguments the app adds to its own (`--lang …`); the tvOS entry point appends the
@@ -16,17 +19,26 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, bail};
+use ssx_assets::content::dlc;
 use ssx_content::hash::{ContentHash, ContentIndex};
 
 use crate::{paths, util};
+
+/// The stamp that records which source produced the staged DLC, so an unchanged zip is not extracted on every stage.
+const DLC_STAMP: &str = ".dlc.json";
 
 pub struct Stage {
     pub data: PathBuf,
     pub out: PathBuf,
     pub lang: String,
     pub fonts: PathBuf,
+    /// A DLC dump (a `.zip` or a folder of content packages) to install under `GameData/DLC`.
+    pub dlc: Option<PathBuf>,
+    /// Leave the DLC out and remove one a previous stage installed.
+    pub no_dlc: bool,
 }
 
 impl Stage {
@@ -79,6 +91,13 @@ impl Stage {
         fs::write(self.out.join("launch.json"), launch)
             .with_context(|| format!("writing {}", self.out.join("launch.json").display()))?;
 
+        let dlc_root = game.join("DLC");
+        if self.no_dlc {
+            remove_dlc(&dlc_root, &self.out)?;
+        } else if let Some(source) = &self.dlc {
+            install_dlc(source, &self.data.join("big"), &dlc_root, &self.out)?;
+        }
+
         println!(
             "staged {} files ({}) into {}; {} font files, launch.json (--lang {})",
             util::count(placed.files),
@@ -89,6 +108,100 @@ impl Stage {
         );
         println!("next: tvos-bundler xcode --stage {} --config sim", self.out.display());
         Ok(())
+    }
+}
+
+/// The staged DLC: install `source` unless the stamp says it is the same dump and the staged set still loads.
+fn install_dlc(source: &Path, big_root: &Path, dlc_root: &Path, stage: &Path) -> Result<()> {
+    let stamp_path = stage.join(DLC_STAMP);
+    let stamp = Stamp::of(source)?;
+    if stamp.is_file && stamp_matches(&stamp, &stamp_path) && staged_dlc_is_ready(dlc_root) {
+        println!("dlc: {} is unchanged", source.display());
+        return Ok(());
+    }
+    let report = dlc::install(source, dlc_root, Some(big_root), true).map_err(|e| anyhow::anyhow!("DLC: {e}"))?;
+    for line in report.lines() {
+        println!("dlc: {line}");
+    }
+    prune_packages(dlc_root, &report);
+    let members: usize = report.installed.iter().map(|p| p.members).sum();
+    let bytes: u64 = report.installed.iter().map(|p| p.bytes).sum();
+    println!(
+        "dlc: {} package(s), {} members, {} extracted into {}",
+        report.installed.len(),
+        util::count(members as u64),
+        util::bytes(bytes),
+        dlc_root.display()
+    );
+    let stamp = serde_json::json!({
+        "source": stamp.path.to_string_lossy(),
+        "size": stamp.len,
+        "mtime": stamp.mtime,
+        "packages": report.installed.iter().map(|p| p.folder.clone()).collect::<Vec<_>>(),
+    });
+    fs::write(&stamp_path, serde_json::to_vec_pretty(&stamp)?)
+        .with_context(|| format!("writing {}", stamp_path.display()))?;
+    Ok(())
+}
+
+/// Whether the stamp is the one this source wrote.
+fn stamp_matches(stamp: &Stamp, stamp_path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(stamp_path) else { return false };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    let source = stamp.path.to_string_lossy();
+    value["source"].as_str() == Some(source.as_ref())
+        && value["size"].as_u64() == Some(stamp.len)
+        && value["mtime"].as_u64() == Some(stamp.mtime)
+}
+
+/// Whether the staged `DLC/` still loads: a readable `dlc.toml`, at least one package, and every package ready and
+/// undamaged. A package whose vaults do not decode is reinstalled from the source.
+fn staged_dlc_is_ready(dlc_root: &Path) -> bool {
+    let set = dlc::DlcSet::load(dlc_root);
+    set.list_error.is_none() && !set.packages.is_empty() && set.packages.iter().all(|p| p.ready && p.damaged.is_none())
+}
+
+/// Removes the original `LIVE`/`CON`/`PIRS` files the installer keeps beside the extracted folders. The game reads
+/// only the folders; keeping the packages would double the DLC's size in the bundle.
+fn prune_packages(dlc_root: &Path, report: &dlc::InstallReport) {
+    for package in &report.installed {
+        let path = dlc_root.join(&package.package);
+        if path.is_file()
+            && let Err(e) = fs::remove_file(&path)
+        {
+            println!("dlc: {} stays: {e}", path.display());
+        }
+    }
+}
+
+/// `--no-dlc`: remove a DLC a previous stage installed, and its stamp.
+fn remove_dlc(dlc_root: &Path, stage: &Path) -> Result<()> {
+    if dlc_root.exists() {
+        fs::remove_dir_all(dlc_root).with_context(|| format!("removing {}", dlc_root.display()))?;
+        println!("dlc: removed {}", dlc_root.display());
+    }
+    let stamp = stage.join(DLC_STAMP);
+    if stamp.is_file() {
+        fs::remove_file(&stamp).with_context(|| format!("removing {}", stamp.display()))?;
+    }
+    Ok(())
+}
+
+/// The parts of the source that say it has not changed since the last install. A folder is always reinstalled: its
+/// own mtime misses an edited file inside it, and a dump is a handful of packages.
+struct Stamp {
+    path: PathBuf,
+    len: u64,
+    mtime: u64,
+    is_file: bool,
+}
+
+impl Stamp {
+    fn of(source: &Path) -> Result<Self> {
+        let meta = fs::metadata(source).with_context(|| format!("reading {}", source.display()))?;
+        let path = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+        let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        Ok(Stamp { path, len: meta.len(), mtime, is_file: meta.is_file() })
     }
 }
 
@@ -226,7 +339,7 @@ mod tests {
         fs::create_dir_all(&fonts).unwrap();
         fs::write(fonts.join("fonts.toml"), b"manifest").unwrap();
         fs::write(fonts.join("NotoSans-Regular.ttf"), b"font").unwrap();
-        Stage { data, out: root.join("Stage"), lang: "eng_us".into(), fonts }
+        Stage { data, out: root.join("Stage"), lang: "eng_us".into(), fonts, dlc: None, no_dlc: false }
     }
 
     #[test]
@@ -255,6 +368,41 @@ mod tests {
     }
 
     #[test]
+    fn a_dlc_source_without_a_package_is_refused() {
+        use ssx_content::zip::{PackFile, ZipError, ZipLimits, write_zip};
+
+        let root = std::env::temp_dir().join(format!("tvos-bundler-stage-dlc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut stage = fixture(&root);
+        let source = root.join("dlc.zip");
+        let mut zip = Vec::new();
+        let files = [PackFile { name: "note.txt".into(), bytes: b"not a package".to_vec() }];
+        write_zip(&mut zip, files.into_iter().map(Ok::<_, ZipError>), &ZipLimits::default()).unwrap();
+        fs::write(&source, zip).unwrap();
+        stage.dlc = Some(source);
+        let err = stage.run().unwrap_err().to_string();
+        assert!(err.contains("no DLC package or title update was found"), "{err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn no_dlc_removes_a_staged_folder_and_its_stamp() {
+        let root = std::env::temp_dir().join(format!("tvos-bundler-stage-nodlc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut stage = fixture(&root);
+        stage.run().unwrap();
+        let dlc = stage.out.join("GameData/DLC");
+        fs::create_dir_all(dlc.join("package")).unwrap();
+        fs::write(dlc.join("dlc.toml"), b"format = 1\n").unwrap();
+        fs::write(stage.out.join(DLC_STAMP), b"{}").unwrap();
+        stage.no_dlc = true;
+        stage.run().unwrap();
+        assert!(!dlc.exists());
+        assert!(!stage.out.join(DLC_STAMP).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn refuses_an_index_with_two_names_of_one_case() {
         let text = format!("path\tsize\tblake3\nbig/data0/A\t1\t{}\nbig/data0/a\t1\t{}\n", hash(b"x"), hash(b"y"));
         let err = lower_index(&text).unwrap_err().to_string();
@@ -270,6 +418,8 @@ mod tests {
             out: root.join("Stage"),
             lang: "eng_us".into(),
             fonts: root.join("fonts"),
+            dlc: None,
+            no_dlc: false,
         };
         let err = stage.run().unwrap_err().to_string();
         assert!(err.contains("tvos-bundler extract --iso"), "{err}");
