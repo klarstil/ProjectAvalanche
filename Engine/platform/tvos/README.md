@@ -56,9 +56,10 @@ tvos-bundler xcode --config sim
 tvos-bundler sim --seconds 90 -- --boot-movie skip --launch exp_alps_grandgolliat_drop_1_race@12 --autoplay
 ```
 
-The Simulator is the newest installed tvOS runtime and the newest Apple TV 4K generation: the app's deployment target is
-tvOS 26.0, so an older runtime cannot install it (the bundler refuses one and says which to install). `--device <name or
-UDID>` picks another.
+The Simulator is the newest installed tvOS runtime, the newest Apple TV 4K generation, and that generation's 1080p
+variant when the runtime has one (`Apple TV 4K (4th generation) (at 1080p)`): the game renders at 1080p, so a 4K
+Simulator window only adds host-side present cost. The app's deployment target is tvOS 26.0, so an older runtime cannot
+install it (the bundler refuses one and says which to install). `--device <name or UDID>` picks another.
 
 The scripts `scripts/build-sim.sh` and `scripts/sim-demo.sh` are thin wrappers around the same commands.
 

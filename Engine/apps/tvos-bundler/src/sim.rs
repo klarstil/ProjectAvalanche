@@ -2,7 +2,9 @@
 //!
 //! This is the plan's demo harness, ported from `sim-demo.sh` so there is one implementation: the script is a thin
 //! wrapper around this command. It
-//! - boots a named Apple TV 4K (creating one with `simctl create` when none exists),
+//! - boots a named Apple TV 4K (creating one with `simctl create` when none exists); with no name it takes the newest
+//!   tvOS runtime, the newest generation, and that generation's 1080p variant when the runtime has one. The game renders
+//!   at 1080p (the present sprite upscales), so a 4K Simulator window only adds host-side present cost to the numbers.
 //! - installs and launches the app with `simctl launch --console-pty`, its console in `<out>/console.log`,
 //! - fails when the app's log says `panicked` or it exits non-zero, and prints where everything is.
 //!
@@ -33,7 +35,7 @@ pub struct Sim {
     pub bundle_id: Option<String>,
     pub out: PathBuf,
     pub seconds: Option<u64>,
-    /// The Simulator's name or UDID; default the first Apple TV.
+    /// The Simulator's name or UDID; default the newest Apple TV 4K at 1080p.
     pub device: Option<String>,
     /// The app's own arguments (after `--`).
     pub args: Vec<String>,
@@ -161,7 +163,8 @@ fn simctl_capture(args: &[OsString]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The named device, else the newest Apple TV (newest tvOS runtime, then newest generation), else a newly created one.
+/// The named device, else the newest Apple TV (newest tvOS runtime, then newest generation, then its 1080p variant),
+/// else a newly created one.
 ///
 /// The newest runtime matters: the app's deployment target is tvOS 26.0, so a tvOS 17.2 simulator cannot install it.
 /// `simctl`'s JSON lists the runtimes oldest first, so "the first Apple TV" would be the oldest one.
@@ -186,9 +189,13 @@ fn ensure_device(requested: Option<&str>) -> Result<Device> {
     Ok(device)
 }
 
-/// The best existing Apple TV: the newest tvOS runtime, then the newest generation (4th over 3rd).
+/// The best existing Apple TV: the newest tvOS runtime, then the newest generation (4th over 3rd), then that
+/// generation's 1080p variant over its 4K one.
 fn best_device(devices: &[Device]) -> Option<&Device> {
-    devices.iter().filter(|d| d.name.contains("Apple TV")).max_by_key(|d| (d.version, generation(&d.name)))
+    devices
+        .iter()
+        .filter(|d| d.name.contains("Apple TV"))
+        .max_by_key(|d| (d.version, generation(&d.name), is_1080p(&d.name)))
 }
 
 /// The runtime's version from its identifier (`…SimRuntime.tvOS-27-2` → `(27, 2)`).
@@ -198,10 +205,17 @@ fn runtime_version(runtime: &str) -> (u32, u32) {
     (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
 }
 
-/// The generation in a device type's name (`Apple TV 4K (4th generation)` → 4; 0 without one).
+/// The generation in a device type's name (`Apple TV 4K (4th generation)` → 4; 0 without one). A 1080p device type
+/// carries a second suffix (`Apple TV 4K (4th generation) (at 1080p)`), which is not the generation.
 fn generation(name: &str) -> u32 {
-    let inner = name.rsplit_once('(').map_or(name, |(_, rest)| rest);
+    let base = name.rsplit_once(" (at ").map_or(name, |(base, _)| base);
+    let inner = base.rsplit_once('(').map_or(base, |(_, rest)| rest);
     inner.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0)
+}
+
+/// Whether a device or device type is the 1080p variant of its generation (`Apple TV 4K (4th generation) (at 1080p)`).
+fn is_1080p(name: &str) -> bool {
+    name.contains("(at 1080p)")
 }
 
 /// The app's deployment target as numbers (`26.0` → `(26, 0)`).
@@ -271,9 +285,10 @@ fn create_device(name: Option<&str>) -> Result<Device> {
         .context("simctl list devicetypes --json is not JSON")?;
     let list: Vec<&Value> = types["devicetypes"].as_array().into_iter().flatten().collect();
     let newest = |filter: fn(&str) -> bool| {
-        list.iter()
-            .filter(|t| t["name"].as_str().is_some_and(filter))
-            .max_by_key(|t| generation(t["name"].as_str().unwrap_or("")))
+        list.iter().filter(|t| t["name"].as_str().is_some_and(filter)).max_by_key(|t| {
+            let name = t["name"].as_str().unwrap_or("");
+            (generation(name), is_1080p(name))
+        })
     };
     let pick = newest(|n| n.contains("Apple TV 4K"))
         .or_else(|| newest(|n| n.contains("Apple TV")))
@@ -396,14 +411,27 @@ mod tests {
                 ],
                 "com.apple.CoreSimulator.SimRuntime.tvOS-27-2":[
                     {"udid":"TV-4K-3","name":"Apple TV 4K (3rd generation)","state":"Shutdown","isAvailable":true},
-                    {"udid":"TV-4K-4","name":"Apple TV 4K (4th generation)","state":"Shutdown","isAvailable":true}
+                    {"udid":"TV-4K-4","name":"Apple TV 4K (4th generation)","state":"Shutdown","isAvailable":true},
+                    {"udid":"TV-4K-4-1080","name":"Apple TV 4K (4th generation) (at 1080p)","state":"Shutdown","isAvailable":true}
                 ]}}"#,
         )
         .unwrap();
         let devices = devices_from_json(&json);
         let best = best_device(&devices).expect("an Apple TV");
-        assert_eq!(best.udid, "TV-4K-4", "a runtime that can install, then the newest generation");
+        assert_eq!(best.udid, "TV-4K-4-1080", "a runtime that can install, then the newest generation, then 1080p");
         assert_eq!(best.version, (27, 2));
+
+        // A 1080p 3rd generation must not win over a 4K 4th generation.
+        let json: Value = serde_json::from_str(
+            r#"{"devices":{
+                "com.apple.CoreSimulator.SimRuntime.tvOS-27-2":[
+                    {"udid":"TV-3-1080","name":"Apple TV 4K (3rd generation) (at 1080p)","state":"Shutdown","isAvailable":true},
+                    {"udid":"TV-4-4K","name":"Apple TV 4K (4th generation)","state":"Shutdown","isAvailable":true}
+                ]}}"#,
+        )
+        .unwrap();
+        let devices = devices_from_json(&json);
+        assert_eq!(best_device(&devices).unwrap().udid, "TV-4-4K");
 
         // A 4th generation on an old runtime must not win over a 3rd generation that can install the app.
         let json: Value = serde_json::from_str(
@@ -426,7 +454,10 @@ mod tests {
         assert_eq!(runtime_version("com.apple.CoreSimulator.SimRuntime.tvOS-17-2"), (17, 2));
         assert_eq!(generation("Apple TV 4K (4th generation)"), 4);
         assert_eq!(generation("Apple TV 4K (3rd generation)"), 3);
+        assert_eq!(generation("Apple TV 4K (4th generation) (at 1080p)"), 4);
         assert_eq!(generation("Apple TV"), 0);
+        assert!(is_1080p("Apple TV 4K (4th generation) (at 1080p)"));
+        assert!(!is_1080p("Apple TV 4K (4th generation)"));
         assert_eq!(deployment_version(), (26, 0));
     }
 

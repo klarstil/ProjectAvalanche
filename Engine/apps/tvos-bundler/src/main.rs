@@ -210,7 +210,8 @@ enum Command {
         /// How long the app is given, in seconds (default 120).
         #[arg(long, value_name = "N")]
         seconds: Option<u64>,
-        /// The Simulator's name or UDID (default the newest tvOS runtime, then the newest Apple TV 4K generation).
+        /// The Simulator's name or UDID (default the newest tvOS runtime, then the newest Apple TV 4K generation at
+        /// 1080p).
         #[arg(long, value_name = "NAME")]
         device: Option<String>,
         /// The stage root, for the default `.app`.
@@ -274,7 +275,8 @@ enum Command {
         /// How long the app is given in the Simulator, in seconds (default 120).
         #[arg(long, value_name = "N")]
         seconds: Option<u64>,
-        /// The Simulator's name or UDID (default the newest tvOS runtime, then the newest Apple TV 4K generation).
+        /// The Simulator's name or UDID (default the newest tvOS runtime, then the newest Apple TV 4K generation at
+        /// 1080p).
         #[arg(long, value_name = "NAME")]
         device: Option<String>,
         /// Collect the perf tables (`perf.tsv`, `hitches.tsv`, `pipelines.tsv`) beside `console.log`.
