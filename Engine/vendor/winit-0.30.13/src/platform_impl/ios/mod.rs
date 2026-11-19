@@ -1,4 +1,8 @@
 #![allow(clippy::let_unit_value)]
+// Project Avalanche patch T45: the tvOS build of this backend leaves the iOS-only touch, text-input and status-bar code
+// out (T25), so some imports, `DEVICE_ID` and the `OSCapabilities` helpers have no reader there. They stay for iOS; the
+// lint is off for tvOS only.
+#![cfg_attr(target_os = "tvos", allow(unused_imports, dead_code))]
 
 mod app_state;
 mod event_loop;

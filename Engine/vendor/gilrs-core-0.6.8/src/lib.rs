@@ -1,3 +1,6 @@
+// Project Avalanche patch T45: the tvOS backend (T35) logs nothing, so `#[macro_use]` has no user in that build; the
+// other platforms' modules still call the macros unqualified.
+#[cfg_attr(target_os = "tvos", allow(unused_imports))]
 #[macro_use]
 extern crate log;
 

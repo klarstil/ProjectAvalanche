@@ -4,7 +4,7 @@ Each directory here is a crate exactly as published on crates.io (the `.crate` c
 `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json`) plus the patches listed below, and nothing else. The
 workspace uses them through `[patch.crates-io]` in `Engine/Cargo.toml`; they are not workspace members (`exclude`), so
 our formatting, lints and tests do not run on them. Every patched place carries a comment that starts with
-`Project Avalanche patch` and names its patch (T1…T24 below).
+`Project Avalanche patch` and names its patch (T1…T46 below).
 
 **Licenses.** lightyear and bevy_replicon are MIT OR Apache-2.0. lightyear's published crates carry no license file;
 each lightyear directory holds `LICENSE-MIT` and `LICENSE-APACHE` from the lightyear repository at the commit the
@@ -45,10 +45,10 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `lightyear_udp` 0.31.0 | T4, T11, T16 |
 | `lightyear_core` 0.31.0 | T10 |
 | `bevy_replicon` 0.45.2 | T12, T14 |
-| `rav1d` 1.1.0 | T17, T18, T39, T40 |
+| `rav1d` 1.1.0 | T17, T18, T39, T40, T46 |
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24 |
-| `gilrs-core` 0.6.8 | T21, T35, T36 |
-| `winit` 0.30.13 | T25, T26, T41, T43 |
+| `gilrs-core` 0.6.8 | T21, T35, T36, T45 |
+| `winit` 0.30.13 | T25, T26, T41, T43, T45 |
 | `bevy_render` 0.20.0 | T27 |
 | `bevy_core_pipeline` 0.20.0 | T28 |
 | `bevy_asset` 0.20.0 | T29 |
@@ -812,3 +812,32 @@ and written from the frame thread.
 - `src/platform_impl/ios/app_state.rs`: the four calls in both event loops (`:590`, `:592`, `:635`, `:637`) are
   `trace!` instead of `info!`/`warn!`. Nothing is lost at the levels the game logs at; the ordering notes are winit's
   own diagnostics.
+
+## T45 — the tvOS build of the UIKit backend compiles without warnings (`winit`, `gilrs-core`, vendored for them)
+
+**Why.** `cargo build --target aarch64-apple-tvos-sim` printed 12 winit warnings and one gilrs-core warning: nine unused
+imports (`Cell`, `RefCell`, `ProtocolObject`, `sel`, `CGPoint`, `NSSet`, `NSString`, `PhysicalPosition`, `UIApplication`,
+`UIViewController`, `super::app_state::{self}`), the unused constant `DEVICE_ID`, and the unread `OSCapabilities` fields
+and helpers. They are all code that T25 leaves out on tvOS: the gesture recognisers, the touch and text-input paths, the
+status-bar and screen-edge APIs. They must stay for iOS, so the fix is a lint allowance for the tvOS build, not
+deletion. gilrs-core's is the same shape: `#[macro_use] extern crate log` has no user in T35's tvOS backend, which logs
+nothing, while every other platform's modules call the macros unqualified.
+
+**What.**
+- `winit/src/platform_impl/ios/mod.rs`: `#![cfg_attr(target_os = "tvos", allow(unused_imports, dead_code))]` beside the
+  module's existing `#![allow(clippy::let_unit_value)]`. An inner attribute on the module applies to `view.rs`,
+  `view_controller.rs`, `window.rs`, `app_state.rs` and `mod.rs` itself.
+- `gilrs-core/src/lib.rs`: `#[cfg_attr(target_os = "tvos", allow(unused_imports))]` on `#[macro_use] extern crate log`.
+- No code is removed or gated differently; iOS and the other platforms compile exactly as published.
+
+## T46 — rav1d's 16-bit-only helpers are not "unused" in an 8-bit build (`rav1d`, vendored for it)
+
+**Why.** The workspace builds rav1d with `bitdepth_8` only (the 2026-11-07 decision in `Docs/architecture/modding.md`
+§16), so on x86_64 and aarch64 the desktop build warned twice: `bpc_fn!` is defined but never called, and `mc.rs`
+imports it for nothing. Every caller is `bitdepth_16` code, which the configuration does not compile. Upstream always
+builds both bit depths, so it never sees this.
+
+**What.**
+- `include/common/bitdepth.rs`: `#[allow(unused_macros)]` on `macro_rules! bpc_fn`.
+- `src/mc.rs`: `#[allow(unused_imports)]` on both `use …::bpc_fn` lines (x86/x86_64 and aarch64).
+- The tvOS build was already clean here; only the desktop configuration showed it.

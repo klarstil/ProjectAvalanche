@@ -5,10 +5,12 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use bevy::camera::visibility::RenderLayers;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
+#[cfg(target_os = "tvos")]
+use bevy::ecs::system::Local;
 use bevy::prelude::{
     App, AppExit, Camera, Camera2d, ClearColorConfig, Color, Component, DefaultPlugins, Deref, DerefMut, Entity,
-    IntoScheduleConfigs, Local, MessageReader, Msaa, PluginGroup, PreUpdate, Res, ResMut, Resource, Sprite, Startup,
-    Update, Vec2, Visibility, WindowPlugin, World, default, error, info, warn,
+    IntoScheduleConfigs, MessageReader, Msaa, PluginGroup, PreUpdate, Res, ResMut, Resource, Sprite, Startup, Update,
+    Vec2, Visibility, WindowPlugin, World, default, error, info, warn,
 };
 use bevy::render::view::Tonemapping;
 use bevy::render::{ExtractSchedule, RenderApp};

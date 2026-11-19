@@ -461,6 +461,8 @@ macro_rules! bd_fn {
     feature = "asm",
     any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
 ))]
+// Project Avalanche patch T46: every caller is 16-bit code, so this is unused in a `bitdepth_8`-only build.
+#[allow(unused_macros)]
 macro_rules! bpc_fn {
     ($bpc:literal bpc, $name:ident, $asm:ident) => {{
         use $crate::include::common::bitdepth::fn_identity;
