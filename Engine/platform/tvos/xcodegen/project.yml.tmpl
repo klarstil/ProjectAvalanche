@@ -26,7 +26,8 @@ targets:
     type: application
     platform: tvOS
     sources:
-      # The Objective-C shell and the app icon (`Assets.xcassets/AppIcon`, the user's 400x240 / 800x480 PNGs).
+      # The Objective-C shell and the asset catalog: the layered app icon and the top-shelf backdrop, both the user's
+      # art (`Assets/`), in the brand-assets format tvOS reads.
       - path: "{{SHELL_SRC}}"
         name: shell
         excludes:

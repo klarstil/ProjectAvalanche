@@ -103,7 +103,9 @@ as the run destination and press Run.
 ## Notes
 
 - Deployment target: tvOS 26.0 (the engineer's Apple TV 4K).
-- The app icon is not set yet: a development install gets the generic icon. App Store distribution is out of scope.
+- The app icon and the top-shelf backdrop are the user's art in
+  `Engine/platform/tvos/src/Assets.xcassets/App Icon & Top Shelf Image.brandassets` (a layered `App Icon.imagestack`, plus
+  `Top Shelf Image` 1920x720 and `Top Shelf Image Wide` 2320x720 at 1x/2x). App Store distribution is out of scope.
 - `GameData/` is a folder reference in the Xcode project, so the app bundle holds the data as one folder. It is read-only.
 - The save and settings live in the app's `Library/Caches/ProjectAvalanche`; slice S8 mirrors the save into
   `NSUserDefaults` so a cache purge does not lose it.
