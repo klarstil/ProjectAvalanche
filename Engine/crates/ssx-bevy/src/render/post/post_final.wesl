@@ -90,77 +90,18 @@ fn tonemap_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(sqrt(clamp(t, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
 }
 
-
-// FXAA, folded in from `post_fxaa.wesl` (its own full-resolution pass and 8-bit target are gone): the composite used to
-// read the FXAA result back from `frame_aa`, so grading the in-register result is the same order — FXAA first, then the
-// bloom, the LUT, the overlay and the topogrid — with one fewer full-resolution pass and one fewer texture. `samp` is
-// the post sampler (clamp + linear), the mode the FXAA pass used.
-const EDGE_SHARPNESS: f32 = 8.0;
-const EDGE_THRESHOLD: f32 = 0.125;
-const EDGE_THRESHOLD_MIN: f32 = 0.05;
-const FXAA_DIR: vec4<f32> = vec4<f32>(1.0, -1.0, 0.25, -0.25);
-const NE_BIAS: f32 = 0.0026041667;
-
-fn fxaa_rcp() -> vec2<f32> {
-    return 1.0 / vec2<f32>(u.sizes.xy);
-}
-
-fn fxaa_tap(uv: vec2<f32>, off: vec2<f32>) -> vec4<f32> {
-    return textureSampleLevel(scene, samp, uv + off * fxaa_rcp(), 0.0);
-}
-
-fn fxaa(uv: vec2<f32>) -> vec3<f32> {
-    let m = fxaa_tap(uv, vec2<f32>(0.0, 0.0));
-    let nw = fxaa_tap(uv, vec2<f32>(-0.5, -0.5)).y;
-    let se = fxaa_tap(uv, vec2<f32>(0.5, 0.5)).y;
-    let sw = fxaa_tap(uv, vec2<f32>(-0.5, 0.5)).y;
-    let ne = fxaa_tap(uv, vec2<f32>(0.5, -0.5)).y + NE_BIAS;
-
-    let luma_max = max(max(nw, sw), max(ne, se));
-    let luma_min = min(min(nw, sw), min(ne, se));
-    let luma_max_m = max(luma_max, m.y);
-    let luma_min_m = min(luma_min, m.y);
-    let range = luma_max_m - luma_min_m;
-    let threshold = max(EDGE_THRESHOLD * luma_max, EDGE_THRESHOLD_MIN);
-    if threshold > range {
-        return m.rgb;
-    }
-
-    var dir = vec2<f32>(
-        sw * FXAA_DIR.x + nw * FXAA_DIR.y + ne * FXAA_DIR.y + se * FXAA_DIR.x,
-        se * FXAA_DIR.y + sw * FXAA_DIR.x + nw * FXAA_DIR.x + ne * FXAA_DIR.y,
-    );
-    dir = dir * inverseSqrt(abs(dot(dir, dir)));
-
-    let rcp = fxaa_rcp();
-    let dir1 = uv.xyxy + dir.xyxy * vec4<f32>(-0.5 * rcp, 0.5 * rcp);
-    let inv_min = 1.0 / (EDGE_SHARPNESS * min(abs(dir.x), abs(dir.y)));
-    let k = saturate(dir.xyxy * FXAA_DIR.zzww * inv_min + 0.5);
-    let o2 = vec4<f32>(8.0 * rcp, -4.0 * rcp);
-    let dir2 = k * o2.xyxy + o2.zwzw + uv.xyxy;
-
-    let n2 = textureSampleLevel(scene, samp, dir2.xy, 0.0) * 0.25;
-    let p2 = textureSampleLevel(scene, samp, dir2.zw, 0.0) * 0.25;
-    let n1 = textureSampleLevel(scene, samp, dir1.xy, 0.0) * 0.5;
-    let p1 = textureSampleLevel(scene, samp, dir1.zw, 0.0) * 0.5;
-
-    let rgby_a = n1 + p1;
-    let rgby_b = rgby_a * 0.5 + (n2 + p2);
-    var r = select(rgby_b, rgby_a, rgby_b.y - luma_max > 0.0);
-    r = select(rgby_a, r, rgby_b.y - luma_min > 0.0);
-    return r.rgb;
-}
-
-@fragment
-fn composite_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let base = fxaa(in.uv);
+fn composite(in: FullscreenVertexOutput) -> vec3<f32> {
+    let base = textureLoad(scene, vec2<i32>(floor(in.position.xy)), 0).rgb;
     var lin = base * base;
     if (u.bloom.z != 0.0) {
         let b = textureSampleLevel(bloom, samp, in.uv, 0.0).rgb;
         lin += b * b * u.bloom.y;
     }
     let g = sqrt(lin);
-    let l = textureSampleLevel(lut, samp, g * (31.0 / 32.0) + 1.0 / 64.0, 0.0).rgb;
+    var l = min(g, vec3<f32>(1.0));
+    if (u.grade.x != 0.0) {
+        l = textureSampleLevel(lut, samp, g * (31.0 / 32.0) + 1.0 / 64.0, 0.0).rgb;
+    }
     var v = clamp(l, vec3<f32>(0.0), vec3<f32>(1.0));
     let topo = topogrid.colour.w > 0.0;
     if overlay.fadeoffbounds.w > 0.0 || topo {
@@ -173,5 +114,15 @@ fn composite_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         v = clamp(sqrt(max(sq, vec3<f32>(0.0))), vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    return vec4<f32>(srgb_to_linear(v), 1.0);
+    return v;
+}
+
+@fragment
+fn composite_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(srgb_to_linear(composite(in)), 1.0);
+}
+
+@fragment
+fn composite_codes_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(composite(in), 1.0);
 }

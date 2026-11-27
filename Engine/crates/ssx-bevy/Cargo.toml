@@ -88,6 +88,9 @@ bevy = { workspace = true, features = [
     "zstd_rust",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 ssx-core = { workspace = true, features = ["dev-master"] }
 ssx-formats = { workspace = true, features = ["test-fixtures"] }
