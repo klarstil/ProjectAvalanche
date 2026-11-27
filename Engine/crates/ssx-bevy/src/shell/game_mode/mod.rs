@@ -605,6 +605,11 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     // The same number in the console, for the demo logs and the device measurements.
     #[cfg(target_os = "tvos")]
     app.add_systems(Update, log_fps);
+    // Project Avalanche tvOS patch: Bevy's `AppExit` ends a desktop app through winit's `ControlFlow::Exit`, which the
+    // tvOS event loop ignores (`ControlFlow::Exit ignored on iOS`), so the app would keep running past its exit. End
+    // the process directly instead, like `device_loss.rs` does after a lost device.
+    #[cfg(target_os = "tvos")]
+    app.add_systems(Update, exit_on_app_exit);
     app.add_systems(Startup, report_gpu);
     app.add_systems(Update, app_lifecycle);
     app.insert_resource(crate::shell::device_loss::ShellEndsOnRenderStop::default());
@@ -891,6 +896,29 @@ fn app_lifecycle(
             bevy::window::AppLifecycle::Idle => {}
         }
     }
+}
+
+/// Project Avalanche tvOS patch: on tvOS, `AppExit` does not stop winit's event loop (it ignores `ControlFlow::Exit`),
+/// so an exit asked for (the perf harness's `SSX_PERF_EXIT`, the shell's end) would leave the app running. End the
+/// process directly, without the app's teardown — the same trade `device_loss.rs` makes after a lost device.
+#[cfg(target_os = "tvos")]
+fn exit_on_app_exit(mut exits: MessageReader<AppExit>) {
+    if let Some(code) = app_exit_code(exits.read()) {
+        ssx_core::output::flush();
+        std::process::exit(code);
+    }
+}
+
+#[cfg(target_os = "tvos")]
+fn app_exit_code<'a>(exits: impl Iterator<Item = &'a AppExit>) -> Option<i32> {
+    let mut any = false;
+    for exit in exits {
+        if let AppExit::Error(code) = exit {
+            return Some(i32::from(code.get()));
+        }
+        any = true;
+    }
+    any.then_some(0)
 }
 
 /// The frame pacing target: 60 unless `SSX_FPS_CAP` names another rate, `off` or `auto`.
