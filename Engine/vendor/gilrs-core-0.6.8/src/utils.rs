@@ -20,7 +20,7 @@ pub fn time_now() -> SystemTime {
     SystemTime::UNIX_EPOCH + offset
 }
 
-/// Project Avalanche patch T26: whether the process runs under Wine (Proton among it), as SDL 3.4.20 asks
+/// Project Avalanche patch T48: whether the process runs under Wine (Proton among it), as SDL 3.4.20 asks
 /// (`WIN_IsWine`, src/core/windows/SDL_windows.c:335-351): ntdll.dll exports `wine_get_version` under Wine only.
 /// Asked once; the answer is kept, as SDL keeps it.
 #[cfg(target_os = "windows")]

@@ -27,7 +27,7 @@ use windows::Gaming::Input::{
 };
 use windows::System::Power::BatteryStatus;
 
-// Project Avalanche patch T25: SDL_HARDWARE_BUS_USB (0x03) moved to `crate::wgi_reading` with the GUID.
+// Project Avalanche patch T47: SDL_HARDWARE_BUS_USB (0x03) moved to `crate::wgi_reading` with the GUID.
 // const SDL_HARDWARE_BUS_BLUETOOTH: u32 = 0x05;
 
 // The general consensus is that standard xbox controllers poll at ~125 hz which
@@ -141,7 +141,7 @@ impl Gilrs {
                 let mut controllers: Vec<RawGameController> = Vec::new();
                 // To avoid allocating every update, store old and new readings for every controller
                 // and swap their memory
-                // Project Avalanche patch T25: the last taken reading and the poll's buffer, taken as SDL takes a
+                // Project Avalanche patch T47: the last taken reading and the poll's buffer, taken as SDL takes a
                 // reading (`crate::wgi_reading`).
                 let mut readings: Vec<(HSTRING, Readings<Reading>)> = Vec::new();
                 let mut last_failed_get_id: Option<Instant> = None;
@@ -187,7 +187,7 @@ impl Gilrs {
                         let index = match readings.iter().position(|(other_id, ..)| id == *other_id)
                         {
                             None => {
-                                // Project Avalanche patch T25: a first reading that fails is tried again at the
+                                // Project Avalanche patch T47: a first reading that fails is tried again at the
                                 // next poll (gilrs-core 0.6.8 unwrapped it, which ended this thread and with it every
                                 // controller's input).
                                 let first = match WgiGamepad::FromGameController(controller) {
@@ -215,7 +215,7 @@ impl Gilrs {
                             Some(i) => i,
                         };
 
-                        // Project Avalanche patch T25: the reading is taken as SDL takes one and compared with the
+                        // Project Avalanche patch T47: the reading is taken as SDL takes one and compared with the
                         // last taken reading; a skipped reading or a failed read leaves that base as it is
                         // (`crate::wgi_reading`). gilrs-core 0.6.8 swapped first and skipped after, and logged a
                         // failing read at every poll.
@@ -383,7 +383,7 @@ enum Reading {
     Gamepad(GamepadReading),
 }
 
-// Project Avalanche patch T25: the timestamp `crate::wgi_reading` decides by.
+// Project Avalanche patch T47: the timestamp `crate::wgi_reading` decides by.
 impl Timestamped for Reading {
     fn timestamp(&self) -> u64 {
         match self {
@@ -420,7 +420,7 @@ impl Reading {
                 for index in 0..new.axes.len() {
                     if old.axes.get(index) != new.axes.get(index) {
                         // https://github.com/libsdl-org/SDL/blob/6af17369ca773155bd7f39b8801725c4a6d52e4f/src/joystick/windows/SDL_windows_gaming_input.c#L863
-                        // Project Avalanche patch T25: the conversion moved to `crate::wgi_reading`, unchanged.
+                        // Project Avalanche patch T47: the conversion moved to `crate::wgi_reading`, unchanged.
                         let value = raw_axis_value(new.axes[index]);
                         let event_type = EventType::AxisValueChanged(
                             value,
@@ -580,7 +580,7 @@ impl Gamepad {
                 // In my testing though, it caused my controllers to not find mappings.
                 // SDL only uses their WGI implementation for UWP apps so I guess it hasn't been
                 // used enough for people to submit mappings with the different bustype.
-                // Project Avalanche patch T25: the GUID is built in `crate::wgi_reading`, unchanged.
+                // Project Avalanche patch T47: the GUID is built in `crate::wgi_reading`, unchanged.
                 raw_controller_guid(
                     raw_game_controller.HardwareVendorId().unwrap_or(0),
                     raw_game_controller.HardwareProductId().unwrap_or(0),

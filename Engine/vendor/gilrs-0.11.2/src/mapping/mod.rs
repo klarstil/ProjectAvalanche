@@ -1154,7 +1154,7 @@ mod tests {
     }
 }
 
-// Project Avalanche patch T25: what gilrs makes of the DualSense on Windows, where Windows.Gaming.Input reads it as a
+// Project Avalanche patch T47: what gilrs makes of the DualSense on Windows, where Windows.Gaming.Input reads it as a
 // raw controller (`gilrs_core`'s `wgi_reading` tests its GUID and axis values on every platform).
 #[cfg(test)]
 mod wgi_rows {

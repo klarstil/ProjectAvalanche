@@ -1,4 +1,4 @@
-// Project Avalanche patch T26 (Engine/vendor/PATCHES.md): the gamepads SDL 3.4.20 does not open because of the
+// Project Avalanche patch T48 (Engine/vendor/PATCHES.md): the gamepads SDL 3.4.20 does not open because of the
 // environment a launcher sets, Steam among them: `SDL_ShouldIgnoreGamepad` (src/joystick/SDL_gamepad.c:3260-3319,
 // after its name words) with its two lists (`SDL_LoadVIDPIDList`, src/joystick/SDL_joystick.c:3975-4003, called once
 // by `SDL_InitGamepadMappings`, SDL_gamepad.c:3017-3018; `SDL_LoadVIDPIDListFromHint`, 3876-3915;

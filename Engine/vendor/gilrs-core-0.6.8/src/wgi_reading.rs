@@ -1,4 +1,4 @@
-// Project Avalanche patch T25 (Engine/vendor/PATCHES.md): how the Windows.Gaming.Input backend reads a controller: a
+// Project Avalanche patch T47 (Engine/vendor/PATCHES.md): how the Windows.Gaming.Input backend reads a controller: a
 // raw controller's GUID and axis values (moved here unchanged from `platform/windows_wgi/gamepad.rs`), and which of
 // its polled readings the backend takes and what it compares a taken reading with (changed). Kept apart from the
 // backend, which builds on Windows only, so that the tests run on every platform.

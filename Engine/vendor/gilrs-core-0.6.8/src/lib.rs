@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 mod platform;
 pub mod utils;
-// Project Avalanche patch T25: how the Windows.Gaming.Input backend reads a controller (its tests run everywhere).
+// Project Avalanche patch T47: how the Windows.Gaming.Input backend reads a controller (its tests run everywhere).
 #[cfg(any(all(target_os = "windows", feature = "wgi"), test))]
 mod wgi_reading;
 

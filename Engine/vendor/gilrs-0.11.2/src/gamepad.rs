@@ -144,7 +144,7 @@ pub struct Gilrs {
     axis_to_btn_released: f32,
     pub(crate) update_state: bool,
     pub(crate) gamepads_data: Vec<GamepadData>,
-    // Project Avalanche patch T26: the gamepads SDL would not open (`crate::ignore`).
+    // Project Avalanche patch T48: the gamepads SDL would not open (`crate::ignore`).
     ignore_rules: ignore::Rules,
 }
 
@@ -340,7 +340,7 @@ impl Gilrs {
                                 ),
                             }
                         }
-                        // Project Avalanche patch T26: the gamepad's data is made in `next_raw_event`, which
+                        // Project Avalanche patch T48: the gamepad's data is made in `next_raw_event`, which
                         // decides whether the application hears of it.
                         RawEventType::Connected => EventType::Connected,
                         RawEventType::Disconnected => {
@@ -360,7 +360,7 @@ impl Gilrs {
         }
     }
 
-    /// Project Avalanche patch T26: the next event of gilrs-core that belongs to a gamepad SDL would open
+    /// Project Avalanche patch T48: the next event of gilrs-core that belongs to a gamepad SDL would open
     /// (`crate::ignore`). A gamepad's `Connected` makes its data here, which decides; every event of a gamepad SDL
     /// would not open is dropped, so the application never hears of that gamepad (no `Connected`, no input, no
     /// `Disconnected`). A blocking wait keeps its timeout across the dropped events.
@@ -536,7 +536,7 @@ impl Gilrs {
         if let Some(data) = self.gamepads_data.get(id.0) {
             let inner = self.inner.gamepad(id.0)?;
 
-            // Project Avalanche patch T26: a gamepad SDL would not open is not offered.
+            // Project Avalanche patch T48: a gamepad SDL would not open is not offered.
             if inner.is_connected() && data.ignored.is_none() {
                 Some(Gamepad { inner, data })
             } else {
@@ -794,7 +794,7 @@ impl GilrsBuilder {
 
         let (tx, rx) = server::init(self.force_feedback);
 
-        // Project Avalanche patch T26: SDL's environment variables, read once; one log line says what they held.
+        // Project Avalanche patch T48: SDL's environment variables, read once; one log line says what they held.
         let ignore_rules = ignore::Rules::from_env();
         info!("{}", ignore_rules.describe());
 
@@ -1064,7 +1064,7 @@ pub(crate) struct GamepadData {
     id: GamepadId,
     // Flags used by the deadzone filter.
     pub(crate) have_sent_nonzero_for_axis: [bool; 6],
-    // Project Avalanche patch T26: why SDL would not open this gamepad (`crate::ignore`); such a gamepad is never
+    // Project Avalanche patch T48: why SDL would not open this gamepad (`crate::ignore`); such a gamepad is never
     // offered and its events are dropped.
     pub(crate) ignored: Option<Ignored>,
 }
@@ -1089,7 +1089,7 @@ impl GamepadData {
         db: &MappingDb,
         rules: &ignore::Rules,
     ) -> Self {
-        // Project Avalanche patch T26: SDL's rules decide first (`SDL_ShouldIgnoreGamepad` runs before a device is
+        // Project Avalanche patch T48: SDL's rules decide first (`SDL_ShouldIgnoreGamepad` runs before a device is
         // opened, SDL 3.4.20 src/joystick/SDL_joystick.c:3468-3485); a device without a vendor or product reads 0, as
         // SDL's does. Such a gamepad gets no mapping and no force feedback, and one log line says why.
         let ignored = rules.check(
@@ -1113,7 +1113,7 @@ impl GamepadData {
         // included, and one log line names it (`mapping::select`).
         #[cfg(target_os = "linux")]
         let mapping = crate::mapping::select::select(db, gamepad);
-        // Project Avalanche patch T26: elsewhere the exact GUID's row as before, and one log line names the gamepad and
+        // Project Avalanche patch T48: elsewhere the exact GUID's row as before, and one log line names the gamepad and
         // its mapping (gilrs 0.11.2 logged only a GUID it found no row for).
         #[cfg(not(target_os = "linux"))]
         let mapping = {
@@ -1390,7 +1390,7 @@ mod tests {
         assert_eq!(-1.0, axis_value(&info, i32::MAX, axis));
     }
 
-    // Project Avalanche patch T25: a trigger at rest reads as released through both of the Windows.Gaming.Input
+    // Project Avalanche patch T47: a trigger at rest reads as released through both of the Windows.Gaming.Input
     // backend's ranges: a raw controller's axis (gilrs-core reports −32768…32767, 0 in WGI being −32768) and a WGI
     // `Gamepad`'s trigger (0…i32::MAX).
     #[test]

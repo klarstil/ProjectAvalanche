@@ -4,7 +4,7 @@ Each directory here is a crate exactly as published on crates.io (the `.crate` c
 `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json`) plus the patches listed below, and nothing else. The
 workspace uses them through `[patch.crates-io]` in `Engine/Cargo.toml`; they are not workspace members (`exclude`), so
 our formatting, lints and tests do not run on them. Every patched place carries a comment that starts with
-`Project Avalanche patch` and names its patch (T1…T46 below).
+`Project Avalanche patch` and names its patch (T1…T48 below).
 
 **Licenses.** lightyear and bevy_replicon are MIT OR Apache-2.0. lightyear's published crates carry no license file;
 each lightyear directory holds `LICENSE-MIT` and `LICENSE-APACHE` from the lightyear repository at the commit the
@@ -46,8 +46,8 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `lightyear_core` 0.31.0 | T10 |
 | `bevy_replicon` 0.45.2 | T12, T14 |
 | `rav1d` 1.1.0 | T17, T18, T39, T40, T46 |
-| `gilrs` 0.11.2 | T19, T20, T22, T23, T24, T25 (tests), T26 |
-| `gilrs-core` 0.6.8 | T21, T35, T36, T45, T25, T26 (the Wine check) |
+| `gilrs` 0.11.2 | T19, T20, T22, T23, T24, T47 (tests), T48 |
+| `gilrs-core` 0.6.8 | T21, T35, T36, T45, T47, T48 (the Wine check) |
 | `winit` 0.30.13 | T25, T26, T41, T43, T45 |
 | `bevy_render` 0.20.0 | T27 |
 | `bevy_core_pipeline` 0.20.0 | T28 |
@@ -508,7 +508,7 @@ identical. Linux rows 718 → 749 (rows with a GUID 717 → 748): 32 added, 40 c
 `every_bundled_linux_row_is_read` parses every Linux row with gilrs' own parser (749 of 749; before the refresh the same
 count gave 718 of 718).
 
-## T25 — the Windows.Gaming.Input backend loses no change and survives a failed read (`gilrs-core`)
+## T47 — the Windows.Gaming.Input backend loses no change and survives a failed read (`gilrs-core`)
 
 **Why.** Issue #108 (a DualSense on Windows, through Steam Input: presses needed twice, triggers read as held). The
 WGI backend's thread polls every controller every 8 ms. gilrs-core 0.6.8 swapped its two readings before it looked at
@@ -538,7 +538,7 @@ the axis range. gilrs: the bundled Windows rows of the DualSense and the Edge bi
 (`SDL_gamepad_db.h:43`: Cross b1 = South, Circle b2, Square b0, Triangle b3, L2/R2 a3/a4, the right stick a2/a5, the
 d-pad hat 0), and a trigger at rest reads 0 through both WGI ranges.
 
-## T26 — gilrs does not offer the gamepads SDL's environment variables exclude (`gilrs`; the Wine check in `gilrs-core`)
+## T48 — gilrs does not offer the gamepads SDL's environment variables exclude (`gilrs`; the Wine check in `gilrs-core`)
 
 **Why.** Steam Input reads a physical pad itself and offers it again as its virtual pad (Steam Virtual Gamepad,
 28de:11ff). It tells the games it starts which pads to leave alone through SDL's variables

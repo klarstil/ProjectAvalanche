@@ -56,7 +56,7 @@ pub(crate) mod sdl_guid {
 /// write for it), or gilrs' default mapping.
 pub(crate) fn select(db: &MappingDb, gamepad: &gilrs_core::Gamepad) -> Mapping {
     let uuid = Uuid::from_bytes(gamepad.uuid());
-    // Project Avalanche patch T26: the description every platform's line uses.
+    // Project Avalanche patch T48: the description every platform's line uses.
     let device = crate::gamepad::describe_device(gamepad);
 
     if let Some(found) = db.lookup(uuid) {
