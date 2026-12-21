@@ -112,6 +112,9 @@ tvos-bundler devices
 tvos-bundler build-device --iso "$AVALANCHE_GAME_DATA/ssx.iso"
 # -> Game-Data/Device/ProjectAvalanche.ipa and ProjectAvalanche.xcarchive
 
+# or an unsigned IPA you install yourself (no Apple ID, no team)
+tvos-bundler build-device --iso "$AVALANCHE_GAME_DATA/ssx.iso" --no-sign
+
 # the save is copied to Game-Data/save-backups/<timestamp>/ first, then the app is installed and launched
 tvos-bundler install --device "Living Room"
 

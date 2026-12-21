@@ -180,6 +180,8 @@ pub struct Archive {
     pub team: String,
     /// Re-export the existing archive (the 7-day renewal) instead of building a new one.
     pub export_only: bool,
+    /// Export an unsigned IPA (`build-device --no-sign`).
+    pub unsigned: bool,
 }
 
 impl Archive {
@@ -192,26 +194,64 @@ impl Archive {
                 bail!("no archive at {}: run `tvos-bundler build-device` once before --resign-only", archive.display());
             }
         } else {
-            let args = archive_args(&self.project_dir, &archive, &self.team);
+            let args = archive_args(&self.project_dir, &archive, &self.team, self.unsigned);
             tool::run(&xcodebuild, &args, None)?;
         }
-        let plist = self.out.join("ExportOptions.plist");
-        fs::write(&plist, export_options(&self.team)).with_context(|| format!("writing {}", plist.display()))?;
-        let args = export_args(&archive, &self.out, &plist);
-        tool::run(&xcodebuild, &args, None)?;
         let ipa = self.out.join(format!("{}.ipa", xcode::APP_NAME));
-        if !ipa.is_file() {
-            bail!("xcodebuild exported no {}", ipa.display());
+        if self.unsigned {
+            package_unsigned_ipa(&archive, &ipa)?;
+        } else {
+            let plist = self.out.join("ExportOptions.plist");
+            fs::write(&plist, export_options(&self.team)).with_context(|| format!("writing {}", plist.display()))?;
+            let args = export_args(&archive, &self.out, &plist);
+            tool::run(&xcodebuild, &args, None)?;
+            if !ipa.is_file() {
+                bail!("xcodebuild exported no {}", ipa.display());
+            }
         }
-        println!("signed IPA: {} ({})", ipa.display(), util::bytes(fs::metadata(&ipa).map_or(0, |m| m.len())));
+        let signed = if self.unsigned { "unsigned" } else { "signed" };
+        println!("{signed} IPA: {} ({})", ipa.display(), util::bytes(fs::metadata(&ipa).map_or(0, |m| m.len())));
         cx.ipa = Some(ipa);
         Ok(())
     }
 }
 
-/// `xcodebuild archive` for the Apple TV: automatic signing with the team.
-pub fn archive_args(project_dir: &Path, archive: &Path, team: &str) -> Vec<OsString> {
-    vec![
+/// Packages the unsigned `.app` from the archive as an IPA: `Payload/<App>.app` zipped.
+fn package_unsigned_ipa(archive: &Path, ipa: &Path) -> Result<()> {
+    let app = archive.join("Products/Applications").join(format!("{}.app", xcode::APP_NAME));
+    if !app.is_dir() {
+        bail!("the unsigned archive has no app at {}", app.display());
+    }
+    let staging = ipa.with_file_name(format!("{}-unsigned-{}", xcode::APP_NAME, std::process::id()));
+    let payload = staging.join("Payload");
+    fs::create_dir_all(&payload).with_context(|| format!("creating {}", payload.display()))?;
+    tool::run("/bin/cp", &[os("-R"), app.as_os_str().to_os_string(), payload.as_os_str().to_os_string()], None)?;
+    let result = zip_unsigned_ipa(&staging, &payload, ipa);
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+/// Zips a `Payload` folder (with the `.app` beside it) into `ipa`.
+fn zip_unsigned_ipa(staging: &Path, payload: &Path, ipa: &Path) -> Result<()> {
+    if ipa.exists() {
+        fs::remove_file(ipa).with_context(|| format!("removing {}", ipa.display()))?;
+    }
+    let cwd = staging;
+    let relative_payload = payload.strip_prefix(staging).context("Payload is outside the staging folder")?;
+    tool::run(
+        "/usr/bin/zip",
+        &[os("-qry"), ipa.as_os_str().to_os_string(), relative_payload.as_os_str().to_os_string()],
+        Some(cwd),
+    )?;
+    if !ipa.is_file() {
+        bail!("zip produced no {}", ipa.display());
+    }
+    Ok(())
+}
+
+/// `xcodebuild archive` for the Apple TV: automatic signing with the team, or unsigned.
+pub fn archive_args(project_dir: &Path, archive: &Path, team: &str, unsigned: bool) -> Vec<OsString> {
+    let mut args = vec![
         os("-project"),
         project_dir.join(format!("{}.xcodeproj", xcode::APP_NAME)).into_os_string(),
         os("-scheme"),
@@ -222,11 +262,16 @@ pub fn archive_args(project_dir: &Path, archive: &Path, team: &str) -> Vec<OsStr
         os("appletvos"),
         os("-archivePath"),
         archive.as_os_str().to_os_string(),
-        os("-allowProvisioningUpdates"),
-        os(format!("DEVELOPMENT_TEAM={team}")),
-        os("CODE_SIGN_STYLE=Automatic"),
-        os("archive"),
-    ]
+    ];
+    if unsigned {
+        args.push(os("CODE_SIGNING_ALLOWED=NO"));
+    } else {
+        args.push(os("-allowProvisioningUpdates"));
+        args.push(os(format!("DEVELOPMENT_TEAM={team}")));
+        args.push(os("CODE_SIGN_STYLE=Automatic"));
+    }
+    args.push(os("archive"));
+    args
 }
 
 /// `xcodebuild -exportArchive`: a development-signed `.ipa` for the paired Apple TV.
@@ -520,7 +565,7 @@ mod tests {
 
     #[test]
     fn archive_and_export_arguments() {
-        let args: Vec<String> = archive_args(Path::new("/s/xcode"), Path::new("/d/a.xcarchive"), "AB12CD34EF")
+        let args: Vec<String> = archive_args(Path::new("/s/xcode"), Path::new("/d/a.xcarchive"), "AB12CD34EF", false)
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
@@ -529,6 +574,13 @@ mod tests {
         assert!(args.contains(&"DEVELOPMENT_TEAM=AB12CD34EF".to_string()));
         assert_eq!(args.last().map(String::as_str), Some("archive"));
 
+        let args: Vec<String> = archive_args(Path::new("/s/xcode"), Path::new("/d/a.xcarchive"), "AB12CD34EF", true)
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"CODE_SIGNING_ALLOWED=NO".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("DEVELOPMENT_TEAM")));
+
         let args: Vec<String> =
             export_args(Path::new("/d/a.xcarchive"), Path::new("/d"), Path::new("/d/ExportOptions.plist"))
                 .into_iter()
@@ -536,6 +588,7 @@ mod tests {
                 .collect();
         assert_eq!(args[0], "-exportArchive");
         assert!(args.contains(&"/d/a.xcarchive".to_string()));
+        assert!(args.contains(&"-allowProvisioningUpdates".to_string()));
     }
 
     #[test]
@@ -544,5 +597,19 @@ mod tests {
         assert!(plist.contains("<string>development</string>"));
         assert!(plist.contains("<string>automatic</string>"));
         assert!(plist.contains("<string>AB12CD34EF</string>"));
+    }
+
+    #[test]
+    fn packages_the_unsigned_app_into_an_ipa() {
+        let root = std::env::temp_dir().join(format!("tvos-bundler-ipa-{}", std::process::id()));
+        let staging = root.join("staging");
+        let payload = staging.join("Payload");
+        let app = payload.join("ProjectAvalanche.app");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("binary"), b"hi").unwrap();
+        let ipa = root.join("ProjectAvalanche.ipa");
+        zip_unsigned_ipa(&staging, &payload, &ipa).unwrap();
+        assert!(ipa.is_file());
+        let _ = fs::remove_dir_all(&root);
     }
 }

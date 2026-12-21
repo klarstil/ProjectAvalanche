@@ -97,6 +97,8 @@ pub struct Options {
     pub config: Config,
     pub bundle_id: Option<String>,
     pub team: Option<String>,
+    /// Export the device build unsigned (`build-device --no-sign`).
+    pub unsigned: bool,
     /// The crate that produces the static library (`avalanche-game`; `tvos-smoke` until S4 lands).
     pub package: String,
     pub project_dir: Option<PathBuf>,
@@ -145,6 +147,7 @@ impl Options {
             config: Config::Sim,
             bundle_id: None,
             team: None,
+            unsigned: false,
             package: "avalanche-game".into(),
             project_dir: None,
             demo: None,
@@ -344,6 +347,7 @@ impl Bundle {
                     out: o.device_folder(),
                     team,
                     export_only: false,
+                    unsigned: o.unsigned,
                 }));
                 steps
             }
@@ -355,6 +359,7 @@ impl Bundle {
                         out: o.device_folder(),
                         team: o.team_or_detect()?,
                         export_only: true,
+                        unsigned: false,
                     }));
                 }
                 steps.push(Step::Install(device::Install {

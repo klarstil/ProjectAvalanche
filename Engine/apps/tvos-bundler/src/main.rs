@@ -63,7 +63,7 @@ enum Command {
     },
     /// List the Apple TVs paired with this Mac.
     Devices,
-    /// The ISO to a signed IPA for the Apple TV: extract when needed, stage, archive, export.
+    /// The ISO to an IPA for the Apple TV: extract when needed, stage, archive, export.
     BuildDevice {
         /// The ISO; needed only when `Extracted/` is missing or unfinished.
         #[arg(long, value_name = "ISO")]
@@ -83,6 +83,9 @@ enum Command {
         /// The Apple Developer Team ID (default: the Mac's first Apple Development identity).
         #[arg(long, value_name = "TEAM")]
         team: Option<String>,
+        /// Export an unsigned IPA (install it yourself; not through `tvos-bundler install`).
+        #[arg(long, conflicts_with = "team")]
+        no_sign: bool,
         /// The crate with the `staticlib`.
         #[arg(long, value_name = "PACKAGE", default_value = "avalanche-game")]
         package: String,
@@ -309,7 +312,7 @@ fn options(command: Command) -> Options {
             o
         }
         Command::Devices => Options::new(Action::Devices),
-        Command::BuildDevice { iso, data, stage, out, bundle_id, team, package, lang, dlc, no_dlc } => {
+        Command::BuildDevice { iso, data, stage, out, bundle_id, team, no_sign, package, lang, dlc, no_dlc } => {
             let mut o = Options::new(Action::BuildDevice);
             o.iso = iso;
             if let Some(data) = data {
@@ -321,6 +324,7 @@ fn options(command: Command) -> Options {
             o.out = out;
             o.bundle_id = bundle_id;
             o.team = team;
+            o.unsigned = no_sign;
             o.package = package;
             o.lang = lang;
             o.dlc = dlc;
