@@ -143,6 +143,18 @@ tvOS Metal does not offer BC texture compression, so the disc's DXT blocks arriv
 - Warnings (M1/M5/M8): the app shell (`src/main.m`) installs an application delegate and a notification observer; both call `avalanche_tvos_memory_warning()`. `SSX_TEST_MEMORY_WARNING_AT=<seconds>` / `SSX_TEST_MEMORY_WARNING=1` triggers the same path without system pressure. The response releases the UI library's decoded images (re-decoded on demand from the file source), work-ahead caches, the mid-ground/globe assets when off the globe, the post LUT, and the mixer's decoded RAM sound cache (a sound decodes again on demand when next started) — never walking assets or entities.
 - Front end / movies: `UiFrame` carries only the library images the frame draws (a shared 1×1 placeholder fills the other slots), `Ahead`/`MoviesAhead` cancel and clear on a warning, and VP6 movies map their file read-only with `memmap2` (clean file-backed pages) instead of reading the whole movie into anonymous memory. PNG/JPEG (mods and UI extras, which the tvOS app does not load, since it runs `--no-mods`) still decode through the Rust decoders; ImageIO downsampling is not linked. `NSPurgeableData` (M5) is not applied: the device measurement gate after phases 3–4 decides whether any session-long CPU cache remains material.
 
+## Device validation (Living Room)
+
+The refactor's phase 5 checklist on the paired Apple TV (the simulator's memory gauge is always green, so warnings must be simulated there):
+
+1. `tvos-bundler build-device` then `tvos-bundler install --device "Living Room"` (pin `--bundle-id` on both if they differ); the startup log must show the new marker (`textures: tvos-memory 2026-12-21 [...] target ...`, `memory: tvos-memory ... starting: resident ...`). Confirm the installed bundle id with `devicectl device info apps`.
+2. `tvos-bundler logs --device "Living Room" --seconds 180` across boot → front end → two drops; record peak `resident()` and `os_proc_available_memory()` at each milestone (logged at start, level arrival, level stats, suspension, resume and exit).
+3. Trigger a warning with Device Hub (Device > Simulate Memory Warning) or `SSX_TEST_MEMORY_WARNING_AT=30` (via `--env`); the log must show one handled warning with the footprint and the released UI/globe/audio caches, and the game must continue. Test Home/suspend/resume.
+4. Pull crash logs (`xcrun devicectl device copy from --device "Living Room" --domain-type systemCrashLogs --username mobile --source . --destination <dir>`) and confirm no new ProjectAvalanche Jetsam.
+5. Record before/after peak footprint, ASTC block/quality notes (with `SSX_ASTC_*_BLOCK` A/B), stage time/bundle delta and any cap change (`SSX_TEXTURE_CAP`). The free Apple ID's 7-day install uses `install --resign-only`.
+
+Status: the code and simulator-facing hooks above are implemented; the Living Room run and its before/after numbers are pending the physical device. Cubes/volumes and ImageIO downsampling remain outside this pass (they stay on the decoded/rust paths); `NSPurgeableData` awaits the measurement gate.
+
 ## Notes
 
 - Deployment target: tvOS 26.0 (the engineer's Apple TV 4K).

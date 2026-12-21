@@ -95,7 +95,7 @@ fn compressed_env_disabled() -> bool {
 
 /// What the process asked for before the adapter is known: the explicit `SSX_TEXTURE_FORMAT`, else the platform's
 /// default (ASTC on tvOS, BC on desktop), else RGBA when `SSX_BC_TEXTURES` disables compressed uploads.
-fn requested_target() -> CompressedTarget {
+pub(crate) fn requested_target() -> CompressedTarget {
     if let Some(t) = env_target() {
         return t;
     }

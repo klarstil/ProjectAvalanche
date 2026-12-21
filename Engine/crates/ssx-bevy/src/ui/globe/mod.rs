@@ -183,9 +183,11 @@ fn update_post(mut view: ResMut<GlobeView>, mut cache: ResMut<PostCache>, time: 
     }));
 }
 
+type PendingMidground = (u32, std::sync::Mutex<Receiver<anyhow::Result<MidgroundAssets>>>, Arc<AtomicBool>);
+
 #[derive(Resource, Default)]
 struct MidgroundLoad {
-    pending: Option<(u32, std::sync::Mutex<Receiver<anyhow::Result<MidgroundAssets>>>, Arc<AtomicBool>)>,
+    pending: Option<PendingMidground>,
 }
 
 impl MidgroundLoad {

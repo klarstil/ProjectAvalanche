@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(image_budget(false), IMAGE_BYTES_PER_FRAME);
         assert_eq!(mesh_budget(true), TIGHT_MESH_BYTES_PER_FRAME);
         assert_eq!(image_budget(true), TIGHT_IMAGE_BYTES_PER_FRAME);
-        assert!(TIGHT_MESH_BYTES_PER_FRAME < MESH_BYTES_PER_FRAME);
-        assert!(TIGHT_IMAGE_BYTES_PER_FRAME < IMAGE_BYTES_PER_FRAME);
+        const { assert!(TIGHT_MESH_BYTES_PER_FRAME < MESH_BYTES_PER_FRAME) };
+        const { assert!(TIGHT_IMAGE_BYTES_PER_FRAME < IMAGE_BYTES_PER_FRAME) };
     }
 }

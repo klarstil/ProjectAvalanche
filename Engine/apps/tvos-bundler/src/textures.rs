@@ -290,15 +290,13 @@ fn desired_block(kind: TextureKind, ui: bool, blocks: &[Option<AstcBlock>; 3]) -
         TextureKind::Normal => blocks[1],
         TextureKind::Data => blocks[2],
     };
-    override_block.unwrap_or_else(|| {
-        if ui {
-            AstcBlock::B4x4
-        } else {
-            match kind {
-                TextureKind::Color => AstcBlock::B6x6,
-                TextureKind::Normal => AstcBlock::B5x5,
-                TextureKind::Data => AstcBlock::B6x6,
-            }
+    override_block.unwrap_or(if ui {
+        AstcBlock::B4x4
+    } else {
+        match kind {
+            TextureKind::Color => AstcBlock::B6x6,
+            TextureKind::Normal => AstcBlock::B5x5,
+            TextureKind::Data => AstcBlock::B6x6,
         }
     })
 }
@@ -315,7 +313,7 @@ fn choose_block(
 ) -> Option<AstcBlock> {
     let fits = |b: AstcBlock| {
         let (bw, bh) = b.dims();
-        width % bw == 0 && height % bh == 0
+        width.is_multiple_of(bw) && height.is_multiple_of(bh)
     };
     let desired = desired_block(kind, ui, blocks);
     let candidates: Vec<AstcBlock> = match kind {

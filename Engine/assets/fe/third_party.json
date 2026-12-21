@@ -1194,7 +1194,7 @@
    "version": "3.5.2",
    "license": "MIT/Apache-2.0",
    "authors": [
-    "Antti Keränen <detegr@gmail.com>"
+    "Antti Ker\u00e4nen <detegr@gmail.com>"
    ]
   },
   {
@@ -1664,7 +1664,7 @@
    "version": "0.14.7",
    "license": "MIT",
    "authors": [
-    "Bartłomiej Kamiński <fizyk20@gmail.com>",
+    "Bart\u0142omiej Kami\u0144ski <fizyk20@gmail.com>",
     "Aaron Trent <novacrazy@gmail.com>"
    ]
   },
@@ -1860,7 +1860,7 @@
    "license": "MIT OR Apache-2.0",
    "authors": [
     "Andrew Straw <strawman@astraw.com>",
-    "René Kijewski <rene.kijewski@fu-berlin.de>",
+    "Ren\u00e9 Kijewski <rene.kijewski@fu-berlin.de>",
     "Ryan Lopopolo <rjl@hyperbo.la>"
    ]
   },
@@ -2117,7 +2117,7 @@
    "version": "1.5.1",
    "license": "MIT OR Apache-2.0",
    "authors": [
-    "Marvin Löbel <loebel.marvin@gmail.com>"
+    "Marvin L\u00f6bel <loebel.marvin@gmail.com>"
    ]
   },
   {
@@ -2397,7 +2397,7 @@
    "license": "MIT OR Apache-2.0",
    "authors": [
     "Maciej Hirsz <hello@maciej.codes>",
-    "Jérome Eertmans (maintainer) <jeertmans@icloud.com>"
+    "J\u00e9rome Eertmans (maintainer) <jeertmans@icloud.com>"
    ]
   },
   {
@@ -2406,7 +2406,7 @@
    "license": "MIT OR Apache-2.0",
    "authors": [
     "Maciej Hirsz <hello@maciej.codes>",
-    "Jérome Eertmans (maintainer) <jeertmans@icloud.com>"
+    "J\u00e9rome Eertmans (maintainer) <jeertmans@icloud.com>"
    ]
   },
   {
@@ -2415,7 +2415,7 @@
    "license": "MIT OR Apache-2.0",
    "authors": [
     "Maciej Hirsz <hello@maciej.codes>",
-    "Jérome Eertmans (maintainer) <jeertmans@icloud.com>"
+    "J\u00e9rome Eertmans (maintainer) <jeertmans@icloud.com>"
    ]
   },
   {
@@ -2914,7 +2914,7 @@
    "version": "0.22.3",
    "license": "MIT",
    "authors": [
-    "sarah quiñones <sarah@veganb.tw>"
+    "sarah qui\u00f1ones <sarah@veganb.tw>"
    ]
   },
   {
@@ -2922,7 +2922,7 @@
    "version": "0.1.1",
    "license": "MIT",
    "authors": [
-    "sarah quiñones <sarah@veganb.tw>"
+    "sarah qui\u00f1ones <sarah@veganb.tw>"
    ]
   },
   {
@@ -3153,7 +3153,7 @@
    "license": "MIT",
    "authors": [
     "Vivian Roest <vivian@xirion.net>",
-    "Jana Dönszelmann <jana@donsz.nl>"
+    "Jana D\u00f6nszelmann <jana@donsz.nl>"
    ]
   },
   {
@@ -3947,7 +3947,7 @@
     "Caleb Maclennan <caleb@alerque.com>",
     "Laurenz Stampfl <laurenz.stampfl@gmail.com>",
     "Yevhenii Reizner <razrfalcon@gmail.com>",
-    "خالد حسني (Khaled Hosny) <khaled@aliftype.com>"
+    "\u062e\u0627\u0644\u062f \u062d\u0633\u0646\u064a (Khaled Hosny) <khaled@aliftype.com>"
    ]
   },
   {
@@ -4053,7 +4053,7 @@
    "version": "0.3.0",
    "license": "MIT OR Apache-2.0",
    "authors": [
-    "Christian Thäter <ct@pipapo.org>"
+    "Christian Th\u00e4ter <ct@pipapo.org>"
    ]
   },
   {
@@ -4152,13 +4152,13 @@
     "tbu- <>",
     "Manish Goregaokar <>",
     "Aaron Turon <aturon@mozilla.com>",
-    "Adolfo Ochagavía <>",
+    "Adolfo Ochagav\u00eda <>",
     "Niko Matsakis <>",
     "Steven Fackler <>",
     "Chase Southwood <csouth3@illinois.edu>",
     "Eduard Burtescu <>",
     "Florian Wilkens <>",
-    "Félix Raimundo <>",
+    "F\u00e9lix Raimundo <>",
     "Tibor Benke <>",
     "Markus Siemens <markus@m-siemens.de>",
     "Josh Branchaud <jbranchaud@gmail.com>",
@@ -4562,7 +4562,7 @@
    "license": "MIT OR Apache-2.0",
    "authors": [
     "Uli Schlachter <psychon@znc.in>",
-    "Eduardo Sánchez Muñoz <eduardosm-dev@e64.io>",
+    "Eduardo S\u00e1nchez Mu\u00f1oz <eduardosm-dev@e64.io>",
     "notgull <jtnunley01@gmail.com>"
    ]
   },
@@ -4572,7 +4572,7 @@
    "license": "MIT OR Apache-2.0",
    "authors": [
     "Uli Schlachter <psychon@znc.in>",
-    "Eduardo Sánchez Muñoz <eduardosm-dev@e64.io>",
+    "Eduardo S\u00e1nchez Mu\u00f1oz <eduardosm-dev@e64.io>",
     "notgull <jtnunley01@gmail.com>"
    ]
   },
@@ -4802,7 +4802,7 @@
    "version": "2.004",
    "license": "OFL-1.1",
    "authors": [
-    "© 2014-2021 Adobe (http://www.adobe.com/)."
+    "\u00a9 2014-2021 Adobe (http://www.adobe.com/)."
    ]
   },
   {
@@ -5093,6 +5093,10 @@
   },
   {
    "package": "crypto-common 0.2.2",
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
+  },
+  {
+   "package": "ctt-astcenc 0.7.0",
    "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {

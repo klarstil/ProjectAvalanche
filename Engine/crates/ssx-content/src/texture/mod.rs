@@ -474,10 +474,7 @@ pub fn tighten_cap(side: u32) -> Option<u32> {
     let side = side.clamp(MIN_CAP_SIDE, MAX_CAP_SIDE);
     let mut current = CAP_SIDE.load(Ordering::Acquire);
     loop {
-        let next = match tightened(decode_cap(current), side) {
-            Some(next) => encode_cap(Some(next)),
-            None => return None,
-        };
+        let next = encode_cap(Some(tightened(decode_cap(current), side)?));
         if next == current {
             return decode_cap(current);
         }
