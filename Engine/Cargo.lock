@@ -9035,6 +9035,7 @@ dependencies = [
  "half",
  "libc",
  "mach2",
+ "memmap2",
  "naga",
  "png",
  "rfd",

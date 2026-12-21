@@ -349,6 +349,14 @@ impl Mixer {
         (self.ram.len(), floats)
     }
 
+    /// Drops the decoded RAM sound cache (a memory warning). Voices already playing hold their own `Arc<RamSound>`;
+    /// a sound started later decodes again on demand (`ram_sound`). Returns the entries and float samples dropped.
+    pub fn release_ram(&mut self) -> (usize, usize) {
+        let (n, floats) = self.decoded_ram();
+        self.ram.clear();
+        (n, floats)
+    }
+
     fn open(&mut self, b: usize, entry: &SampleEntry, pool: Option<StreamPool>) -> Result<Source> {
         let idx = usize::from(entry.sound_index);
         let (_, header) = self.banks[b].sounds.get(idx).cloned().flatten().context("empty S10A slot")?;

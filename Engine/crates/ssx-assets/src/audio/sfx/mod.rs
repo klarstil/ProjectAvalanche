@@ -257,6 +257,13 @@ impl SfxEngine {
         Ok((n, floats * 4))
     }
 
+    /// Drops the decoded RAM sound cache on a memory warning (sounds decode again on demand when next started).
+    /// Returns the entries and bytes dropped.
+    pub fn release_ram_sounds(&mut self) -> (usize, usize) {
+        let (n, floats) = self.mixer.release_ram();
+        (n, floats * 4)
+    }
+
     pub fn load_speech(&mut self, big_root: &Path, setup: &speech::SpeechSetup) -> Result<()> {
         self.set_speech(speech::Speech::load(big_root, setup)?);
         Ok(())

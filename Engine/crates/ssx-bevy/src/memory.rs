@@ -102,16 +102,42 @@ pub fn register(app: &mut App) {
 }
 
 /// Releases the UI library's decoded images and work-ahead results; the next frame decodes only the images it draws.
-fn respond_warnings(mut warnings: MessageReader<MemoryWarning>, scene: Option<ResMut<crate::ui::UiScene>>) {
+/// Releases the UI library's decoded images and work-ahead results; the next frame decodes only the images it draws.
+/// Also drops the decoded RAM sound cache on the mixer thread (sounds decode again on demand when next started).
+fn respond_warnings(
+    mut warnings: MessageReader<MemoryWarning>,
+    scene: Option<ResMut<crate::ui::UiScene>>,
+    audio: Option<Res<crate::music::GameAudio>>,
+) {
     if warnings.read().count() == 0 {
         return;
     }
-    let Some(mut scene) = scene else { return };
-    let Some(state) = scene.state() else { return };
-    let (ahead_n, ahead_bytes) = state.lib.clear_ahead();
-    let (images, image_bytes) = state.lib.release_images();
-    let bytes = ahead_bytes + image_bytes;
-    info!("memory: ui released {:.1} MiB ({images} images, {ahead_n} work-ahead entries)", bytes as f64 / 1048576.0);
+    if let Some(mut scene) = scene
+        && let Some(state) = scene.state()
+    {
+        let (ahead_n, ahead_bytes) = state.lib.clear_ahead();
+        let (images, image_bytes) = state.lib.release_images();
+        let bytes = ahead_bytes + image_bytes;
+        info!(
+            "memory: ui released {:.1} MiB ({images} images, {ahead_n} work-ahead entries)",
+            bytes as f64 / 1048576.0
+        );
+    }
+    if let Some(audio) = audio {
+        let _ = audio.post(|m, back| {
+            if let Some(sfx) = m.sfx.as_mut() {
+                let (n, bytes) = sfx.release_ram_sounds();
+                if n > 0 {
+                    back.reply(move |_| {
+                        info!(
+                            "memory: audio released {:.1} MiB ({n} RAM sounds; decoded again on demand)",
+                            bytes as f64 / 1048576.0
+                        );
+                    });
+                }
+            }
+        });
+    }
 }
 
 /// `SSX_TEST_MEMORY_WARNING_AT=<seconds>` triggers a warning that many seconds after launch;

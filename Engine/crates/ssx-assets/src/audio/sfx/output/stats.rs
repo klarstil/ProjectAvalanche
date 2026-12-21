@@ -358,6 +358,7 @@ impl Reporter {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "linux", windows))]
     use super::*;
 
     #[cfg(any(target_os = "linux", windows))]

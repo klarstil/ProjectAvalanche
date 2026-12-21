@@ -35,6 +35,8 @@ struct Info {
     width: u32,
     height: u32,
     kind: TextureKind,
+    /// UI/front-end DDS textures are alpha-sensitive (text and icons): prefer the crisp 4x4 block (plan M3/phase 4).
+    ui: bool,
 }
 
 #[derive(Default, Debug)]
@@ -118,7 +120,7 @@ pub fn prebake(game: &Path, max_side: u32, no_astc: bool) -> Result<()> {
         let hash = content_rel(game, path)
             .and_then(|rel| hashes.get(&rel).copied())
             .unwrap_or_else(|| ContentHash::of(&bytes));
-        let Some(block) = choose_block(info.kind, info.width, info.height, &blocks) else {
+        let Some(block) = choose_block(info.kind, info.width, info.height, info.ui, &blocks) else {
             stats.unaligned += 1;
             continue;
         };
@@ -242,14 +244,14 @@ fn header_info(ext: &str, bytes: &[u8]) -> Result<Option<Info>> {
                 TextureFormat::Dxt1 | TextureFormat::Dxt23 | TextureFormat::Dxt45 => TextureKind::Color,
                 _ => TextureKind::Data,
             };
-            Ok(Some(Info { width: f.width, height: f.height, kind }))
+            Ok(Some(Info { width: f.width, height: f.height, kind, ui: false }))
         }
         "dds" => {
             let dds = DdsFile::parse(bytes).context("parsing DDS")?;
             let kind = match dds.format {
                 DdsFormat::Dxt1 | DdsFormat::Dxt3 | DdsFormat::Dxt5 => TextureKind::Color,
             };
-            Ok(Some(Info { width: dds.width, height: dds.height, kind }))
+            Ok(Some(Info { width: dds.width, height: dds.height, kind, ui: true }))
         }
         _ => Ok(None),
     }
@@ -282,28 +284,40 @@ fn env_blocks() -> [Option<AstcBlock>; 3] {
     [env_block("SSX_ASTC_COLOR_BLOCK"), env_block("SSX_ASTC_NORMAL_BLOCK"), env_block("SSX_ASTC_DATA_BLOCK")]
 }
 
-fn desired_block(kind: TextureKind, blocks: &[Option<AstcBlock>; 3]) -> AstcBlock {
+fn desired_block(kind: TextureKind, ui: bool, blocks: &[Option<AstcBlock>; 3]) -> AstcBlock {
     let override_block = match kind {
         TextureKind::Color => blocks[0],
         TextureKind::Normal => blocks[1],
         TextureKind::Data => blocks[2],
     };
-    override_block.unwrap_or(match kind {
-        TextureKind::Color => AstcBlock::B6x6,
-        TextureKind::Normal => AstcBlock::B5x5,
-        TextureKind::Data => AstcBlock::B6x6,
+    override_block.unwrap_or_else(|| {
+        if ui {
+            AstcBlock::B4x4
+        } else {
+            match kind {
+                TextureKind::Color => AstcBlock::B6x6,
+                TextureKind::Normal => AstcBlock::B5x5,
+                TextureKind::Data => AstcBlock::B6x6,
+            }
+        }
     })
 }
 
 /// Picks the ASTC block for a texture: the desired block when both base dimensions are multiples of it (wgpu requires
 /// compressed base dimensions to be multiple of the block dimensions), else a smaller fallback that fits. `None`
 /// leaves the texture on the decoded RGBA8 path.
-fn choose_block(kind: TextureKind, width: u32, height: u32, blocks: &[Option<AstcBlock>; 3]) -> Option<AstcBlock> {
+fn choose_block(
+    kind: TextureKind,
+    width: u32,
+    height: u32,
+    ui: bool,
+    blocks: &[Option<AstcBlock>; 3],
+) -> Option<AstcBlock> {
     let fits = |b: AstcBlock| {
         let (bw, bh) = b.dims();
         width % bw == 0 && height % bh == 0
     };
-    let desired = desired_block(kind, blocks);
+    let desired = desired_block(kind, ui, blocks);
     let candidates: Vec<AstcBlock> = match kind {
         TextureKind::Normal => vec![desired, AstcBlock::B4x4, AstcBlock::B8x8],
         TextureKind::Color | TextureKind::Data => vec![desired, AstcBlock::B8x8, AstcBlock::B4x4],
@@ -381,25 +395,26 @@ mod tests {
 
     #[test]
     fn coverage_is_the_threshold_or_a_large_decoded_chain() {
-        assert!(!covered(&Info { width: 84, height: 48, kind: TextureKind::Color }));
-        assert!(covered(&Info { width: 257, height: 48, kind: TextureKind::Color }));
-        assert!(covered(&Info { width: 256, height: 256, kind: TextureKind::Color }), "chain over 256 KiB");
-        assert!(!covered(&Info { width: 128, height: 128, kind: TextureKind::Normal }));
+        assert!(!covered(&Info { width: 84, height: 48, kind: TextureKind::Color, ui: false }));
+        assert!(covered(&Info { width: 257, height: 48, kind: TextureKind::Color, ui: false }));
+        assert!(covered(&Info { width: 256, height: 256, kind: TextureKind::Color, ui: true }), "chain over 256 KiB");
+        assert!(!covered(&Info { width: 128, height: 128, kind: TextureKind::Normal, ui: false }));
     }
 
     #[test]
     fn a_block_that_divides_the_dimensions_is_chosen() {
         let blocks = [None, None, None];
-        assert_eq!(choose_block(TextureKind::Color, 12, 12, &blocks), Some(AstcBlock::B6x6));
-        assert_eq!(choose_block(TextureKind::Color, 512, 512, &blocks), Some(AstcBlock::B8x8));
-        assert_eq!(choose_block(TextureKind::Normal, 10, 10, &blocks), Some(AstcBlock::B5x5));
-        assert_eq!(choose_block(TextureKind::Normal, 512, 512, &blocks), Some(AstcBlock::B4x4));
-        assert_eq!(choose_block(TextureKind::Color, 320, 212, &blocks), Some(AstcBlock::B4x4));
-        assert_eq!(choose_block(TextureKind::Color, 100, 100, &blocks), Some(AstcBlock::B4x4));
-        assert_eq!(choose_block(TextureKind::Color, 500, 300, &blocks), Some(AstcBlock::B4x4));
-        assert_eq!(choose_block(TextureKind::Color, 42, 43, &blocks), None);
+        assert_eq!(choose_block(TextureKind::Color, 12, 12, false, &blocks), Some(AstcBlock::B6x6));
+        assert_eq!(choose_block(TextureKind::Color, 512, 512, false, &blocks), Some(AstcBlock::B8x8));
+        assert_eq!(choose_block(TextureKind::Normal, 10, 10, false, &blocks), Some(AstcBlock::B5x5));
+        assert_eq!(choose_block(TextureKind::Normal, 512, 512, false, &blocks), Some(AstcBlock::B4x4));
+        assert_eq!(choose_block(TextureKind::Color, 320, 212, false, &blocks), Some(AstcBlock::B4x4));
+        assert_eq!(choose_block(TextureKind::Color, 100, 100, false, &blocks), Some(AstcBlock::B4x4));
+        assert_eq!(choose_block(TextureKind::Color, 500, 300, false, &blocks), Some(AstcBlock::B4x4));
+        assert_eq!(choose_block(TextureKind::Color, 42, 43, false, &blocks), None);
         let forced = [Some(AstcBlock::B4x4), None, None];
-        assert_eq!(choose_block(TextureKind::Color, 512, 512, &forced), Some(AstcBlock::B4x4));
+        assert_eq!(choose_block(TextureKind::Color, 512, 512, false, &forced), Some(AstcBlock::B4x4));
+        assert_eq!(choose_block(TextureKind::Color, 512, 512, true, &blocks), Some(AstcBlock::B4x4));
     }
 
     #[test]

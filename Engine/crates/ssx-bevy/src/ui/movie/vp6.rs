@@ -43,9 +43,9 @@ fn decode_video(data: &[u8], tx: &SyncSender<FrameMsg>) {
 
 const AUDIO_AHEAD: f64 = 1.0;
 
-fn spawn_audio(data: Arc<Vec<u8>>, lang: Option<[u8; 2]>, feed: Arc<MovieAudio>) {
+fn spawn_audio(data: Arc<memmap2::Mmap>, lang: Option<[u8; 2]>, feed: Arc<MovieAudio>) {
     std::thread::spawn(move || {
-        let Ok(movie) = Movie::parse(&data) else { return feed.finish() };
+        let Ok(movie) = Movie::parse(&data[..]) else { return feed.finish() };
         let Some(stream) = movie.audio_stream(lang) else { return feed.finish() };
         let Ok(mut dec) = AudioDecoder::new(&stream.header, false) else { return feed.finish() };
         let ahead = (AUDIO_AHEAD * f64::from(dec.sample_rate)) as usize;
@@ -110,7 +110,13 @@ impl Vp6Movie {
         let (tx, rx) = sync_channel::<FrameMsg>(4);
         let (file, feed) = (path.clone(), audio.clone());
         std::thread::spawn(move || {
-            let Ok(data) = std::fs::read(&file).map(Arc::new) else {
+            // A read-only file map: the movie's pages are file-backed (clean, reclaimable), not anonymous memory.
+            let mapped = std::fs::File::open(&file)
+                .map_err(|_| ())
+                // SAFETY: the bundle's movie file is read-only for the app's life; no writer mutates it while mapped.
+                .and_then(|f| unsafe { memmap2::Mmap::map(&f) }.map_err(|_| ()))
+                .map(Arc::new);
+            let Ok(data) = mapped else {
                 if let Some(f) = &feed {
                     f.finish();
                 }
@@ -119,7 +125,7 @@ impl Vp6Movie {
             if let Some(f) = feed {
                 spawn_audio(data.clone(), lang, f);
             }
-            decode_video(&data, &tx);
+            decode_video(&data[..], &tx);
         });
         Ok(Vp6Movie {
             rx: Mutex::new(rx),
