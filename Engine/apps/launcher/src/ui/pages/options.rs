@@ -148,8 +148,9 @@ impl Launcher {
         let detail = || {
             Detail::new("View distance")
                 .text(
-                    "How far the terrain's detail reaches. Nearer is lighter; farther draws the far slopes in detail \
-                     instead of the coarse far terrain, at a cost.",
+                    "How far the terrain's detail and the objects (rocks, trees, buildings) reach. Nearer is lighter; \
+                     farther draws the far slopes in detail instead of the coarse far terrain and shows the objects \
+                     from farther away, at a cost.",
                 )
                 .now(format!("{meters} m"), Some((format!("{original} m"), meters == original)))
                 .applies(details::APPLIES_GAME)
@@ -215,10 +216,10 @@ impl Launcher {
             (
                 "Post-processing",
                 &mut s.game_post,
-                "The game's bloom, anti-aliasing (FXAA) and colour grading; off can be faster.",
+                "The game's bloom and anti-aliasing (FXAA) together; off can be faster.",
                 Some(
-                    "Off keeps the screen warnings (low oxygen, cold, damage), the pulse goggles' grid and the game's \
-                     exposure.",
+                    "Off keeps the game's colour grading and exposure, so the night drops stay as dark as in the game, \
+                     and the screen warnings (low oxygen, cold, damage) and the pulse goggles' grid.",
                 ),
             ),
             (

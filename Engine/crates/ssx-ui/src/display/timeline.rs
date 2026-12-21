@@ -74,6 +74,7 @@ impl Player {
             owner: lib.origin(movie).map(|_| movie).or(self.making_for),
         };
         let id = self.alloc(inst);
+        self.roots.assign(id, movie, false);
         self.levels.insert(level, id);
         self.run_frame(lib, id, 1);
         id
@@ -356,6 +357,12 @@ impl Player {
 
     pub fn goto(&mut self, lib: &Library, id: InstanceId, frame: u16) {
         self.run_goto(lib, id, frame);
+    }
+
+    pub fn playing_label(&self, id: InstanceId) -> Option<&str> {
+        let s = self.get(id).and_then(Instance::sprite)?;
+        let n = usize::from(s.current_frame).min(s.timeline.frames.len());
+        s.timeline.frames[..n].iter().rev().find_map(|f| f.labels.first()).map(String::as_str)
     }
 
     pub fn label_frame(&self, id: InstanceId, label: &str) -> Option<u16> {

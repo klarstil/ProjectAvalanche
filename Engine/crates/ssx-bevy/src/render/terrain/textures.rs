@@ -119,7 +119,7 @@ fn count_bytes(format: TextureFormat, bytes: usize) {
 }
 
 // TODO(guess): the host GPU's block decode stands in for Xenos' texture unit (the disc's DXT1 / DXT2-3 / DXT4-5 / DXN blocks are BC1 / BC2 / BC3 / BC5 byte for byte; palette rounding at most one code value apart, `bc_check`: on the development machine's GPU 75–85 % of the disc's channel values equal the CPU decoder's, the rest one code value off); settle: a console capture of decoded DXT texels.
-fn block_format(format: BlockFormat, texels: Texels) -> Option<TextureFormat> {
+pub(crate) fn block_format(format: BlockFormat, texels: Texels) -> Option<TextureFormat> {
     match (texels, format) {
         (Texels::Linear, BlockFormat::Bc1) => Some(TextureFormat::Bc1RgbaUnorm),
         (Texels::Linear, BlockFormat::Bc2) => Some(TextureFormat::Bc2RgbaUnorm),
@@ -232,20 +232,23 @@ pub fn decode_all(
 }
 
 pub fn fit_layers(big_root: &Path, layers: &[&MipChain], want: &Want) -> Vec<Option<MipChain>> {
-    let base = layers.iter().filter(|c| !c.is_mod()).map(|c| c.levels[0].width).min();
+    use ssx_content::texture::stack::{Size, fit_stack, stack_of};
+    let sizes = |c: &MipChain| -> Vec<Size> { c.levels.iter().map(|l| (l.width, l.height)).collect() };
+    let others: Vec<Vec<Size>> = layers.iter().filter(|c| !c.is_mod()).map(|c| sizes(c)).collect();
+    let stack = stack_of(&others.iter().map(Vec::as_slice).collect::<Vec<_>>());
     let content = GameContent::of(big_root);
     layers
         .iter()
         .map(|chain| {
-            let base = base?;
-            if !chain.is_mod() || chain.levels.iter().any(|l| l.width == base) {
+            let stack = stack.as_ref()?;
+            if !chain.is_mod() {
                 return None;
             }
+            let why = fit_stack(&sizes(chain), stack).err()?;
             let (id, _) = chain.origin.clone()?;
-            let w = chain.levels[0].width;
             match content.base_texture(&id, want) {
                 Ok(found) => {
-                    warn!("content: {id} from a mod is {w} wide, without the {base}-wide level its array stacks at: the disc's is used");
+                    warn!("content: {id} from a mod is {why}: the disc's is used");
                     let levels = found
                         .texture
                         .levels
@@ -255,7 +258,11 @@ pub fn fit_layers(big_root: &Path, layers: &[&MipChain], want: &Want) -> Vec<Opt
                             l.images.into_iter().next().map(|rgba| texture::Image { width, height, rgba })
                         })
                         .collect();
-                    Some(MipChain { levels, blocks: kept_blocks(found.texture.blocks), origin: Some((id, Layer::Base)) })
+                    Some(MipChain {
+                        levels,
+                        blocks: kept_blocks(found.texture.blocks),
+                        origin: Some((id, Layer::Base)),
+                    })
                 }
                 Err(e) => {
                     warn!("content: {id}: the disc's texture for its array: {e}");
@@ -360,7 +367,7 @@ pub enum Texels {
 }
 
 impl Texels {
-    fn format(self) -> TextureFormat {
+    pub(crate) fn format(self) -> TextureFormat {
         match self {
             Texels::ColourSrgb => TextureFormat::Rgba8UnormSrgb,
             Texels::NormalXy => TextureFormat::Rg8Unorm,

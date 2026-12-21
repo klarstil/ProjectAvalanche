@@ -78,6 +78,10 @@ impl GameContent {
             .clone()
     }
 
+    pub fn disc_movie_ids(&self) -> Vec<ContentId> {
+        self.disc_movies().map(|d| d.files.keys().cloned().collect()).unwrap_or_default()
+    }
+
     pub(super) fn mount_fmv(&self, registry: &mut Registry) -> bool {
         let mut mounted = lock(&self.fmv.mounted);
         if *mounted || !self.mount_fmv_preview(registry) {
@@ -118,7 +122,9 @@ impl GameContent {
                 }
                 match src.load(id) {
                     Ok(Asset::Value(v)) => {
-                        if v.downcast_ref::<port::EmptySlot>().is_some() {
+                        if v.downcast_ref::<port::EmptySlot>().is_some()
+                            || v.downcast_ref::<ssx_content::runtime::SlotPicture>().is_some()
+                        {
                             return None;
                         }
                         if let Some(d) = v.downcast_ref::<DiscMovie>() {

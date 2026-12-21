@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod dlc;
+pub mod opener;
 mod package;
 mod posts;
 pub mod selection;
@@ -179,6 +180,7 @@ pub struct MusicBox {
     pub package: PackageSongs,
     pub package_switches: std::collections::BTreeMap<ssx_content::ContentId, bool>,
     pub dlc_sets: Vec<String>,
+    pub tuning: crate::sfx_game::AudioTuning,
 }
 
 impl MusicBox {
@@ -199,6 +201,7 @@ impl MusicBox {
         let bank = SampleBank::parse(&bank_data)?;
         let sbs_path = find_file(big_root, &rel("music_samples.sbs")).context("music_samples.sbs not found")?;
         let sbs = StreamFile::open(&sbs_path)?;
+        let tuning = crate::sfx_game::AudioTuning::load(big_root).context("reading audio_tuning")?;
         let mut mb = Self {
             songs,
             selectable,
@@ -210,6 +213,7 @@ impl MusicBox {
             package: Default::default(),
             package_switches: Default::default(),
             dlc_sets: Vec::new(),
+            tuning,
         };
         for set in music_sets(big_root) {
             mb.add_music_set(set);
@@ -334,6 +338,32 @@ impl MusicBox {
         Ok((d.samples, d.sample_rate, u16::from(d.channels)))
     }
 
+    pub fn song_frames(&self, id: u32) -> Result<DiscSongFrames> {
+        let (bank, offset) = self.sps_offset(id)?;
+        let sbs = &self.banks.get(bank).context("bank gone")?.sbs;
+        let bytes = sbs.read_blocks(BlockKind::Sps, offset as u64, MAX_SONG_BYTES)?;
+        let sps = Sps::read(&bytes, 0)?;
+        if sps.header.codec != ssx_formats::eaac::Codec::EaLayer3V1 || !(1..=2).contains(&sps.header.channels) {
+            bail!("song {id:#x}: not an EALayer3 song of one or two channels");
+        }
+        let sections = sps
+            .blocks
+            .sections
+            .iter()
+            .map(|sec| sec.iter().map(|b| (b.payload.to_vec(), b.samples as usize)).collect())
+            .collect();
+        Ok(DiscSongFrames {
+            id,
+            channels: sps.header.channels,
+            rate: sps.header.sample_rate,
+            frames: u64::from(sps.header.num_samples),
+            sections,
+            at: (0, 0),
+            dec: None,
+            tmp: Vec::new(),
+        })
+    }
+
     fn sps_offset(&self, id: u32) -> Result<(usize, usize)> {
         for (i, b) in self.banks.iter().enumerate() {
             let Some(s) = b.bank.sounds.iter().find(|s| s.id == id) else { continue };
@@ -343,6 +373,54 @@ impl MusicBox {
             };
         }
         bail!("no sound {id:#x} in any sample bank")
+    }
+}
+
+pub struct DiscSongFrames {
+    id: u32,
+    channels: u8,
+    rate: u32,
+    frames: u64,
+    sections: Vec<Vec<(Vec<u8>, usize)>>,
+    at: (usize, usize),
+    dec: Option<SectionDecoder>,
+    tmp: Vec<f32>,
+}
+
+impl crate::content::audio::stream::FrameSource for DiscSongFrames {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn channels(&self) -> u16 {
+        u16::from(self.channels)
+    }
+
+    fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    fn next(&mut self, out: &mut Vec<f32>) -> std::result::Result<bool, String> {
+        let id = self.id;
+        while self.sections.get(self.at.0).is_some_and(|s| self.at.1 >= s.len()) {
+            (self.at, self.dec) = ((self.at.0 + 1, 0), None);
+        }
+        let Some(section) = self.sections.get(self.at.0) else { return Ok(false) };
+        let (payload, want) = &section[self.at.1];
+        let last = self.at.1 + 1 == section.len();
+        let dec = match &mut self.dec {
+            Some(d) => d,
+            None => self.dec.insert(SectionDecoder::new(self.channels).map_err(|e| format!("song {id:#x}: {e:#}"))?),
+        };
+        self.tmp.clear();
+        let n = dec.decode_payload(payload, &mut self.tmp).map_err(|e| format!("song {id:#x}: {e:#}"))?;
+        if n < *want || (n > *want && !last) {
+            return Err(format!("song {id:#x}: a block decodes to {n} frames, its header states {want}"));
+        }
+        let ch = usize::from(self.channels);
+        out.extend_from_slice(&self.tmp[..want * ch]);
+        self.at.1 += 1;
+        Ok(true)
     }
 }
 
@@ -407,6 +485,39 @@ fn note_stop_music() {
     STOPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NowPlaying {
+    pub id: u32,
+    pub title: String,
+    pub artist: String,
+}
+
+static SELECTIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static SELECTED: std::sync::Mutex<Option<NowPlaying>> = std::sync::Mutex::new(None);
+static CONTROLLER_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn note_selection(song: NowPlaying) {
+    if let Ok(mut s) = SELECTED.lock() {
+        *s = Some(song);
+    }
+    SELECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn selections() -> u32 {
+    SELECTIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_controller_paused(on: bool) {
+    CONTROLLER_PAUSED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn now_playing() -> Option<NowPlaying> {
+    if CONTROLLER_PAUSED.load(std::sync::atomic::Ordering::Relaxed) || !playing() {
+        return None;
+    }
+    SELECTED.lock().ok().and_then(|s| s.clone())
+}
+
 #[cfg(test)]
 pub(crate) mod test_state {
     pub fn set_playing(on: bool) {
@@ -414,6 +525,19 @@ pub(crate) mod test_state {
     }
     pub fn stop_music() {
         super::note_stop_music();
+    }
+}
+
+fn log_opener(pending: Option<&opener::Opener>, passed: &[String], mb: &MusicBox) {
+    match pending {
+        Some(o) => {
+            let label = mb.song(o.song).map_or_else(|| format!("{:#x}", o.song), Song::label);
+            ssx_core::eprintln!("musicbox: opener {} ({}): {label} opens the ride", o.key, o.rule.name());
+        }
+        None if !passed.is_empty() => {
+            ssx_core::eprintln!("musicbox: no opener ({})", passed.join("; "));
+        }
+        None => {}
     }
 }
 
@@ -458,6 +582,15 @@ pub struct LicensedMusic {
     fade: Option<(f32, f32, u64)>,
     owner: u64,
     pool: Pool,
+    openers: Option<OpenerState>,
+    script_holds: bool,
+}
+
+struct OpenerState {
+    choice: opener::OpenerChoice,
+    race: Option<RaceType>,
+    pending: Option<opener::Opener>,
+    picked: bool,
 }
 
 impl Drop for LicensedMusic {
@@ -482,6 +615,8 @@ impl LicensedMusic {
             fade: None,
             owner,
             pool: music_pool().clone(),
+            openers: None,
+            script_holds: false,
         }
     }
 
@@ -497,6 +632,35 @@ impl LicensedMusic {
         let mut player = Self::new(mb, Playlist { ids: Vec::new(), next: 0 });
         player.game = Some(posts);
         player
+    }
+
+    pub fn game_without_draw(mut mb: MusicBox) -> Self {
+        mb.set_event_class(None);
+        let mut posts = RacePosts::new(RaceEvent::new(RaceType::RaceIt), session(), remix());
+        posts.draw = false;
+        let mut player = Self::new(mb, Playlist { ids: Vec::new(), next: 0 });
+        player.game = Some(posts);
+        player
+    }
+
+    pub fn with_opener(mut self, choice: opener::OpenerChoice, race: Option<RaceType>) -> Self {
+        let (pending, passed) = self.mb.opener(&choice, race);
+        log_opener(pending.as_ref(), &passed, &self.mb);
+        if !self.mb.package.openers.is_empty() || choice.map.is_some() {
+            for d in &choice.marks.damaged {
+                ssx_core::eprintln!("warning: musicbox: an opener's mark is not taken: {d}");
+            }
+        }
+        self.openers = Some(OpenerState { choice, race, pending, picked: false });
+        self
+    }
+
+    pub fn pending_opener(&self) -> Option<&opener::Opener> {
+        self.openers.as_ref().filter(|o| !o.picked).and_then(|o| o.pending.as_ref())
+    }
+
+    pub fn set_script_holds(&mut self, holds: bool) {
+        self.script_holds = holds;
     }
 
     pub fn menu(mb: MusicBox) -> Self {
@@ -538,17 +702,23 @@ impl LicensedMusic {
         if playing_package {
             self.stop(0.5);
         }
+        if let Some(st) = self.openers.as_mut().filter(|st| !st.picked) {
+            let (pending, passed) = self.mb.opener(&st.choice, st.race);
+            log_opener(pending.as_ref(), &passed, &self.mb);
+            st.pending = pending;
+        }
     }
 
     pub fn event_setup(&mut self) {
         let mut remix_of = remix();
+        let delay = self.mb.tuning.music_race_event_delay();
         if let Some(g) = self.game.as_mut() {
-            let first = (f64::from(crate::sfx_game::tuning::MUSIC_RACE_EVENT_DELAY) * 1000.0) as u64;
+            let first = (f64::from(delay) * 1000.0) as u64;
             g.next = Some(g.clock + ms_frames(first));
             remix_of = g.remix;
         }
         if let Ok(mut r) = remix_of.lock() {
-            r.arm(std::time::Instant::now());
+            r.arm(std::time::Instant::now(), delay);
         }
     }
 
@@ -570,6 +740,12 @@ impl LicensedMusic {
             || (!self.once && !self.playlist.ids.is_empty())
     }
 
+    fn started(&mut self, id: u32, label: String) {
+        let get = |k: &str| self.mb.song(id).and_then(|s| s.get(k)).unwrap_or("").to_string();
+        note_selection(NowPlaying { id, title: get("Title"), artist: get("Artist") });
+        self.played.push((id, label));
+    }
+
     fn open_song(&mut self, id: u32) -> Option<SongStream> {
         let label = self.mb.song(id).map_or_else(|| format!("song {id:#x}"), Song::label);
         let lease = match self.pool.acquire(self.owner, UNSTEALABLE, &format!("musicbox {label}")) {
@@ -581,7 +757,7 @@ impl LicensedMusic {
                     pool.held(),
                     pool.holders().join(", ")
                 );
-                self.played.push((id, label));
+                self.started(id, label);
                 // TODO(guess): a song whose stream got no slot stays silent and counts as playing until stopped —
                 // decoded: SndPlayer1 clears a request that gets no slot (0x82A4FB58: +0x2E = 0, +0x14 = 0) and its
                 // process (0x82A39778) then writes none of +0x1A8…+0x1B8 and returns 0; guessed: the MusicBox's
@@ -599,7 +775,7 @@ impl LicensedMusic {
         };
         if let Some(a) = self.mb.package_audio(id).cloned() {
             ssx_core::eprintln!("musicbox: {label}: {} from {}", a.file.rel, a.label);
-            self.played.push((id, label));
+            self.started(id, label);
             let stream = crate::content::audio::stream::MusicStream::open(a.file, a.looping);
             // PORT(choice): a package's song (read by the port's worker, not through a pool slot) holds the MusicBox
             // player's `Music` slot for its length, as the disc's song it plays in place of does, so the Tricky voices
@@ -613,7 +789,7 @@ impl LicensedMusic {
         });
         match opened {
             Ok(_) => {
-                self.played.push((id, label));
+                self.started(id, label);
                 let source = SongSource::Disc(Box::new(DiscSong { lease, channels: 0, dec: None }));
                 Some(SongStream { id, source, buf: Vec::new(), pos: 0, gain: 1.0 })
             }
@@ -652,7 +828,14 @@ impl LicensedMusic {
         if g.held {
             return Err(period);
         }
-        let (event, session) = (g.event, g.session);
+        let (event, session, draw) = (g.event, g.session, g.draw);
+        if let Some(s) = self.open_opener(now, session) {
+            self.cur = Some(s);
+            return Ok(());
+        }
+        if !draw {
+            return Err(period);
+        }
         let pick = session.lock().ok().and_then(|mut s| Some((s.select(&self.mb, &event)?, s.seed(), s.picks.len())));
         match pick.and_then(|(id, seed, n)| Some((self.open_song(id)?, seed, n))) {
             Some((s, seed, n)) => {
@@ -663,10 +846,52 @@ impl LicensedMusic {
                     s.id
                 );
                 self.cur = Some(s);
+                if let Some(st) = self.openers.as_mut() {
+                    (st.picked, st.pending) = (true, None);
+                }
                 Ok(())
             }
             None => Err(ms_frames(RACE_EVENT_PERIOD_MS)),
         }
+    }
+
+    fn open_opener(&mut self, now: u64, session: &'static std::sync::Mutex<Session>) -> Option<SongStream> {
+        // PORT(choice): a mod's opener song takes the place of the ride's first `music_race_event` post that opens a
+        // song (1 s after the event set-up 0x830DE8E8, then every 500 ms, RemixEvents_Frame 0x830DDF58): no generator
+        // draw (FUN_82FE9C08), the song noted in its repetition pool as PlaySong 0x83111DE0 → 0x83604FE0 notes any song;
+        // a switched-off song (level 0), a script's song on the bus or a stream that does not open lets that post draw;
+        // the console's first post always drew from the licensed songs weighed for the event type.
+        let o = self.openers.as_mut().filter(|st| !st.picked)?.pending.take()?;
+        let on = self.mb.song(o.song).is_some_and(|s| s.level() >= 1);
+        let label = self.mb.song(o.song).map_or_else(|| format!("{:#x}", o.song), Song::label);
+        let (key, rule) = (&o.key, o.rule.name());
+        if !on {
+            ssx_core::eprintln!("musicbox: opener {key} ({rule}): {label} is switched off; the draw goes on");
+            return None;
+        }
+        if self.script_holds {
+            ssx_core::eprintln!("musicbox: opener {key} ({rule}): a script's song holds the stream; the draw goes on");
+            return None;
+        }
+        let Some(s) = self.open_song(o.song) else {
+            ssx_core::eprintln!("musicbox: opener {key} ({rule}): {label} does not open; the draw goes on");
+            return None;
+        };
+        if let (Some(pool), Ok(mut ses)) =
+            (self.mb.song(o.song).and_then(|s| self.mb.pools.pool(s.unk[5])), session.lock())
+        {
+            ses.note(pool.id, pool.size, o.song);
+        }
+        let t = now as f64 / f64::from(crate::pathfinder::SAMPLE_RATE);
+        ssx_core::eprintln!(
+            "musicbox: opener {key} ({rule}) at {t:.2} s → {:#x} {label} (in place of the first draw)",
+            o.song
+        );
+        opener::note_started(&o);
+        if let Some(st) = self.openers.as_mut() {
+            st.picked = true;
+        }
+        Some(s)
     }
 
     pub fn stop(&mut self, secs: f32) {
@@ -692,7 +917,7 @@ impl LicensedMusic {
     }
 
     pub fn restart(&mut self) {
-        let secs = if paused() { 0.0 } else { crate::sfx_game::tuning::MUSIC_LEVEL_END_FADE };
+        let secs = if paused() { 0.0 } else { self.mb.tuning.music_level_end_fade() };
         self.stop(secs);
         self.event_setup();
     }
@@ -702,7 +927,8 @@ impl LicensedMusic {
             g.hand_over();
         }
         (self.game, self.playlist.ids) = (None, Vec::new());
-        let secs = if paused() { 0.0 } else { crate::sfx_game::tuning::MUSIC_LEVEL_END_FADE };
+        self.openers = None;
+        let secs = if paused() { 0.0 } else { self.mb.tuning.music_level_end_fade() };
         self.stop(secs);
     }
 

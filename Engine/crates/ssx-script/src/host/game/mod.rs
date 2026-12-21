@@ -1,9 +1,19 @@
+pub mod career;
+pub mod files;
 mod frame;
+pub mod items;
 pub mod keys;
+pub mod look;
 pub(crate) mod markers;
+pub mod place;
+pub mod reads;
+pub mod screen;
 mod session;
+pub mod state;
+pub mod ui;
+pub mod view;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,6 +48,7 @@ pub struct RiderView {
     pub name: String,
     pub position: [f32; 3],
     pub local: Option<LocalState>,
+    pub shown: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,12 +72,32 @@ pub struct StandingView {
 pub enum RideEvent {
     Land { air_time: f32, bail: bool },
     Trick { name: String, points: f64 },
+    ComboEnd { success: bool, trick_points: f64, bonus_points: f64, total_points: f64, combo: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
     pub key: &'static str,
     pub down: bool,
+}
+
+// PORT(choice): at most 64 presses and releases of the packages' actions wait for the host's next frame (the oldest
+// dropped and counted in the log): 32 actions of one package each pressed and released once; the console had no
+// packages.
+pub const MAX_ACTION_EVENTS: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionEvent {
+    pub package: String,
+    pub action: String,
+    pub down: bool,
+    pub engages: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActionsFrame {
+    pub events: Vec<ActionEvent>,
+    pub held: BTreeSet<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +142,31 @@ pub struct GameFrame {
     pub keys: Vec<KeyEvent>,
     pub typing: bool,
     pub hud_busy: bool,
+    pub shell: state::ShellView,
+    pub screen: Option<state::ScreenView>,
+    pub cursor: Option<[f32; 2]>,
+    pub profile: Option<Arc<state::ProfileView>>,
+    pub views: Arc<view::ViewsFrame>,
+    pub song: Option<state::SongView>,
+    pub song_ended: Option<(String, state::SongId)>,
+    pub ui: ui::UiFrame,
+    pub career: Vec<career::CareerDone>,
+    pub files: files::FilesFrame,
+    pub look: look::LookFrame,
+    pub screen_ui: screen::ScreenFrame,
+    pub actions: ActionsFrame,
+    pub menu_keys: MenuKeysFrame,
+    pub front_end: Option<Arc<reads::FrontEndView>>,
+    pub hud: Option<Arc<reads::HudView>>,
+    pub pad_axes: Option<reads::PadAxes>,
+    pub placed: Arc<place::PlacedFrame>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MenuKeysFrame {
+    pub riding: bool,
+    pub open: bool,
+    pub released: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +189,7 @@ pub struct MarkerMeta {
 pub struct Catalog {
     pub ids: BTreeMap<ContentId, ContentMeta>,
     pub markers: BTreeMap<ContentId, MarkerMeta>,
+    pub providers: BTreeMap<String, std::sync::Arc<ssx_content::ui::flow::files::Definition>>,
 }
 
 impl Catalog {
@@ -143,9 +200,9 @@ impl Catalog {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
-    Text { text: String, x: f32, y: f32, colour: u32, size: f32, align: Align, shadow: bool },
+    Text { text: String, x: f32, y: f32, colour: u32, size: f32, align: Align, shadow: bool, clip: Option<[f32; 2]> },
     Rect { x: f32, y: f32, w: f32, h: f32, colour: u32 },
-    Image { x: f32, y: f32, w: f32, h: f32, texture: ContentId, colour: u32 },
+    Image { x: f32, y: f32, w: f32, h: f32, texture: ssx_content::live::ImageRef, colour: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,7 +221,7 @@ pub struct SoundOrder {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CameraOrder {
-    Rider(u64),
+    Rider { key: u64, view: bool },
     Own,
 }
 
@@ -192,6 +249,17 @@ pub struct Orders {
     pub fade: Option<FadeOrder>,
     pub hud: Vec<HudOrder>,
     pub preload: Vec<ContentId>,
+    pub views: Option<Arc<view::ViewSync>>,
+    pub music_player: Vec<state::MusicOrder>,
+    pub menu_sounds: Vec<(String, i32)>,
+    pub ui: ui::UiOrders,
+    pub career: career::CareerOrders,
+    pub files: files::FilesOrders,
+    pub look: look::LookOrders,
+    pub screen_ui: screen::ScreenOrders,
+    pub hide_song_card: bool,
+    pub menu_keys: Option<u32>,
+    pub placed: Option<Arc<place::PlaceSync>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,6 +321,7 @@ pub struct GameState {
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) orders: Orders,
     pub(crate) drawing: Option<DrawList>,
+    pub(crate) views: view::Views,
     pub(crate) hud_at: BTreeMap<String, Duration>,
     pub(crate) music_at: BTreeMap<String, Duration>,
     pub(crate) skipped: u64,
@@ -260,6 +329,14 @@ pub struct GameState {
     pub(crate) last_position: Option<[f32; 3]>,
     pub(crate) made: BTreeMap<u64, ElementId>,
     pub(crate) session: BTreeMap<u16, (ElementId, ElementId)>,
+    pub(crate) level2: state::Level2,
+    pub(crate) ui: ui::UiState,
+    pub(crate) career: career::CareerState,
+    pub(crate) files: files::FilesState,
+    pub(crate) look: look::LookState,
+    pub(crate) screen_ui: screen::ScreenState,
+    pub(crate) reads: reads::ReadsState,
+    pub(crate) places: place::Places,
 }
 
 #[derive(Default)]

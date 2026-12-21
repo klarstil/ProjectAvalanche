@@ -43,6 +43,12 @@ pub fn open_regular(path: &Path) -> io::Result<Option<File>> {
     Ok(file.metadata()?.is_file().then_some(file))
 }
 
+pub fn set_modified_regular(path: &Path, time: std::time::SystemTime) -> io::Result<bool> {
+    let Some(file) = open_regular(path)? else { return Ok(false) };
+    file.set_modified(time)?;
+    Ok(true)
+}
+
 pub fn id_of(path: &Path) -> io::Result<Option<FileId>> {
     match std::fs::symlink_metadata(path) {
         Ok(m) => Ok(m.is_file().then(|| id_of_metadata(&m))),
@@ -112,6 +118,38 @@ fn native_noreplace(from: &Path, to: &Path) -> io::Result<bool> {
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
 fn native_noreplace(_from: &Path, _to: &Path) -> io::Result<bool> {
     Ok(false)
+}
+
+#[cfg(feature = "cap-std")]
+pub fn rename_noreplace_in(
+    dir: &impl std::os::fd::AsFd,
+    from: &std::ffi::OsStr,
+    to: &std::ffi::OsStr,
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let c = |n: &std::ffi::OsStr| {
+        std::ffi::CString::new(n.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a NUL in a name"))
+    };
+    let (f, t, fd) = (c(from)?, c(to)?, dir.as_fd().as_raw_fd());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let r = unsafe { libc::renameat2(fd, f.as_ptr(), fd, t.as_ptr(), libc::RENAME_NOREPLACE as _) };
+        if r == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+            return Err(e);
+        }
+    }
+    if unsafe { libc::linkat(fd, f.as_ptr(), fd, t.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::unlinkat(fd, f.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub fn sync_folder(dir: &Path) -> io::Result<()> {

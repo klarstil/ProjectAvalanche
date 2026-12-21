@@ -9,10 +9,19 @@ fn job(why: &str, path: &Path, bytes: &[u8]) -> Job {
         path: path.to_path_buf(),
         bytes: bytes.to_vec(),
         state: ModState::default(),
+        released: Default::default(),
         summary: String::new(),
         asked: Instant::now(),
         made: Duration::ZERO,
+        ticket: 1,
+        packages: Packages::default(),
     }
+}
+
+fn profile(tag: &[u8]) -> Vec<u8> {
+    let mut chunks: Vec<Vec<u8>> = (0..ssx_formats::save::PROFILE_CHUNKS).map(|_| Vec::new()).collect();
+    chunks[0] = tag.to_vec();
+    ssx_formats::save::ProfileFile { chunks, tail: Vec::new() }.write()
 }
 
 fn folder(tag: &str) -> PathBuf {
@@ -30,20 +39,20 @@ fn write_job_writes_the_file_then_the_mod_state() {
     let save = dir.join("Saves").join("ssxvprofile");
     let state = ssx_content::profile_state::state_path(&save);
     let asides = Asides::default();
-    write_job(job("first", &save, b"profile one"), &asides);
-    assert_eq!(std::fs::read(&save).unwrap(), b"profile one");
+    write_job(job("first", &save, &profile(b"profile one")), &asides);
+    assert_eq!(std::fs::read(&save).unwrap(), profile(b"profile one"));
     assert!(!state.exists(), "no entries and no file: no state file");
 
-    let mut j = job("second", &save, b"profile two");
+    let mut j = job("second", &save, &profile(b"profile two"));
     let id = ContentId::parse("tunes:music/one").unwrap();
     assert!(j.state.set(&id, "enabled", StateValue::Bool(false)));
     let text = j.state.write();
     write_job(j, &asides);
-    assert_eq!(std::fs::read(&save).unwrap(), b"profile two");
+    assert_eq!(std::fs::read(&save).unwrap(), profile(b"profile two"));
     assert_eq!(std::fs::read_to_string(&state).unwrap(), text);
 
     *asides.state_unread.lock().unwrap() = Some("a test's unreadable state".into());
-    write_job(job("third", &save, b"profile three"), &asides);
+    write_job(job("third", &save, &profile(b"profile three")), &asides);
     assert_eq!(std::fs::read_to_string(state.with_extension("toml.unread1")).unwrap(), text, "kept aside");
     assert!(!state.exists(), "the third save has no entries");
     assert!(asides.state_unread.lock().unwrap().is_none());
@@ -60,8 +69,8 @@ fn a_damaged_file_is_kept_aside_by_the_writer_before_the_new_profile() {
     std::fs::write(save.with_extension("damaged1"), b"an older one").unwrap();
     let asides = Asides::default();
     asides.damaged.store(true, Ordering::Release);
-    write_job(job("a new profile", &save, b"new profile"), &asides);
-    assert_eq!(std::fs::read(&save).unwrap(), b"new profile");
+    write_job(job("a new profile", &save, &profile(b"new profile")), &asides);
+    assert_eq!(std::fs::read(&save).unwrap(), profile(b"new profile"));
     assert_eq!(std::fs::read(save.with_extension("damaged2")).unwrap(), b"damaged bytes");
     assert_eq!(std::fs::read(save.with_extension("damaged1")).unwrap(), b"an older one");
     let state_aside = ssx_content::profile_state::state_path(&save.with_extension("damaged2"));
@@ -69,4 +78,70 @@ fn a_damaged_file_is_kept_aside_by_the_writer_before_the_new_profile() {
     assert!(!state.exists(), "the new profile has no mod state entries");
     assert!(!asides.damaged.load(Ordering::Acquire));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_state_alone_writes_the_state_file_only() {
+    let dir = folder("state-alone");
+    let save = dir.join("ssxvprofile");
+    let state = ssx_content::profile_state::state_path(&save);
+    std::fs::write(&save, b"the profile as saved").unwrap();
+    let id = ContentId::parse("tunes:music/one").unwrap();
+    let mut st = ModState::default();
+    assert!(st.set(&id, "opener_played", StateValue::Bool(true)));
+    let asides = Asides::default();
+    asides.damaged.store(true, Ordering::Release);
+    write_state_job(StateJob { why: "marks".into(), path: save.clone(), state: st.clone() }, &asides);
+    assert!(!state.exists(), "a damaged file waits to be kept aside with its own state");
+    asides.damaged.store(false, Ordering::Release);
+    write_state_job(StateJob { why: "marks".into(), path: save.clone(), state: st.clone() }, &asides);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), st.write());
+    assert_eq!(std::fs::read(&save).unwrap(), b"the profile as saved", "the profile's file is not written");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_state_alone_joins_a_waiting_save_and_gives_way_to_a_new_one() {
+    use std::sync::mpsc;
+    let (go, gate) = mpsc::channel::<()>();
+    let (took, taken) = mpsc::channel::<()>();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let w: Writer = ssx_files::writer::Writer::start("test-profile-save", move |work: Work| {
+        took.send(()).unwrap();
+        gate.recv().unwrap();
+        log.lock().unwrap().push(match work {
+            Work::Save(j) => (Some(j.bytes), j.state),
+            Work::State(j) => (None, j.state),
+        });
+    })
+    .unwrap();
+    let id = ContentId::parse("tunes:music/one").unwrap();
+    let marked = |day: &str| {
+        let mut st = ModState::default();
+        assert!(st.set(&id, "opener_day", StateValue::Text(day.into())));
+        st
+    };
+    let path = Path::new("ssxvprofile");
+    ask(&w, job("one", path, b"one"));
+    taken.recv().unwrap();
+    ask(&w, job("two", path, b"two"));
+    ask_state(&w, StateJob { why: "marks".into(), path: path.into(), state: marked("2026-12-12") });
+    go.send(()).unwrap();
+    taken.recv().unwrap();
+    ask_state(&w, StateJob { why: "marks".into(), path: path.into(), state: marked("2026-12-13") });
+    let mut three = job("three", path, b"three");
+    three.state = marked("2026-12-14");
+    ask(&w, three);
+    go.send(()).unwrap();
+    taken.recv().unwrap();
+    go.send(()).unwrap();
+    w.settle();
+    let seen = seen.lock().unwrap();
+    let want = [
+        (Some(b"one".to_vec()), ModState::default()),
+        (Some(b"two".to_vec()), marked("2026-12-12")),
+        (Some(b"three".to_vec()), marked("2026-12-14")),
+    ];
+    assert_eq!(*seen, want, "two saves and no state alone: each joined or gave way");
 }

@@ -43,6 +43,17 @@ impl Ride {
         self.session.pause_begin();
     }
 
+    pub fn freeze(&mut self, on: bool, shell_holds: bool) {
+        if on {
+            if !(self.hold && self.paused) {
+                self.pause();
+            }
+        } else if self.paused {
+            self.resume();
+            self.hold = shell_holds;
+        }
+    }
+
     pub fn resume(&mut self) {
         self.hold = false;
         self.paused = false;
@@ -128,11 +139,11 @@ impl Ride {
     }
 }
 
-pub(super) fn viewer_key_presses(keys: Res<ButtonInput<KeyCode>>, mut ride: ResMut<Ride>) {
-    if keys.just_pressed(KeyCode::KeyR) && ride.viewer_keys {
+pub(crate) fn viewer_key_presses(keys: Res<ButtonInput<KeyCode>>, mut ride: ResMut<Ride>) {
+    if keys.just_pressed(KeyCode::KeyR) {
         ride.respawn();
     }
-    if keys.just_pressed(KeyCode::KeyN) && ride.viewer_keys {
+    if keys.just_pressed(KeyCode::KeyN) {
         ride.rail_debug = !ride.rail_debug;
     }
 }
@@ -150,14 +161,19 @@ impl LiveInput<'_, '_> {
     }
 }
 
-pub(super) fn latch_frame(input: LiveInput, mut ride: ResMut<Ride>) {
+pub(super) fn latch_frame(
+    input: LiveInput,
+    (virt, fixed): (Res<Time<Virtual>>, Res<Time<Fixed>>),
+    mut ride: ResMut<Ride>,
+) {
     if ride.scripted() {
         return;
     }
     if ride.hold || ride.flush_latch {
         ride.flush_controls(&input);
     } else {
-        ride.latch.frame(&input.keys, input.pads.iter());
+        let span = super::latch::frame_span(&virt, &fixed);
+        ride.latch.frame(&input.keys, input.pads.iter(), span);
     }
 }
 
@@ -995,7 +1011,8 @@ mod tests {
     }
 
     fn popup_answer(hold: f64, fps: f64, injected: bool, fe_frames: u32) -> (Vec<u32>, bool) {
-        use super::super::latch::PadLatch;
+        use super::super::latch::{FrameSpan, PadLatch};
+        use std::time::Duration;
         let set = |keys: &mut ButtonInput<KeyCode>, down: bool| {
             if down && !keys.pressed(KeyCode::Space) {
                 keys.press(KeyCode::Space);
@@ -1037,7 +1054,9 @@ mod tests {
             if held {
                 flush(&mut latch, &mut lock, &keys);
             } else {
-                latch.frame(&keys, pads());
+                let span = |t: f64| Duration::from_secs_f64(t);
+                let step = Duration::from_secs_f64(1.0 / 30.0);
+                latch.frame(&keys, pads(), FrameSpan { start: span((t - 1.0 / fps).max(0.0)), end: span(t), step });
             }
             carry += 1.0 / fps;
             while carry >= 1.0 / 30.0 {

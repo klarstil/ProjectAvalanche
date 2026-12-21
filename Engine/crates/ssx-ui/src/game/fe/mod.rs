@@ -4,14 +4,19 @@ pub mod data;
 pub mod explore;
 pub mod fade;
 pub mod flow;
+pub mod frame_state;
 pub mod globe;
 pub mod host;
+pub mod level_lost;
 mod loadout;
 mod menus;
 pub mod pads;
 pub mod progression;
 pub mod recommend;
+pub mod revived;
 mod ridernet;
+pub mod savemgr;
+pub mod screen;
 pub mod screens;
 pub mod scripts;
 
@@ -21,7 +26,10 @@ mod objects;
 
 pub use globe::{clouds as globe_clouds, levels as globe_levels, look as globe_look, scene as globe_scene};
 pub use loadout::{equipment, inventory, loading, setup};
-pub use menus::{boot, hint, menu, pause, popup, postrace, saveload, settings, tutorial_pause, unlocks};
+pub use menus::{
+    awards, boot, errorscreen, hint, menu, pause, popup, postrace, quicktrack, saveload, settings, tutorial_pause,
+    unlocks,
+};
 pub use ridernet::{badges, credits, music, notify, user};
 
 use std::path::Path;
@@ -79,6 +87,7 @@ pub struct FeEnv<'a> {
     pub values: &'a mut UiValues,
     pub loc: &'a mut Localization,
     pub nav_events: &'a mut Vec<String>,
+    pub nav_idle: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +118,7 @@ pub struct Launch {
     pub setup: setup::GameSetup,
     pub direct: bool,
     pub map: Option<MapLaunch>,
+    pub quick_select: Option<ssx_assets::career::quick_select::QuickSelectDrop>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -131,6 +141,7 @@ pub struct FrontEnd {
     pub menu: menu::MainMenu,
     pub globe: globe::Globe,
     pub globe_scene: Option<globe::scene::GlobeScene>,
+    pub scene_made: bool,
     pub equipment: equipment::Equipment,
     pub loading: loading::Loading,
     pub user: user::UserData,
@@ -148,6 +159,7 @@ pub struct FrontEnd {
     pub campaign_start: ssx_assets::career::globe::focus::CampaignGlobe,
     pub launch: Option<Launch>,
     pub free_ride_drop: Option<u32>,
+    pub session_rider: Option<u32>,
     pub in_drop: bool,
     pub last_success: Option<bool>,
     pub current_drop: u32,
@@ -155,6 +167,16 @@ pub struct FrontEnd {
     pub hints: hint::Hints,
     pub popups: popup::Popups,
     pub saveload: saveload::SaveLoad,
+    pub savemgr: savemgr::SaveManager,
+    pub frame_state_due: bool,
+    pub frame_state: frame_state::FrameState,
+    frame_state_request: Option<frame_state::FrameState>,
+    switching: bool,
+    pub front_end_pads: frame_state::FrontEndPads,
+    pub startup_pads: frame_state::PadRecords,
+    pub reader_on: bool,
+    pub reader_lock: i32,
+    pub movie_frame: i32,
     pub pause: pause::Pause,
     pub game_pause: pause::PauseManager,
     pub simulation: bool,
@@ -171,12 +193,18 @@ pub struct FrontEnd {
     pub withheld_popups: Vec<String>,
     pub range_movies: ssx_assets::port_options::RangeMovies,
     pub menu_focus: ssx_assets::port_options::MenuFocus,
+    pub hidden: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<&'static str>>,
     pub pending_strings: Vec<(String, String)>,
     pub loop_fade_in: bool,
     pub busy: busy::BusyIcon,
     pub post_race: postrace::PostRaceMenu,
     pub explore_list: explore::ExploreList,
+    pub quick_track: quicktrack::QuickTrack,
+    pub awards: awards::Awards,
+    pub snowboards: Vec<(u32, String)>,
+    pub revived: Vec<revived::Opened>,
     pub recommend: recommend::Recommend,
+    pub level_lost: level_lost::LevelLost,
     pub settings: settings::Settings,
     pub unlocks: Vec<unlocks::UnlockItem>,
     pub results_hint_wait: bool,
@@ -193,13 +221,16 @@ pub struct FrontEnd {
     pub tutorial_ui: bool,
     pub badges: badges::Badges,
     pub badge_progress: std::collections::BTreeMap<u32, f32>,
+    pub ride_stats: Option<crate::game::stats::StatsLink>,
     pub scripts: Option<scripts::FeScripts>,
     pub credits_text: Option<Vec<u8>>,
     pub music: music::Music,
     pub ava: ava::Ava,
     pub input_lock: i32,
     pub time: f64,
+    pub updates: u64,
     pub log: Vec<String>,
+    pub flow: crate::game::port::flow::FlowState,
 }
 
 pub fn screen_sound(from: u32, to: u32) -> Option<i32> {
@@ -214,12 +245,27 @@ pub fn screen_sound(from: u32, to: u32) -> Option<i32> {
 }
 
 impl FrontEnd {
+    pub fn shown(&self, menu: &str, entry: &str) -> bool {
+        !self.hidden.get(menu).is_some_and(|h| h.contains(entry))
+    }
+
     pub fn files_writing(&self) -> bool {
         #[cfg(feature = "net")]
         let servers = self.ava.browser.saver.as_ref().is_some_and(|w| w.writing());
         #[cfg(not(feature = "net"))]
         let servers = false;
-        servers || self.ava.options.writer.as_ref().is_some_and(|w| w.writing())
+        servers || self.ava.options.writer.as_ref().is_some_and(|w| w.writing()) || self.ava.profile.writing()
+    }
+
+    pub fn settle_files(&self) {
+        #[cfg(feature = "net")]
+        if let Some(w) = &self.ava.browser.saver {
+            w.settle();
+        }
+        if let Some(w) = &self.ava.options.writer {
+            w.settle();
+        }
+        self.ava.profile.settle();
     }
 
     pub fn reload_riders(&mut self, big_root: &Path) -> Result<()> {
@@ -250,6 +296,7 @@ impl FrontEnd {
         });
         profile.campaign_globe.merge_start(&campaign_start);
         profile.own_campaign_riders(&rules);
+        let snowboards = globe_data.as_ref().map(|g| g.snowboards.clone()).unwrap_or_default();
         let globe_scene = globe_data.map(globe::scene::GlobeScene::new);
         let audio_defaults = settings::audio_values(&ssx_assets::sfx::settings::AudioSettings::defaults(
             &ssx_assets::sfx::settings::FeRanges::load(big_root)?,
@@ -266,6 +313,7 @@ impl FrontEnd {
             menu: menu::MainMenu::default(),
             globe: globe::Globe::default(),
             globe_scene,
+            scene_made: false,
             equipment: equipment::Equipment::default(),
             loading: loading::Loading { tips, ..Default::default() },
             user: user::UserData::default(),
@@ -283,6 +331,7 @@ impl FrontEnd {
             campaign_start,
             launch: None,
             free_ride_drop: None,
+            session_rider: None,
             in_drop: false,
             last_success: None,
             current_drop: 0,
@@ -290,6 +339,16 @@ impl FrontEnd {
             hints: hint::Hints { records: hint_records },
             popups: popup::Popups::load(files),
             saveload: saveload::SaveLoad::default(),
+            savemgr: savemgr::SaveManager::default(),
+            frame_state_due: false,
+            frame_state: frame_state::FrameState::default(),
+            frame_state_request: None,
+            switching: false,
+            front_end_pads: frame_state::FrontEndPads::default(),
+            startup_pads: frame_state::PadRecords::default(),
+            reader_on: true,
+            reader_lock: 0,
+            movie_frame: 0,
             pause: pause::Pause::default(),
             game_pause: pause::PauseManager::default(),
             simulation: false,
@@ -305,13 +364,19 @@ impl FrontEnd {
             network_session: false,
             range_movies: Default::default(),
             menu_focus: Default::default(),
+            hidden: Default::default(),
             pending_strings,
             withheld_popups: Vec::new(),
             loop_fade_in: false,
             busy: busy::BusyIcon::default(),
             post_race: postrace::PostRaceMenu::default(),
             explore_list: explore::ExploreList::default(),
+            quick_track: quicktrack::QuickTrack::default(),
+            awards: awards::Awards::default(),
+            snowboards,
+            revived: Vec::new(),
             recommend: recommend::Recommend::default(),
+            level_lost: level_lost::LevelLost::default(),
             settings: settings::Settings::default(),
             unlocks: Vec::new(),
             results_hint_wait: false,
@@ -328,13 +393,16 @@ impl FrontEnd {
             tutorial_ui: false,
             badges: Default::default(),
             badge_progress: Default::default(),
+            ride_stats: None,
             scripts: Some(scripts::FeScripts::load(big_root, &[])),
             credits_text: credits::read(files),
             music: music::Music::with_songs(music::menu_songs(big_root)),
             ava: ava::Ava::default(),
             input_lock: 0,
             time: 0.0,
+            updates: 0,
             log: Vec::new(),
+            flow: Default::default(),
         })
     }
 
@@ -393,13 +461,19 @@ impl FrontEnd {
     }
 
     pub fn construct(&mut self, provider: &str) {
-        if provider == "globe" {
-            globe::construct(self);
+        match provider {
+            "globe" => globe::construct(self),
+            "notification" => {
+                let n = &mut self.notifications;
+                (n.request, n.current, n.live) = (0, None, true);
+            }
+            _ => {}
         }
     }
 
     pub fn update(&mut self, env: &mut FeEnv, dt: f64) {
         self.time += dt;
+        self.updates += 1;
         scripts::update(self, env.loc, dt as f32);
         self.globe.advance_free = !self.globe_scene.as_ref().is_some_and(|s| s.entity_busy());
         let fe = !self.movie_queued();
@@ -411,6 +485,9 @@ impl FrontEnd {
             user::update(self, env);
         }
         flow::update(self, env, dt);
+        savemgr::update(self, env);
+        self.reader_lock = self.input_lock;
+        notify::now_playing_update(self, env.loc, dt as f32);
         if fe {
             flow::results_update(self, env);
             unlocks::update(self, env);
@@ -433,6 +510,7 @@ impl FrontEnd {
         }
         ava::options::saved(self, env);
         ava::maps::update(self, env);
+        ava::mods::update(self, env);
         flow::level_start_update(self, env);
         if !self.fader_by_ride {
             self.fader.step(dt as f32);

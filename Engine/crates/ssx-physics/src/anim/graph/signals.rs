@@ -4,6 +4,10 @@ fn carving_state_vars(s: &RiderState) -> crate::ground::SubjectVars {
     if s.carving.subject_update { s.carving.subject_vars } else { crate::rider::read_subject_vars(s) }
 }
 
+pub(crate) fn jump_signal(s: &RiderState) -> bool {
+    s.jump.take_off || s.air_jumped
+}
+
 impl RiderGraph {
     pub(super) fn uber_crash_orientation(&mut self, s: &RiderState, velocity: Vec3) {
         if !s.ballistic.valid {
@@ -17,11 +21,11 @@ impl RiderGraph {
         if pose.len() != self.rig.nodes.len() {
             return;
         }
-        let m = model_matrix(&self.rig, pose, hips);
-        let h = model_matrix(&self.rig, pose, head)[3];
+        let h = ssx_assets::anim_rigops::world(&self.rig, pose, head).t;
+        let q = ssx_assets::anim_rigops::world(&self.rig, pose, hips).q;
         let head_up = Vec3::new(h[0], h[1], h[2]).normalize_or_zero().dot(self.traj_rotation * Vec3::Y);
-        let axis = |r: usize| Vec3::new(m[r][0], m[r][1], m[r][2]).normalize_or_zero();
-        let (x, y, z) = (axis(0), axis(1), axis(2));
+        let axis = |a: [f32; 4]| Vec3::from_slice(&ssx_assets::rigamate::rotate(q, a)[..3]);
+        let (x, y, z) = (axis([1.0, 0.0, 0.0, 0.0]), axis([0.0, 1.0, 0.0, 0.0]), axis([0.0, 0.0, 1.0, 0.0]));
         let axes = [y, -y, -x, x, z, -z];
         let vh_n = vh.normalize_or_zero();
         let (mut start, mut best) = (0usize, f32::MIN_POSITIVE);
@@ -57,12 +61,10 @@ impl RiderGraph {
         self.put_bool("BLN_IsCloseToGround", s.close.is_close);
         self.put_bool("BLN_IsVeryCloseToGround", s.close.is_very_close);
         self.put_bool("BLN_Janked", s.janked.janked);
-        let take_off = s.state == RideState::Jump && self.producers.last_state == Some(RideState::Riding);
-        let jumped = take_off || s.air_jumped;
+        let jumped = jump_signal(s);
         self.put_bool("BLN_AllowJumps", jumped);
         self.put_bool("BLN_JumpTrigger", jumped);
         self.put_bool("BLN_EnableAirTricks", !(s.state == RideState::Airborne && s.jump.allow));
-        self.producers.last_state = Some(s.state);
         let vars = carving_state_vars(s);
         if riding {
             self.producers.carving(s, dt, &self.carve);

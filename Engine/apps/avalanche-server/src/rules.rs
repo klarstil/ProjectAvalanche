@@ -36,6 +36,7 @@ pub enum RulesSource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawData {
     folder: Option<Spanned<String>>,
+    title_update: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -51,16 +52,28 @@ pub(crate) struct RawValidation {
 
 type At<'a> = &'a dyn Fn(Range<usize>, String) -> ConfigError;
 
-pub(crate) fn parse_data(raw: RawData, at: At) -> Result<PathBuf, ConfigError> {
-    let Some(folder) = raw.folder else { return Ok(PathBuf::from(DEFAULT_DATA_FOLDER)) };
-    let f = folder.get_ref();
-    if f.is_empty() || f.len() > MAX_FOLDER_PATH || f.chars().any(char::is_control) {
-        return Err(at(
-            folder.span(),
-            format!("folder: a path of 1 to {MAX_FOLDER_PATH} bytes, no control characters"),
-        ));
-    }
-    Ok(PathBuf::from(f))
+pub(crate) struct DataTable {
+    pub folder: PathBuf,
+    pub title_update: Option<PathBuf>,
+}
+
+pub(crate) fn parse_data(raw: RawData, at: At) -> Result<DataTable, ConfigError> {
+    let path = |value: Spanned<String>, key: &str| -> Result<PathBuf, ConfigError> {
+        let f = value.get_ref();
+        if f.is_empty() || f.len() > MAX_FOLDER_PATH || f.chars().any(char::is_control) {
+            return Err(at(
+                value.span(),
+                format!("{key}: a path of 1 to {MAX_FOLDER_PATH} bytes, no control characters"),
+            ));
+        }
+        Ok(PathBuf::from(f))
+    };
+    let folder = match raw.folder {
+        Some(f) => path(f, "folder")?,
+        None => PathBuf::from(DEFAULT_DATA_FOLDER),
+    };
+    let title_update = raw.title_update.map(|t| path(t, "title_update")).transpose()?;
+    Ok(DataTable { folder, title_update })
 }
 
 pub(crate) fn parse_validation(raw: RawValidation, at: At) -> Result<Policy, ConfigError> {
@@ -183,7 +196,8 @@ impl ServerRules {
             Err(e) => return Err(at(e.into())),
         }
         let events = ssx_assets::content::data::events::ui_drop_records(&self.folder).map_err(at)?;
-        let data = RulesData::with_events(&self.folder, events).map_err(at)?;
+        let mut data = RulesData::with_events(&self.folder, events).map_err(at)?;
+        data.scripts = Some(ssx_assets::content::script_overrides::script_source(&self.folder));
         let bundle = ssx_physics::tuning::load(&self.folder).map_err(at)?;
         let t = TuningLimits::from_bundle(&bundle).map_err(at)?;
         self.say(format!(
@@ -215,21 +229,26 @@ impl ServerRules {
     }
 
     pub fn check_drops(&self, config: &Config) -> Result<(), String> {
+        for (k, g) in config.instances.iter().enumerate() {
+            self.check_instance_drops(g).map_err(|e| format!("instance {}: {e}", k + 1))?;
+        }
+        Ok(())
+    }
+
+    pub fn check_instance_drops(&self, g: &crate::game_config::GameConfig) -> Result<(), String> {
         let (_settled, generation) = self.settled.reading();
         let rules = self.of_mount(generation)?;
-        for (k, g) in config.instances.iter().enumerate() {
-            let kind = kind_of(g.spec.mode);
-            let levels: Vec<&Level> = match &g.rounds {
-                Some((_, rotation)) => rotation.iter().collect(),
-                None => vec![&g.spec.level],
-            };
-            for d in levels.into_iter().filter_map(Level::as_drop) {
-                match g.spec.mode {
-                    Mode::Freeride => rules.data.check(d, kind).map(|_| ()),
-                    _ => rules.data.check_start(d, kind).map(|_| ()),
-                }
-                .map_err(|e| format!("instance {}: {e:#}", k + 1))?;
+        let kind = kind_of(g.spec.mode);
+        let levels: Vec<&Level> = match &g.rounds {
+            Some((_, rotation)) => rotation.iter().collect(),
+            None => vec![&g.spec.level],
+        };
+        for d in levels.into_iter().filter_map(Level::as_drop) {
+            match g.spec.mode {
+                Mode::Freeride => rules.data.check(d, kind).map(|_| ()),
+                _ => rules.data.check_start(d, kind).map(|_| ()),
             }
+            .map_err(|e| format!("{e:#}"))?;
         }
         Ok(())
     }

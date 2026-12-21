@@ -13,7 +13,12 @@ doctest = false
 [features]
 shader-check = ["wgpu/noop", "wgpu/wgsl"]
 net = ["dep:ssx-net", "dep:ssx-net-proto", "dep:ssx-net-join", "dep:ssx-gameplay", "ssx-ui/net", "ssx-script?/wire"]
-scripts = ["dep:ssx-script"]
+scripts = ["dep:ssx-script", "dep:toml", "dep:rfd", "dep:ssx-net-proto", "ssx-script/wire"]
+
+[[bin]]
+name = "ssx-shader-check"
+path = "src/bin/ssx_shader_check.rs"
+required-features = ["shader-check"]
 
 [dependencies]
 ssx-assets.workspace = true
@@ -28,6 +33,7 @@ winit.workspace = true
 cpal.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+chrono.workspace = true
 ssx-physics.workspace = true
 ssx-ui.workspace = true
 serde.workspace = true
@@ -42,6 +48,9 @@ ssx-net-proto = { workspace = true, optional = true }
 ssx-net-join = { workspace = true, optional = true }
 ssx-gameplay = { workspace = true, optional = true }
 ssx-script = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }
+
 # The base entry stays in `[dependencies]`: Bevy's derive macros (`ExtractComponent`, `Resource`) look the crate up
 # there (`bevy_macro_utils`), and a target-only entry hides it from them. The target tables below add the features.
 bevy.workspace = true
@@ -96,7 +105,17 @@ libc.workspace = true
 # tvOS (T34).
 mach2 = "0.5"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Devices_Display",
+    "Win32_Graphics_Gdi",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
+png.workspace = true
 ssx-core = { workspace = true, features = ["dev-master"] }
 ssx-formats = { workspace = true, features = ["test-fixtures"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["noop", "wgsl"] }

@@ -10,7 +10,14 @@ use super::{LoadedLevel, Shell, Stage, WorldOp, ride_shot_path, screenshot};
 use crate::audio::music::frontend::FrontEndAudio;
 use crate::ride::Ride;
 use crate::shell::game_level;
-use crate::shell::level::{self, LevelData, LevelSpec};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DeviceWrite {
+    Profile(u64),
+    Ghosts(u64),
+    Done(bool),
+}
+use crate::shell::level::{self, LevelData, LevelSpec, TerrainShading};
 use crate::ui;
 
 impl Shell {
@@ -137,10 +144,16 @@ impl Shell {
                     fe.network_session = true;
                 }
                 let started = match launch.map.clone() {
-                    Some(map) => self.start_map_load(ui, &launch, &map, rules),
+                    Some(map) => self.start_map_load(ui, &launch, &map, rules, None),
                     None => {
                         let Some(own_ghost) = self.own_ghost_load(ui, &launch, rules.is_some()) else { return };
-                        self.start_load(ui, &launch, rules, own_ghost)
+                        match self.map_event_launch(&launch) {
+                            Some(map) => {
+                                let event = super::maps::MapEvent { own_ghost };
+                                self.start_map_load(ui, &launch, &map, rules, Some(event))
+                            }
+                            None => self.start_load(ui, &launch, rules, own_ghost),
+                        }
                     }
                 };
                 match started {
@@ -151,8 +164,8 @@ impl Shell {
                     }
                     Err(e) => {
                         error!("shell: the level did not start: {e:#}");
-                        self.map_refused(ui, Some(&launch), &format!("{e:#}"));
-                        self.level_lost(ui);
+                        let why = format!("{e:#}");
+                        self.level_lost(ui, Some(&launch), &why, live);
                     }
                 }
             }
@@ -172,21 +185,25 @@ impl Shell {
                         self.loading = None;
                         self.set_op(WorldOp::Spawn(Box::new(loaded)));
                         self.stage = Stage::Level;
+                        #[cfg(feature = "scripts")]
+                        {
+                            self.relaunched = false;
+                        }
                     }
                     Ok(Err(e)) => {
                         error!("shell: the level did not load: {e:#}");
                         self.loading = None;
                         let launch = self.launch.clone();
-                        self.map_refused(ui, launch.as_ref(), &format!("{e:#}"));
-                        self.level_lost(ui);
+                        let why = format!("{e:#}");
+                        self.level_lost(ui, launch.as_ref(), &why, live);
                     }
                     Err(TryRecvError::Empty) => {}
                     Err(TryRecvError::Disconnected) => {
                         error!("shell: the level's loader ended without a level");
                         self.loading = None;
                         let launch = self.launch.clone();
-                        self.map_refused(ui, launch.as_ref(), "the level's loader ended without a level");
-                        self.level_lost(ui);
+                        let why = "the level's loader ended without a level";
+                        self.level_lost(ui, launch.as_ref(), why, live);
                     }
                 }
             }
@@ -223,7 +240,7 @@ impl Shell {
                             info!("shell: a map's ride: no stats and no badge progress to the career")
                         }
                         Some(r) if !live_level => {
-                            game_level::stats_from_ride(ui, r, &self.stat_names);
+                            game_level::stats_from_ride(ui, r);
                             let n = ui.fe.as_ref().map_or(0, |f| f.badge_progress.len());
                             info!("shell: the badge manager has the progress of {n} badges");
                         }
@@ -231,6 +248,9 @@ impl Shell {
                             info!("shell: a network session's ride: no stats and no badge progress to the career")
                         }
                         None => {}
+                    }
+                    if let Some(fe) = ui.fe.as_mut() {
+                        ssx_ui::game::stats::level_end(fe);
                     }
                     self.set_op(WorldOp::Teardown);
                     self.stats_in = Some(120);
@@ -246,20 +266,36 @@ impl Shell {
         }
     }
 
-    // PORT(choice): the quit path for a level that cannot load; the game has no reachable error screen (neither its nav
-    // event `go_to_error_screen` nor its message 0x4211FC81 has a live sender — the one sender, 0x82481B28, has no
-    // caller), and a console disc has no missing level.
-    fn level_lost(&mut self, ui: &mut GameUi) {
+    fn level_lost(
+        &mut self,
+        ui: &mut GameUi,
+        launch: Option<&ssx_ui::game::fe::Launch>,
+        why: &str,
+        live: Option<&mut crate::shell::live::LiveSession>,
+    ) {
         error!("shell: the level did not come up: back to the front end (no result is posted)");
-        ui.fe_call(|fe, env| {
-            fe.busy.release(env, ssx_ui::game::fe::busy::LEVEL);
-            if fe.profile.new_game_active() && fe.profile.new_game_state != 0 {
-                ssx_ui::game::fe::flow::game_quit(fe, env);
-            } else {
-                ssx_ui::game::fe::flow::do_continue(fe, env);
-                ssx_ui::game::fe::flow::leave_level(fe, env);
+        match live {
+            // PORT(choice): a network session's level that did not come up ends the session as the player's own leave
+            // does (`LiveLevel::Left`, the session's end with the reason: the network session closes the connection
+            // with netcode's disconnect packets, the server logs "the client left" and takes the rider out of its
+            // instance, `Instance::leave`, and off the other players' rosters); the reason is shown on the menu the
+            // session came from. Kept connected, the rider stayed `Joined` on the server (status Joining on every
+            // roster: it never sent its look) and was counted present in a round mode's lobby, every round's loading
+            // waiting `load_timeout` for its `Loaded`, while this game sat on the menus with its level `Loading`. The
+            // console has no such state: its file error leaves the title for the dashboard (0x8287CFE0 →
+            // XamLoaderLaunchTitle), nothing of the title stays behind.
+            Some(l) => {
+                if l.level_lost(ssx_ui::game::fe::level_lost::session_reason(why)) {
+                    warn!("shell: the network session's level did not come up: the server is left");
+                }
             }
-        });
+            None => self.map_refused(ui, launch, why),
+        }
+        #[cfg(feature = "scripts")]
+        if std::mem::take(&mut self.relaunched) {
+            self.relaunch_lost = Some(why.to_string());
+        }
+        ui.fe_call(|fe, env| ssx_ui::game::fe::level_lost::lost(fe, env, why));
         let _ = ui.take_requests();
         self.back_to_menus(ui);
     }
@@ -288,10 +324,10 @@ impl Shell {
         why: &str,
         audio: Option<&FrontEndAudio>,
         ride: Option<&Ride>,
-    ) {
+    ) -> DeviceWrite {
         if self.live_profile.is_some() {
             info!("shell: {why}: not saved (a network session's level)");
-            return;
+            return DeviceWrite::Done(true);
         }
         if let Some(mut a) = audio.and_then(FrontEndAudio::settings) {
             for (id, v) in super::audio_values(&super::settings_values(&ui.values)) {
@@ -304,32 +340,66 @@ impl Shell {
             self.save.music_switches_into(fe);
         }
         if let Some(r) = ride {
-            game_level::stats_from_ride(ui, r, &self.stat_names);
+            game_level::stats_from_ride(ui, r);
         }
-        if let Some(fe) = ui.fe.as_ref() {
-            self.save.write(&fe.profile, why);
+        let ticket = ui.fe.as_ref().and_then(|fe| self.save.write(&fe.profile, why));
+        ticket.map_or(DeviceWrite::Done(false), DeviceWrite::Profile)
+    }
+
+    pub(super) fn device_frame(&mut self, ui: &mut GameUi, audio: Option<&FrontEndAudio>, ride: Option<&Ride>) {
+        use ssx_ui::game::fe::savemgr::Group;
+        if let Some(group) = ui.fe.as_mut().and_then(|fe| fe.savemgr.take_write()) {
+            self.device = Some(match group {
+                Group::Profile => self.write_save(ui, "the save library's profile write", audio, ride),
+                Group::Ghosts => self.ghosts.write_pending().map_or(DeviceWrite::Done(true), DeviceWrite::Ghosts),
+            });
+        }
+        let ended = match self.device {
+            Some(DeviceWrite::Done(ok)) => Some(ok),
+            Some(DeviceWrite::Profile(t)) => self.save.outcome(t),
+            Some(DeviceWrite::Ghosts(t)) => self.ghosts.outcome(t),
+            None => None,
+        };
+        if let Some(ok) = ended {
+            self.device = None;
+            if let Some(fe) = ui.fe.as_mut() {
+                fe.savemgr.written(ok);
+            }
         }
     }
 
-    // TODO(guess): the icon for the writers' time alone (from the frame of the request to the first frame after the write); settle: whether the save library's flow holds the icon longer by a frame count (`FlowAutoSave`'s update 0x83173EE0 → `FlowSave`'s 22-state switch 0x831745B8 over the vtable 0x821B77A8; tried 2026-11-16: its handlers call no clock and compare no float, the library's one time-base read 0x83177F38 has no direct caller, the icon's code 0x82586170 no timer).
+    // PORT(choice): the exit's wait (the PC port's own Exit) shows the save icon; the console has no exit.
     pub(super) fn update_save_icon(&mut self, ui: &mut GameUi) {
-        let writing = self.save.writing() || self.ghosts.writing() || self.exit_writing;
-        if writing != self.save_icon {
-            self.save_icon = writing;
-            ui.fe_call(|fe, env| fe.busy.set_saving(env, writing));
+        if self.exit_writing != self.save_icon {
+            self.save_icon = self.exit_writing;
+            let on = self.exit_writing;
+            ui.fe_call(|fe, env| {
+                if on || !fe.savemgr.busy() {
+                    fe.busy.set_saving(env, on);
+                }
+            });
         }
     }
 
-    pub(super) fn keep_ghost(&mut self, g: game_level::KeptGhost) {
+    pub(super) fn keep_ghost(&mut self, g: game_level::KeptGhost, ui: &mut GameUi) {
         if self.live_profile.is_some() {
             info!("ghosts: not kept (a network session's level)");
             return;
         }
-        if self.save.no_saving {
-            match self.ghosts.keep_in_memory(g.drop, g.score) {
-                Ok(slot) => info!(
+        if let Some(fe) = ui.fe.as_mut() {
+            fe.savemgr.request(ssx_ui::game::fe::savemgr::SaveEnd::Ghosts);
+        }
+        if ui.fe.as_ref().is_some_and(|fe| fe.savemgr.no_saving) {
+            let added = ui.fe.as_ref().and_then(|fe| fe.profile.added_event_id(g.drop).cloned());
+            match self.ghosts.keep_in_memory(g.drop, g.score, added.as_ref()) {
+                Ok(Some(slot)) => info!(
                     "ghosts: drop {:#010x}'s run (best {}) kept in slot {slot} in memory: the player continues \
                      without saving, the file is not written",
+                    g.drop, g.score
+                ),
+                Ok(None) => info!(
+                    "ghosts: drop {:#010x}'s best {} kept in memory without a ghost: every one of the 256 slots holds \
+                     another drop's ghost (GHOSTID -1); the player continues without saving",
                     g.drop, g.score
                 ),
                 Err(e) => error!("ghosts: drop {:#010x}'s run is not kept: {e:#}", g.drop),
@@ -344,24 +414,28 @@ impl Shell {
             warn!("ghosts: drop {:#010x}'s run is not kept: a pose sample of its recording had no block", g.drop);
             return;
         };
-        match self.ghosts.keep(g.drop, g.score, &file) {
-            Ok(slot) => info!(
+        let added = ui.fe.as_ref().and_then(|fe| fe.profile.added_event_id(g.drop).cloned());
+        match self.ghosts.keep(g.drop, g.score, &file, added.as_ref()) {
+            Ok(Some(slot)) => info!(
                 "ghosts: drop {:#010x}'s run (best {}, {} samples) kept in slot {slot}",
                 g.drop,
                 g.score,
                 file.streams.first().map_or(0, |s| s.count)
+            ),
+            Ok(None) => info!(
+                "ghosts: drop {:#010x}'s best {} kept without a ghost: every one of the 256 slots holds another drop's \
+                 ghost (GHOSTID -1, the common region saved alone)",
+                g.drop, g.score
             ),
             Err(e) => error!("ghosts: drop {:#010x}'s run is not kept: {e:#}", g.drop),
         }
     }
 
     pub(super) fn new_ghosts(&mut self) {
-        if self.save.no_saving {
-            info!("ghosts: the group's save is skipped: the player continues without saving");
-            return;
-        }
         match self.ghosts.write_new() {
-            Ok(()) => info!("ghosts: the sign-in's load failed: the ghosts group is saved anew"),
+            Ok(()) => {
+                info!("ghosts: the sign-in's load failed: the ghosts group is saved anew (the library writes it)")
+            }
             Err(e) => error!("ghosts: the ghosts group is not saved: {e:#}"),
         }
     }
@@ -371,7 +445,27 @@ impl Shell {
         ui: &mut GameUi,
         l: &ssx_ui::game::fe::Launch,
         live: bool,
-    ) -> Option<Option<(usize, ssx_assets::ghosts::GhostReplay)>> {
+    ) -> Option<Option<(usize, Option<ssx_assets::ghosts::GhostReplay>)>> {
+        let fe = ui.fe.as_ref()?;
+        // PORT(choice): a network session's ride shows no own ghost; the console has no such session (the port's
+        // online play rides the server's rules).
+        let best = fe.profile.explore_scores.get(&l.drop).map(|e| e.score).filter(|&s| s != u32::MAX);
+        let slot = match best {
+            Some(best) if !live && !l.free_ride => {
+                self.ghosts.own_slot(l.drop, best, fe.profile.added_event_id(l.drop))
+            }
+            _ => None,
+        };
+        let Some(slot) = slot else { return Some(None) };
+        Some(Some((slot, self.own_slot_load(ui, l.drop, slot)?)))
+    }
+
+    pub(super) fn own_slot_load(
+        &mut self,
+        ui: &mut GameUi,
+        drop: u32,
+        slot: usize,
+    ) -> Option<Option<ssx_assets::ghosts::GhostReplay>> {
         let fe = ui.fe.as_ref()?;
         if fe.saveload.dialog == Some(0xB) {
             return None;
@@ -379,29 +473,22 @@ impl Shell {
         if std::mem::take(&mut self.own_ghost_cancelled) {
             return Some(None);
         }
-        // PORT(choice): a network session's ride shows no own ghost; the console has no such session (the port's
-        // online play rides the server's rules).
-        let best = fe.profile.explore_scores.get(&l.drop).map(|e| e.score).filter(|&s| s != u32::MAX);
-        let slot = match best {
-            Some(best) if !live && !l.free_ride => self.ghosts.own_slot(l.drop, best),
-            _ => None,
-        };
-        let Some(slot) = slot else { return Some(None) };
-        match self.ghosts.load_slot(slot, &self.save.schema) {
+        let added = fe.profile.added_event_id(drop).cloned();
+        match self.ghosts.load_slot(slot, &self.save.schema, added.as_ref()) {
             super::ghosts::SlotLoad::Loaded(g) => {
-                info!("shell: drop {:#010x}'s own ghost: slot {slot}, score {}", l.drop, g.header.score);
-                Some(Some((slot, g)))
+                info!("shell: drop {drop:#010x}'s own ghost: slot {slot}, score {}", g.header.score);
+                Some(Some(g))
             }
             super::ghosts::SlotLoad::Missing => {
-                info!("shell: drop {:#010x}'s own ghost (slot {slot}): no ghosts file, none shown", l.drop);
+                info!("shell: drop {drop:#010x}'s own ghost (slot {slot}): no ghosts file, none shown");
                 Some(None)
             }
             super::ghosts::SlotLoad::Refused(why) => {
-                warn!("shell: drop {:#010x}'s own ghost is not shown: {why}", l.drop);
+                warn!("shell: drop {drop:#010x}'s own ghost is not shown: {why}");
                 Some(None)
             }
             super::ghosts::SlotLoad::Damaged(why) => {
-                warn!("shell: drop {:#010x}'s own ghost (slot {slot}) failed its load ({why}): dialog 0xB", l.drop);
+                warn!("shell: drop {drop:#010x}'s own ghost (slot {slot}) failed its load ({why}): dialog 0xB");
                 ui.fe_call(ssx_ui::game::fe::saveload::own_ghost_damaged);
                 None
             }
@@ -413,7 +500,7 @@ impl Shell {
         ui: &mut GameUi,
         l: &ssx_ui::game::fe::Launch,
         live: Option<crate::ride::live::LiveRules>,
-        own_ghost: Option<(usize, ssx_assets::ghosts::GhostReplay)>,
+        own_ghost: Option<(usize, Option<ssx_assets::ghosts::GhostReplay>)>,
     ) -> Result<()> {
         let visits = ui.fe.as_mut().and_then(|fe| ssx_ui::game::fe::flow::count_range_visit(fe, l));
         info!("shell: {} counts visit {visits:?} of its range by {} (the intro's path)", l.event, l.rider);
@@ -427,7 +514,7 @@ impl Shell {
             track_dir,
             big_root: Some(self.big_root.clone()),
             subdivide: self.subdivide.unwrap_or(ssx_assets::subdiv::GAME_LEVELS as u32),
-            shading: self.shading,
+            shading: TerrainShading::Game,
             objects: !self.no_objects,
             // PORT(choice): the launch's drop is found among the track's drops by its `ge_drop` key on the level's
             // loading thread, where the lighting reads the drops anyway; read here first, the track's vaults took
@@ -449,16 +536,19 @@ impl Shell {
                 autoplay: self.autoplay,
                 setup: Some(ssx_ui::game::ride::game_setup(&l.setup)),
                 setup_presentation: l.setup.presentation.as_deref().map(ssx_ui::game::ride::game_setup),
+                looks: l.setup.looks.clone(),
                 intro_visits: visits,
                 own_tombstone: ssx_ui::game::ride::own_tombstone_for(ui, l.drop),
                 own_ghost,
                 live,
                 event_name: Some(l.event.clone()),
                 game_mode: Some(l.game_mode),
+                quick_select: l.quick_select,
                 ..default()
             }),
             character: l.rider.clone(),
             screenshot: false,
+            colour_cubes: crate::render::post::ColourCubes::Game,
             map: None,
         };
         let shots = self.ride_shots.iter().map(|&t| (t, ride_shot_path(&self.shot_dir, n, t))).collect();
@@ -479,6 +569,7 @@ impl Shell {
         let big_root = self.big_root.clone();
         let speech_lang = self.speech_lang;
         let song_flags = fe.music.switches();
+        let openers = Some(crate::audio::music::opener::marks(&fe.profile.mod_state));
         let block_in = fe.career.event(l.drop).map(|e| {
             use ssx_assets::sfx::speech::launch;
             let words = launch::campaign_words(&fe.profile, l.drop, e.deadly_descent);
@@ -494,14 +585,25 @@ impl Shell {
                     let root = Some(big_root.as_path());
                     let drop_key = data.lighting.as_ref().map(|l| l.drop_key);
                     let event = spec.ride.as_ref().and_then(|r| r.event_key);
+                    let quick_select = spec.ride.as_ref().and_then(|r| r.quick_select);
                     let track = data.name.clone();
                     // PORT(choice): the level's music loads on a thread of its own beside its sounds, its game and its
                     // speech block, not after them (alps0101: the music 0.16 s after the sounds' 0.15 s and the game's
                     // 0.07 s, development laptop, `trace_chrome`). It reads the same files and draws from no generator
                     // they draw from (the sounds' riding banks draw from the game's global one, the music's picks from
                     // the MusicBox's own later); the console's loader threads are not decoded.
-                    let music =
-                        || crate::audio::music::load_level_event(root, &track, drop_key, event, &song_flags, false);
+                    let music = || {
+                        let launched = crate::audio::music::Launched { event_key: event, quick_select };
+                        crate::audio::music::load_level_event(
+                            root,
+                            &track,
+                            drop_key,
+                            launched,
+                            &song_flags,
+                            openers,
+                            false,
+                        )
+                    };
                     let (rest, music) = crate::load_pool::join(
                         "level music",
                         || -> Result<_> {
@@ -514,7 +616,6 @@ impl Shell {
                                 root,
                                 &data.name,
                                 &spec.character,
-                                data.max_boost(),
                                 launch,
                                 speech_lang,
                                 false,

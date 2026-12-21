@@ -18,7 +18,9 @@ enum RowAction {
     Enable(usize, bool),
     Move(usize, isize),
     Remove(String, String),
+    Reset(String, String),
     Forget(String),
+    Update(String, String),
 }
 
 fn title_of(row: &ModFolder) -> String {
@@ -37,6 +39,16 @@ impl Launcher {
     }
 
     pub fn mods_section(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let installed_now = self.browse.poll(&ctx);
+        if installed_now {
+            self.refresh_mods(&ctx);
+        }
+        if matches!(self.mods_view, ModsView::Browse) {
+            self.mods_ask(ui);
+            self.mods_browse(ui);
+            return;
+        }
         if self.mods_view == ModsView::Mount {
             rows::buttons(ui, |ui| {
                 if widgets::button(ui, "Back to the installed mods", Kind::Plain, true).clicked() {
@@ -46,16 +58,50 @@ impl Launcher {
             self.mods_report(ui);
             return;
         }
+        if self.mods_ask(ui) {
+            self.refresh_mods(&ctx);
+        }
         self.mods_installed(ui);
+    }
+
+    fn mods_ask(&mut self, ui: &mut Ui) -> bool {
+        let ctx = ui.ctx().clone();
+        let asked_text = self.browse.ask.as_ref().map(|a| (a.title.clone(), a.lines.join("\n"), a.yes));
+        let asked = asked_text.as_ref().map(|(title, text, yes)| widgets::Question {
+            title,
+            text,
+            yes,
+            yes_enabled: self.browse.job.is_none(),
+        });
+        let answer = widgets::question(&ctx, egui::Id::new("mods-index-confirm"), asked);
+        match answer {
+            Some(true) => {
+                let app = self.app_dir.clone();
+                self.browse.confirm(&ctx, app);
+                true
+            }
+            Some(false) => {
+                self.browse.cancel();
+                false
+            }
+            None => false,
+        }
     }
 
     fn mods_installed(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let app = self.app_dir.clone();
-        let installing = self.mods.install.is_some();
+        let installing = self.mods.install.is_some() || self.browse.job.is_some();
         ui.spacing_mut().item_spacing.y = 6.0;
         if let Some((ok, text)) = &self.mods.message {
             widgets::status(ui, if *ok { theme::GOOD } else { theme::ERROR }, text.clone());
+        }
+        if let Some((ok, text)) = self.browse.message.clone() {
+            widgets::status(ui, if ok { theme::GOOD } else { theme::ERROR }, text);
+        }
+        if self.browse.job.is_some() {
+            widgets::busy(ui, &super::mods_browse::install_line(&self.browse));
+            super::mods_browse::install_progress(ui, &self.browse);
         }
         if self.mods.remarks.count > mod_list::INLINE_REMARKS {
             remarks(ui, &self.mods.remarks);
@@ -89,6 +135,9 @@ impl Launcher {
                          \"Making a Mod\" in the Project Avalanche wiki; the game's --mod-dev <folder> shows your \
                          package live while you edit it.",
                     );
+                    if let Some(hint) = super::updates::tools_hint(&self.program_missing) {
+                        widgets::note(ui, &hint);
+                    }
                     widgets::path(ui, &app.join(MODS_DIR));
                 } else {
                     let skipped = |folder: &str| {
@@ -103,9 +152,18 @@ impl Launcher {
                     for (i, row) in snapshot.rows.iter().enumerate() {
                         let reason = if row.enabled { skipped(&row.folder) } else { None };
                         let selected = self.selected_mod.as_deref() == Some(row.folder.as_str());
+                        let update = self.mod_update(snapshot, row);
                         let id = ui.id().with(("mod", &row.folder));
-                        let item = mod_item(ui, &app, id, row, reason, installing, selected);
-                        if item.response.has_focus() || item.response.clicked() {
+                        let shown = ModItem {
+                            app: &app,
+                            row,
+                            skipped: reason,
+                            update: update.is_some(),
+                            busy: installing,
+                            selected,
+                        };
+                        let item = mod_item(ui, id, shown);
+                        if item.response.clicked() || item.toggle {
                             self.selected_mod = Some(row.folder.clone());
                         }
                         if item.toggle {
@@ -113,6 +171,20 @@ impl Launcher {
                         }
                     }
                     ui.spacing_mut().item_spacing.y = 6.0;
+                    if let Some(note) = &snapshot.record_note {
+                        widgets::status(
+                            ui,
+                            theme::WARN,
+                            format!(
+                                "Where the installed mods came from cannot be read, so no update is offered: {note}"
+                            ),
+                        );
+                    } else if !snapshot.records.is_empty() && self.browse.index().is_none() {
+                        widgets::note(
+                            ui,
+                            "Some installed mods came from the mod index: open Browse to check for updates.",
+                        );
+                    }
                     let at = snapshot.rows.iter().position(|r| self.selected_mod.as_deref() == Some(r.folder.as_str()));
                     let n = snapshot.rows.len();
                     rows::buttons(ui, |ui| {
@@ -127,6 +199,13 @@ impl Launcher {
                         {
                             action = Some(RowAction::Move(i, 1));
                         }
+                        let offer =
+                            chosen.and_then(|i| snapshot.rows.get(i).and_then(|row| self.mod_update(snapshot, row)));
+                        if let Some((name, version)) = &offer
+                            && widgets::button(ui, &format!("Update to {version}"), Kind::Primary, true).clicked()
+                        {
+                            action = Some(RowAction::Update(name.clone(), version.clone()));
+                        }
                         let row = chosen.map(|i| &snapshot.rows[i]);
                         match row {
                             Some(row) if row.package.is_err() && !row.present => {
@@ -135,6 +214,12 @@ impl Launcher {
                                 }
                             }
                             _ => {
+                                let readable = row.is_some_and(|r| r.package.is_ok());
+                                if widgets::button(ui, "Reset progress…", Kind::Plain, readable).clicked()
+                                    && let Some(row) = row
+                                {
+                                    action = Some(RowAction::Reset(row.folder.clone(), title_of(row)));
+                                }
                                 if widgets::button(ui, "Remove…", Kind::Plain, row.is_some()).clicked()
                                     && let Some(row) = row
                                 {
@@ -162,8 +247,11 @@ impl Launcher {
             {
                 self.mods.start_install(&ctx, app.clone(), dir, false);
             }
+            if widgets::button(ui, "Browse the mod index", Kind::Plain, !installing).clicked() {
+                self.mods_view = ModsView::Browse;
+            }
             if widgets::button(ui, "Open the mods folder", Kind::Plain, true).clicked()
-                && let Err(e) = mod_list::open_folder(&app.join(MODS_DIR))
+                && let Err(e) = ssx_assets::setup::open_folder(&app.join(MODS_DIR))
             {
                 self.mods.message = Some((false, e));
             }
@@ -185,16 +273,42 @@ impl Launcher {
         if installing {
             widgets::busy(ui, "Installing and checking…");
         }
-        let changed = match action {
-            Some(RowAction::Enable(i, on)) => self.mods.set_enabled(&app, i, on),
-            Some(RowAction::Move(i, step)) => self.mods.move_row(&app, i, step),
-            Some(RowAction::Forget(folder)) => self.mods.forget(&app, &folder),
-            Some(RowAction::Remove(folder, title)) => {
-                self.mods.confirm = Some(Confirm::Remove { folder, title });
-                false
-            }
-            None => false,
-        };
+        let changed =
+            match action {
+                Some(RowAction::Enable(i, on)) => self.mods.set_enabled(&app, i, on),
+                Some(RowAction::Move(i, step)) => self.mods.move_row(&app, i, step),
+                Some(RowAction::Forget(folder)) => self.mods.forget(&app, &folder),
+                Some(RowAction::Remove(folder, title)) => {
+                    let manifest =
+                        self.mods.snapshot.as_ref().and_then(|s| {
+                            s.rows.iter().find(|r| r.folder == folder).and_then(|r| r.package.as_ref().ok())
+                        });
+                    let owner = manifest.map(ssx_assets::profiles::reset::Owner::of);
+                    self.mods.confirm = Some(Confirm::Remove { folder, title, owner, reset: false });
+                    false
+                }
+                Some(RowAction::Reset(folder, title)) => {
+                    let manifest =
+                        self.mods.snapshot.as_ref().and_then(|s| {
+                            s.rows.iter().find(|r| r.folder == folder).and_then(|r| r.package.as_ref().ok())
+                        });
+                    match manifest.map(|m| crate::mods_reset::ask(&app, &title, m)) {
+                        Some(Ok(asked)) => self.mods.confirm = Some(Confirm::Reset(Box::new(asked))),
+                        Some(Err(why)) => self.mods.message = Some((false, format!("{title}: {why}"))),
+                        None => self.mods.message = Some((false, format!("{folder}: its manifest does not read"))),
+                    }
+                    false
+                }
+                Some(RowAction::Update(name, version)) => {
+                    let installed = self.mods.installed();
+                    let records = self.mods.records().cloned().unwrap_or_default();
+                    if let Err(e) = self.browse.request_install(&name, &version, &installed, &records) {
+                        self.browse.message = Some((false, e));
+                    }
+                    false
+                }
+                None => false,
+            };
         if changed {
             self.refresh_mods(&ctx);
         }
@@ -202,17 +316,48 @@ impl Launcher {
 
     fn mods_confirm(&mut self, ui: &mut Ui) -> bool {
         let question = self.mods.confirm.as_ref().map(question_texts);
+        let can_go = match &self.mods.confirm {
+            Some(Confirm::Reset(a)) => crate::mods_reset::can_go(a),
+            _ => true,
+        };
         let asked = question.as_ref().map(|(title, text, yes)| widgets::Question {
             title,
             text,
             yes,
-            yes_enabled: self.mods.install.is_none(),
+            yes_enabled: self.mods.install.is_none() && can_go,
         });
         let ctx = ui.ctx().clone();
-        let Some(yes) = widgets::question(&ctx, egui::Id::new("mods-confirm"), asked) else { return false };
+        let confirm = &mut self.mods.confirm;
+        let body = |ui: &mut Ui| match confirm {
+            Some(Confirm::Remove { owner, reset, .. }) => {
+                let label = "Also reset its progress in every profile";
+                let r = widgets::check(ui, egui::Id::new("mods-remove-reset"), label, reset, owner.is_some());
+                let note = match owner {
+                    Some(_) => {
+                        "Its progress only (scores, medals, records, opener marks, script values): its unlocks and \
+                         items stay. Refused while the game plays a profile."
+                    }
+                    None => "Its manifest does not read: nothing tells which of a profile's entries are its own.",
+                };
+                widgets::note(ui, note);
+                vec![r.id]
+            }
+            Some(Confirm::Reset(a)) => crate::mods_reset::body(ui, a),
+            _ => Vec::new(),
+        };
+        let Some(yes) = widgets::question_with(&ctx, egui::Id::new("mods-confirm"), asked, body) else {
+            return false;
+        };
         let app = self.app_dir.clone();
         match self.mods.confirm.take().filter(|_| yes) {
+            Some(Confirm::Remove { folder, owner: Some(owner), reset: true, .. }) => {
+                self.mods.remove_resetting(&app, &folder, &owner)
+            }
             Some(Confirm::Remove { folder, .. }) => self.mods.remove(&app, &folder, false),
+            Some(Confirm::Reset(a)) => {
+                self.mods.message = Some(crate::mods_reset::run(&app, &a));
+                false
+            }
             Some(Confirm::Delete { folder, .. }) => self.mods.remove(&app, &folder, true),
             Some(Confirm::Replace { package, .. }) => {
                 self.mods.start_install(&ctx, app, package, true);
@@ -221,15 +366,25 @@ impl Launcher {
             None => false,
         }
     }
+
+    fn mod_update(&self, snapshot: &mod_list::Snapshot, row: &ModFolder) -> Option<(String, String)> {
+        let record = snapshot.records.get(&row.folder)?;
+        let project = self.browse.index()?.project(&record.name)?;
+        let manifest = row.package.as_ref().ok()?;
+        let installed = (manifest.resource.name.as_str(), manifest.resource.version);
+        let version = self.browse.offer(project, record, Some(installed))?;
+        Some((project.name.clone(), version.version.clone()))
+    }
 }
 
 fn question_texts(confirm: &Confirm) -> (String, String, &'static str) {
     match confirm {
-        Confirm::Remove { folder, title } => (
+        Confirm::Remove { folder, title, .. } => (
             format!("Remove {title}?"),
             format!("The folder {folder} goes to the system's trash, and its entry leaves the list."),
             "Move to the trash",
         ),
+        Confirm::Reset(a) => crate::mods_reset::texts(a),
         Confirm::Delete { folder, why } => (
             format!("Delete {folder} for good?"),
             format!("The system's trash is not available here ({why}). Deleting cannot be undone."),
@@ -266,15 +421,17 @@ pub(super) fn below_mods(app: &Path, text: &str) -> String {
     text.replace(&mods, "")
 }
 
-fn mod_item(
-    ui: &mut Ui,
-    app: &Path,
-    id: egui::Id,
-    row: &ModFolder,
+struct ModItem<'a> {
+    app: &'a Path,
+    row: &'a ModFolder,
     skipped: Option<String>,
+    update: bool,
     busy: bool,
     selected: bool,
-) -> rows::ItemResponse {
+}
+
+fn mod_item(ui: &mut Ui, id: egui::Id, item: ModItem<'_>) -> rows::ItemResponse {
+    let ModItem { app, row, skipped, update, busy, selected } = item;
     let title = title_of(row);
     let usable = row.package.is_ok();
     let meta = match &row.package {
@@ -285,16 +442,19 @@ fn mod_item(
         }
         Err(_) => "cannot be used".to_owned(),
     };
-    let chip = match (&row.package, row.enabled, &skipped) {
-        (Err(_), _, _) => ("UNUSABLE", theme::ERROR),
-        (Ok(_), true, Some(_)) => ("SKIPPED", theme::WARN),
-        (Ok(_), true, None) => ("ON", theme::GOOD),
-        (Ok(_), false, _) => ("OFF", theme::TEXT_DIM),
+    let chip = match (&row.package, row.enabled, &skipped, update) {
+        (Err(_), _, _, _) => ("UNUSABLE", theme::ERROR),
+        (_, true, _, true) => ("UPDATE", theme::WARN),
+        (Ok(_), true, Some(_), _) => ("SKIPPED", theme::WARN),
+        (Ok(_), true, None, _) => ("ON", theme::GOOD),
+        (Ok(_), false, _, _) => ("OFF", theme::TEXT_DIM),
     };
     let item = Item {
         switch: Some(row.enabled),
         name: &title,
         meta: &meta,
+        line: None,
+        icon: None,
         chip: Some(chip),
         enabled: !busy && (usable || row.enabled),
         selected,
@@ -331,6 +491,9 @@ fn mod_detail(app: &Path, row: &ModFolder, title: &str, skipped: Option<String>)
             if !m.patches.is_empty() {
                 d = d.fact("PATCHES", m.patches.len().to_string());
             }
+            if let Some(told) = m.told() {
+                d = d.text(format!("What it can do: {told}"));
+            }
             if !row.listed {
                 d = d.text("New: off until switched on.");
             }
@@ -349,6 +512,13 @@ fn mod_detail(app: &Path, row: &ModFolder, title: &str, skipped: Option<String>)
                         .to_owned(),
                 );
             }
+            if m.frontend_scripts() {
+                warnings.push(
+                    "Contains front-end Lua: it runs the menus' navigation, within the sandbox's caps (client mods \
+                     only; servers refuse them)."
+                        .to_owned(),
+                );
+            }
             if let Some(reason) = skipped {
                 warnings.push(format!("Skipped by the game: {}", below_mods(app, &reason)));
             }
@@ -363,7 +533,7 @@ fn mod_detail(app: &Path, row: &ModFolder, title: &str, skipped: Option<String>)
         }
     }
     d.applies(
-        "Enter (a pad's A) or its switch turns it on or off; the buttons under the list act on the mod chosen here. \
-         The game reads the list at its next start.",
+        "Left / Right (a pad's D-pad) or a click on its switch turns it on or off; a click or Enter (a pad's A) \
+         chooses it for the buttons under the list. The game reads the list at its next start.",
     )
 }

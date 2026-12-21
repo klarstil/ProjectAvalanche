@@ -67,9 +67,11 @@ pub struct RideDriver {
     pub event_type: i32,
     pub event_name: String,
     pub results: Option<(f32, EventResult)>,
+    pub processed: Option<f32>,
     pub rivals: Vec<(String, u32)>,
     pub ghosts: RivalGhosts,
     pub rules: Option<ssx_assets::career::Rules>,
+    pub results_badges: Vec<String>,
 }
 
 const START_PUSH_S: f32 = 2.0;
@@ -84,6 +86,7 @@ pub struct ResultsContext {
     pub bot_scores: Vec<u32>,
     pub event_id: Option<ssx_content::ContentId>,
     pub sim_content_id: Option<String>,
+    pub executable: ssx_physics::executable::Executable,
 }
 
 pub fn bot_scores(_def: &EventDef, bots: Option<&ssx_physics::session::bots::BotRace>) -> Vec<u32> {
@@ -96,17 +99,20 @@ pub fn career_results(
     profile: &mut ssx_assets::career::Profile,
     rules: &ssx_assets::career::Rules,
 ) -> super::hud::results::CareerResults {
-    career_results_with_splits(ctx, r, [0; 4], profile, rules)
+    career_results_with_splits(ctx, r, [0; 4], None, &[], profile, rules)
 }
 
 pub fn career_results_with_splits(
     ctx: &ResultsContext,
     r: &EventResult,
     splits: [u32; 4],
+    rival: Option<&super::values::RivalPanel>,
+    geotags: &[i64],
     profile: &mut ssx_assets::career::Profile,
     rules: &ssx_assets::career::Rules,
 ) -> super::hud::results::CareerResults {
-    use ssx_assets::career::profile::{EventOutcome, update_rider_level};
+    use ssx_assets::career::profile::{EventOutcome, RivalChallenge, update_rider_level};
+    let (geotag_credits, geotag_count) = geotag_sum(geotags);
     let event = ctx.drop_key;
     let rider = rules.riders.get(&ctx.character).copied().unwrap_or(0);
     let first_run = !profile.explore_scores.contains_key(&event);
@@ -121,12 +127,13 @@ pub fn career_results_with_splits(
         leaderboard: r.rivals.clone(),
         rewinds: r.rewinds,
         place: r.place,
-        geotag_credits: r.geotag_credits,
+        geotag_credits,
         track_bonuses: ctx.track_bonuses.clone(),
         bot_scores: ctx.bot_scores.clone(),
         splits,
         event_id: ctx.event_id.clone(),
         sim_content_id: ctx.sim_content_id.clone(),
+        rival: rival.map(|p| RivalChallenge { target: p.target, reward: i64::from(p.reward) }),
         ..Default::default()
     };
     let report = profile.apply_result(rules, &outcome);
@@ -135,8 +142,9 @@ pub fn career_results_with_splits(
         &rules.paid_track_bonuses(&ctx.track_bonuses),
         rules.track_bonuses.is_empty(),
         r.failed,
-        r.geotag_credits,
-        r.geotag_count,
+        geotag_credits,
+        geotag_count,
+        rival.filter(|_| report.rival_beaten),
     );
     debug_assert_eq!(bonuses.iter().map(|b| b.credits).sum::<i64>(), report.bonus, "the lines sum to the bonus");
     super::hud::results::CareerResults {
@@ -151,7 +159,35 @@ pub fn career_results_with_splits(
         notices: report.notices,
         best_not_kept: report.best_not_kept,
         keep_ghost: report.keep_ghost,
+        rival_beaten: report.rival_beaten,
     }
+}
+
+pub fn career_results_stats<'a>(
+    ctx: &ResultsContext,
+    failed: bool,
+    game_mode: i64,
+    profile: &mut ssx_assets::career::Profile,
+    rules: &'a ssx_assets::career::Rules,
+) -> ssx_physics::stats::CareerResultsStats<'a> {
+    use ssx_assets::career::profile::update_rider_level;
+    let rider = rules.riders.get(&ctx.character).and_then(|k| Some((*k, rules.rider_names.get(k)?)));
+    let rider = rider.map(|(key, name)| {
+        let level = match profile.riders.get_mut(&key) {
+            Some(row) => update_rider_level(row, &rules.level_thresholds, &rules.level_prices).0,
+            None => update_rider_level(&mut Default::default(), &rules.level_thresholds, &rules.level_prices).0,
+        };
+        (name.as_str(), u32::try_from(level).unwrap_or(0))
+    });
+    let drop = rules.event(ctx.drop_key).map(|e| (ctx.drop_key, i32::try_from(e.event_type).ok()));
+    ssx_physics::stats::CareerResultsStats { rider, explore: game_mode == 0, drop, failed }
+}
+
+pub fn rival_challenge(values: &super::values::UiValues, game_mode: i32) -> Option<&super::values::RivalPanel> {
+    if game_mode != 0 {
+        return None;
+    }
+    values.rival(super::fe::globe::RIVAL_PANEL).filter(|p| p.visible)
 }
 
 pub fn results_portrait(
@@ -164,6 +200,25 @@ pub fn results_portrait(
         .get(character)
         .and_then(|key| career.riders.iter().find(|r| r.key == *key))
         .map_or_else(String::new, |r| r.icon.clone())
+}
+
+fn geotag_sum(geotags: &[i64]) -> (i64, u32) {
+    let sum = geotags.iter().fold(0i64, |a, &v| a.saturating_add(v));
+    (sum, u32::try_from(geotags.len()).unwrap_or(u32::MAX))
+}
+
+pub fn geotag_collected(ui: &mut GameUi, track: u32, row: &ssx_formats::csvdb::Geotag, total: usize) -> Option<i64> {
+    use super::values::{UiValue, id::GEOCACHE_RESULT_LIST};
+    let fe = ui.fe.as_mut()?;
+    let paid = fe.profile.collect_geotag(track, row)?;
+    let value = ssx_assets::career::geotags::pickup_value(row.level, row.quality);
+    let mut list = ui.values.ints(GEOCACHE_RESULT_LIST).to_vec();
+    list.push(value);
+    ui.values.set(GEOCACHE_RESULT_LIST, UiValue::Ints(list));
+    ui.values.set_int(0x228, i32::try_from(fe.profile.credits()).unwrap_or(i32::MAX));
+    let collected = fe.profile.collected_geotags.len();
+    super::fe::notify::post_geotag(fe, &mut ui.loc, value, collected, total);
+    Some(paid)
 }
 
 pub fn post_event_results(
@@ -182,6 +237,55 @@ pub struct Posted {
     pub best_not_kept: Option<ssx_assets::career::profile::BestNotKept>,
     pub medal: Option<ssx_assets::career::profile::Medal>,
     pub keep_ghost: bool,
+}
+
+pub struct Processed {
+    pub posted: Posted,
+    pub badges: Vec<ssx_assets::career::profile::BadgeText>,
+    pub stats_line: String,
+}
+
+pub fn process_results(
+    ui: &mut GameUi,
+    ctx: &ResultsContext,
+    r: &EventResult,
+    splits: [u32; 4],
+    drop: u32,
+    rules: &ssx_assets::career::Rules,
+    store: &mut ssx_physics::stats::StatsStore,
+) -> Option<Processed> {
+    use ssx_assets::career::profile::DropState;
+    use ssx_physics::stats::PERSISTENT;
+    let mut badges = super::stats::level_exchange(ui, store);
+    let mut profile = std::mem::take(&mut ui.fe.as_mut()?.profile);
+    let before = profile.drop_state(drop);
+    let posted = post_event_results_with_splits(ui, ctx, r, splits, &mut profile, rules);
+    if before == DropState::Unlocked && profile.drop_state(drop) == DropState::Completed {
+        super::fe::flow::campaign_drop_completed(&mut ui.values, drop);
+    }
+    let fe = ui.fe.as_mut()?;
+    fe.profile = profile;
+    fe.last_success = Some(posted.won);
+    fe.last_result_drop = drop;
+    let input = career_results_stats(ctx, r.failed, fe.game_mode, &mut fe.profile, rules);
+    let character = input.rider.map(|(name, _)| format!("CharacterLevel_{name}"));
+    let level = |s: &ssx_physics::stats::StatsStore| character.as_deref().and_then(|n| s.value(n, PERSISTENT));
+    let had = level(store);
+    if let Some(link) = fe.ride_stats.as_mut() {
+        super::stats::results_into_session(link, store, &mut fe.profile, &input);
+    }
+    let stats_line = format!(
+        "rider {:?}, {character:?} {had:?} → {:?}, MaxCharacterLevel {:?}, drop {:?}, Explore {}, failed {}, writeable {}",
+        input.rider,
+        level(store),
+        store.value("MaxCharacterLevel", PERSISTENT),
+        input.drop,
+        input.explore,
+        r.failed,
+        store.writeable
+    );
+    badges.extend(super::stats::level_take(ui, store));
+    Some(Processed { posted, badges, stats_line })
 }
 
 pub fn own_tombstone(
@@ -205,8 +309,6 @@ pub fn post_event_results_with_splits(
     profile: &mut ssx_assets::career::Profile,
     rules: &ssx_assets::career::Rules,
 ) -> Posted {
-    let career = career_results_with_splits(ctx, r, splits, profile, rules);
-    let medal = career.medal.map_or(-1, |m| m as i32);
     // PORT(choice): without a front end the game mode (0x825775C0) comes from the event's name (`exp_` 0, `chapter_` 1,
     // else 3), with one from the launch; in the game the front end's is the game mode.
     let game_mode = if let Some(f) = ui.fe.as_ref() {
@@ -218,6 +320,10 @@ pub fn post_event_results_with_splits(
     } else {
         3
     };
+    let rival = rival_challenge(&ui.values, game_mode).cloned();
+    let geotags = ui.values.ints(super::values::id::GEOCACHE_RESULT_LIST).to_vec();
+    let career = career_results_with_splits(ctx, r, splits, rival.as_ref(), &geotags, profile, rules);
+    let medal = career.medal.map_or(-1, |m| m as i32);
     let input = super::hud::results::ResultsInput {
         event_type: ctx.event_type,
         game_mode,
@@ -231,6 +337,7 @@ pub fn post_event_results_with_splits(
         career,
         tutorial: super::fe::globe::TUTORIAL_DROPS.contains(&ctx.drop_key),
         character_pic: ui.fe.as_ref().map_or_else(String::new, |f| results_portrait(&f.career, rules, &ctx.character)),
+        executable: ctx.executable,
     };
     let posted = Posted {
         won: input.career.success,
@@ -238,8 +345,13 @@ pub fn post_event_results_with_splits(
         medal: input.career.medal,
         keep_ghost: input.career.keep_ghost,
     };
-    if !r.failed && r.geotag_credits > 0 {
-        ui.values.set_int(0x228, (input.career.money_previous - r.geotag_credits) as i32);
+    if !r.failed {
+        let (geotag_credits, _) = geotag_sum(&geotags);
+        if geotag_credits > 0 {
+            let bank = (input.career.money_previous - geotag_credits).clamp(0, i64::from(i32::MAX));
+            ui.values.set_int(0x228, bank as i32);
+        }
+        ui.values.set(super::values::id::GEOCACHE_RESULT_LIST, super::values::UiValue::Ints(Vec::new()));
     }
     let bank_adjust = ui.values.int(0x93);
     ui.values.set_int(0x93, bank_adjust + input.career.total as i32);
@@ -262,37 +374,48 @@ pub fn post_death_body(ui: &mut GameUi, course: Option<ssx_physics::event::Cours
 }
 
 impl RideDriver {
-    fn results_context(&self) -> ResultsContext {
+    fn results_context(&self, track_bonuses: Vec<String>) -> ResultsContext {
         ResultsContext {
             drop_key: self.drop_key,
             event_type: self.event_type,
             event_name: self.event_name.clone(),
             character: self.opts.character.clone(),
-            track_bonuses: self.session.stats.track_bonuses(),
+            track_bonuses,
             bot_scores: self.session.bots.as_ref().map_or_else(Vec::new, |r| r.scores.clone()),
             event_id: ssx_assets::content::data::events::event_id(&self.event_name),
             sim_content_id: None,
+            executable: self.world.tuning.executable,
         }
     }
 
-    pub fn post_results(&self, ui: &mut GameUi, r: &EventResult) {
+    pub fn post_results(&self, ui: &mut GameUi, r: &EventResult, track_bonuses: Vec<String>) {
         let mut profile = ssx_assets::career::Profile::new();
-        let _ = self.post_results_with(ui, r, &mut profile);
+        let _ = self.post_results_with(ui, r, track_bonuses, &mut profile);
     }
 
     pub fn post_results_with(
         &self,
         ui: &mut GameUi,
         r: &EventResult,
+        track_bonuses: Vec<String>,
         profile: &mut ssx_assets::career::Profile,
     ) -> bool {
         let rules = self.rules.clone().unwrap_or_default();
         let splits = self.session.event.explore_splits().unwrap_or_default();
-        let won = post_event_results_with_splits(ui, &self.results_context(), r, splits, profile, &rules).won;
-        if r.failed {
-            post_death_body(ui, self.session.event.setup.course, r);
+        let ctx = self.results_context(track_bonuses);
+        post_event_results_with_splits(ui, &ctx, r, splits, profile, &rules).won
+    }
+
+    fn results_process(&mut self, ui: &mut GameUi, r: &EventResult, track_bonuses: Vec<String>) {
+        let Some(drop) = ui.fe.as_ref().map(|f| f.current_drop) else {
+            return self.post_results(ui, r, track_bonuses);
+        };
+        let rules = self.rules.clone().unwrap_or_default();
+        let splits = self.session.event.explore_splits().unwrap_or_default();
+        let ctx = self.results_context(track_bonuses);
+        if let Some(p) = process_results(ui, &ctx, r, splits, drop, &rules, &mut self.session.stats) {
+            self.results_badges = p.badges.into_iter().map(|b| b.name).collect();
         }
-        won
     }
 
     pub fn load(big_root: &Path, opts: RideOptions) -> Result<Self> {
@@ -353,9 +476,14 @@ impl RideDriver {
             ssx_core::eprintln!("ride: {p}");
         }
         let career = ssx_assets::career::CareerDb::load(big_root).ok();
-        let mut feed = HudFeed::new(&opts.character);
+        let tricky_warn = super::feed::tricky_warn_ticks(big_root).context("fe_trickhud")?;
+        let mut feed = HudFeed::new(&opts.character, tricky_warn);
         feed.explore.rivals = rivals.clone();
+        if let Some(c) = career.as_ref() {
+            feed.explore.pictures = c.riders.iter().map(|r| (r.title.clone(), r.icon.clone())).collect();
+        }
         feed.rider_titles = rider_titles;
+        let ghosts = RivalGhosts::new(replays, &rivals);
         Ok(RideDriver {
             world,
             rider,
@@ -368,8 +496,9 @@ impl RideDriver {
             event_type,
             event_name,
             results: None,
+            processed: None,
             rivals,
-            ghosts: RivalGhosts::new(replays),
+            ghosts,
             rules: career.map(|c| {
                 let mut r = c.rules();
                 if let Err(e) = r.load_badge_texts(big_root) {
@@ -377,6 +506,7 @@ impl RideDriver {
                 }
                 r
             }),
+            results_badges: Vec::new(),
         })
     }
 
@@ -423,25 +553,17 @@ impl RideDriver {
             self.graph.as_mut(),
         );
         self.step_index += 1;
+        if let Some(done) = self.session.results_job.take_processed()
+            && let Some((_, r)) = self.results.clone()
+        {
+            self.results_process(ui, &r, done.track_bonuses);
+            self.processed = Some(self.time());
+        }
         if e.event.results
             && let Some(r) = self.session.event.result.clone()
         {
-            match ui.fe.as_mut().map(|f| std::mem::replace(&mut f.profile, ssx_assets::career::Profile::new())) {
-                Some(mut profile) => {
-                    use ssx_assets::career::profile::DropState;
-                    let drop = ui.fe.as_ref().map_or(0, |f| f.current_drop);
-                    let before = profile.drop_state(drop);
-                    let success = self.post_results_with(ui, &r, &mut profile);
-                    if before == DropState::Unlocked && profile.drop_state(drop) == DropState::Completed {
-                        super::fe::flow::campaign_drop_completed(&mut ui.values, drop);
-                    }
-                    if let Some(f) = ui.fe.as_mut() {
-                        f.profile = profile;
-                        f.last_success = Some(success);
-                        f.last_result_drop = drop;
-                    }
-                }
-                None => self.post_results(ui, &r),
+            if r.failed {
+                post_death_body(ui, self.session.event.setup.course, &r);
             }
             self.results = Some((self.time(), r));
         }
@@ -509,7 +631,7 @@ mod tests {
             cost: 0,
             locked: false,
             default: false,
-            unk_940b9b22: 0,
+            score: 0,
             stat_bonuses: Vec::new(),
             portrait: String::new(),
             description: String::new(),

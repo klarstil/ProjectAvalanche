@@ -7,10 +7,11 @@ use bevy::ecs::component::ComponentId;
 use bevy::ecs::schedule::ScheduleLabel;
 use bevy::prelude::{
     Add, App, Asset, Assets, ChildOf, Commands, Component, Entity, Fixed, Has, Image, Last, Mesh, Mut, Name, Node, On,
-    Res, Resource, StandardMaterial, Time, Transform, Vec2, Vec3, With, Without, World, default, info, warn,
+    Res, Resource, StandardMaterial, Time, Transform, Vec2, Vec3, With, Without, World, default, error, info, warn,
 };
 use ssx_physics::character::DEFAULT_GEAR_MIX;
 use ssx_physics::rider::Input;
+use ssx_physics::session::RewindRings;
 
 use crate::camera;
 use crate::render::{geotags, lighting, objects, post, sky, terrain};
@@ -37,7 +38,13 @@ pub struct LevelScope {
     entities: HashSet<Entity>,
 }
 
-/// Surface shading of the terrain (`--shading`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerrainShading {
+    Game,
+    Viewer(Option<ShadingArg>),
+}
+
+/// The asset viewer's surface shading of the terrain (`--shading`; the game has no such option).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum ShadingArg {
     /// The game's terrain material: tri-planar base surfaces and six snow
@@ -73,13 +80,16 @@ pub struct RideOptions {
     pub autoplay: bool,
     pub setup: Option<ssx_physics::gear::GameSetup>,
     pub setup_presentation: Option<ssx_physics::gear::GameSetup>,
+    pub looks: Vec<(ssx_assets::character::GearItem, ssx_content::item::ItemDraw)>,
     pub intro_visits: Option<u32>,
     pub own_tombstone: Option<ssx_physics::session::tombstones::OwnRecord>,
-    pub own_ghost: Option<(usize, ssx_assets::ghosts::GhostReplay)>,
+    pub own_ghost: Option<(usize, Option<ssx_assets::ghosts::GhostReplay>)>,
     pub live: Option<ride::live::LiveRules>,
     pub game_mode: Option<i64>,
     pub event_name: Option<String>,
     pub map_mode: Option<String>,
+    pub quick_select: Option<ssx_assets::career::quick_select::QuickSelectDrop>,
+    pub viewer: crate::viewer_controls::ViewerRide,
 }
 
 #[derive(Clone, Debug)]
@@ -87,7 +97,7 @@ pub struct LevelSpec {
     pub track_dir: PathBuf,
     pub big_root: Option<PathBuf>,
     pub subdivide: u32,
-    pub shading: Option<ShadingArg>,
+    pub shading: TerrainShading,
     pub objects: bool,
     pub drop: lighting::DropSelect,
     pub drop_explicit: bool,
@@ -97,6 +107,7 @@ pub struct LevelSpec {
     pub ride: Option<RideOptions>,
     pub character: String,
     pub screenshot: bool,
+    pub colour_cubes: post::ColourCubes,
     pub map: Option<ssx_content::ContentId>,
 }
 
@@ -120,11 +131,21 @@ pub struct LevelData {
     local_lights: lighting::local::LoadedLocalLights,
     reflection: Option<lighting::game::LoadedReflection>,
     pub load_secs: f32,
-    pub map_music: Option<ssx_content::ContentId>,
+    pub map_music: MapMusicKeys,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MapMusicKeys {
+    pub music: Option<ssx_content::ContentId>,
+    pub play: ssx_content::map::MusicPlay,
+    pub draw: Option<ssx_content::map::MusicDraw>,
 }
 
 impl LevelData {
     pub fn load(spec: &LevelSpec) -> Result<LevelData> {
+        if let Some(root) = &spec.big_root {
+            ssx_assets::content::GameContent::of(root).begin_level_scripts();
+        }
         if let Some(id) = &spec.map {
             return map::load(spec, id);
         }
@@ -179,12 +200,8 @@ impl LevelData {
             local_lights,
             reflection,
             load_secs: start.elapsed().as_secs_f32(),
-            map_music: None,
+            map_music: MapMusicKeys::default(),
         })
-    }
-
-    pub fn max_boost(&self) -> f32 {
-        self.ride.as_ref().map_or(0.0, |r| r.ride().world().tuning.scoring.max_boost)
     }
 
     pub fn queue_textures(&mut self, world: &mut World) {
@@ -285,10 +302,12 @@ impl LevelData {
 
 fn load_shading(spec: &LevelSpec, name: &str, big_root: Option<&Path>) -> Result<terrain::Shading> {
     Ok(match spec.shading {
-        Some(ShadingArg::Height) => terrain::Shading::Vertex(terrain::ColorMode::Height),
-        Some(ShadingArg::Material) => terrain::Shading::Vertex(terrain::ColorMode::Material),
-        Some(ShadingArg::Textured) => terrain::Shading::Textured(terrain::load_textured(big_root, name)?),
-        None => match terrain::load_textured(big_root, name) {
+        TerrainShading::Game | TerrainShading::Viewer(Some(ShadingArg::Textured)) => {
+            terrain::Shading::Textured(terrain::load_textured(big_root, name)?)
+        }
+        TerrainShading::Viewer(Some(ShadingArg::Height)) => terrain::Shading::Vertex(terrain::ColorMode::Height),
+        TerrainShading::Viewer(Some(ShadingArg::Material)) => terrain::Shading::Vertex(terrain::ColorMode::Material),
+        TerrainShading::Viewer(None) => match terrain::load_textured(big_root, name) {
             Ok(textured) => terrain::Shading::Textured(textured),
             Err(e) => {
                 warn!("textured shading unavailable, using height: {e:#}");
@@ -299,15 +318,26 @@ fn load_shading(spec: &LevelSpec, name: &str, big_root: Option<&Path>) -> Result
 }
 
 fn load_lighting(spec: &LevelSpec, name: &str, big_root: Option<&Path>) -> Result<Option<lighting::GameLighting>> {
-    Ok(match big_root.map(|root| lighting::load(root, name, &spec.drop)) {
-        Some(Ok(l)) => Some(l),
+    let drop = match big_root.map(|root| lighting::load(root, name, &spec.drop)) {
+        Some(Ok(l)) => l,
         Some(Err(e)) if spec.drop_explicit => return Err(e),
         Some(Err(e)) => {
             warn!("track lighting unavailable: {e:#}");
-            None
+            return Ok(None);
         }
-        None => None,
-    })
+        None => return Ok(None),
+    };
+    let preset = big_root
+        .zip(added_event(spec))
+        .and_then(|(root, e)| Some((root, ssx_assets::content::GameContent::of(root).event_lighting(e)?)));
+    Ok(Some(match preset {
+        Some((root, p)) => drop.with_map_preset(root, p).context("the event's lighting preset")?,
+        None => drop,
+    }))
+}
+
+fn added_event(spec: &LevelSpec) -> Option<u32> {
+    spec.ride.as_ref().and_then(|r| r.event_key)
 }
 
 struct WorldParts {
@@ -339,7 +369,11 @@ fn load_world(
     };
     let terrain = || -> Result<(terrain::LoadedTrack, camera::CameraStart)> {
         let drop_files = drop_terrain_files(big_root, &spec.track_dir, name, drop_key)?;
-        let mut track = terrain::load(&spec.track_dir, big_root, spec.subdivide, drop_files.as_deref())?;
+        let seams = big_root
+            .zip(added_event(spec))
+            .is_some_and(|(root, e)| ssx_assets::content::GameContent::of(root).event_seams(e));
+        let mut track =
+            terrain::load_with_seams(&spec.track_dir, big_root, spec.subdivide, drop_files.as_deref(), seams)?;
         let camera = camera::CameraStart {
             pose: camera::initial_pose(&track, spec.camera, spec.look_at, spec.aspect),
             bounds: track.bounds,
@@ -353,7 +387,7 @@ fn load_world(
             _ => Err(anyhow::anyhow!("no track lighting preset")),
         };
         let post = match (lighting, big_root) {
-            (Some(l), Some(root)) => post::load(l, root, spec.screenshot),
+            (Some(l), Some(root)) => post::load(l, root, spec.screenshot, spec.colour_cubes),
             _ => Err(anyhow::anyhow!("no track lighting preset")),
         };
         (sky, post)
@@ -499,7 +533,8 @@ fn drop_terrain_files(
         anyhow::bail!("{track}: drop {key:#010x} has no start locator");
     };
     let all = ssx_assets::terrain::track_file_names(track_dir)?;
-    let chosen = ssx_assets::terrain::select_drop_files(&all, Some(&start.terrain_files));
+    let chosen = ssx_assets::terrain::drop_ground(&all, &start.terrain_files)
+        .with_context(|| format!("{track}: drop {key:#010x} ({} .subd files in its folder)", all.len()))?;
     let mut drawn: Vec<String> = Vec::with_capacity(chosen.len());
     for name in &start.terrain_files {
         if let Some(file) = chosen.iter().find(|f| f.eq_ignore_ascii_case(name))
@@ -526,11 +561,13 @@ fn load_ride(
     let session = cli.live.is_some();
     let content = ssx_assets::content::GameContent::of(big_root);
     content.set_sim_policy(ride_policy(cli, &content));
+    let mut rules = rule_switches(session);
+    let rewind_rings = rewind_rings(&mut rules);
     let sim_content_id = cli
         .event_name
         .as_deref()
         .filter(|_| !session)
-        .and_then(|event| ssx_assets::content::data::simid::result_sim_id(big_root, track, event));
+        .and_then(|event| ssx_assets::content::data::simid::result_sim_id(big_root, track, event, &rules));
     let drop =
         drop_key.and_then(|key| spawn::load_drop_starts(big_root, track).ok()?.iter().position(|s| s.drop_key == key));
     let world_and_spawn = || -> Result<_> {
@@ -557,7 +594,12 @@ fn load_ride(
     let (world, looks) = crate::load_pool::join("ride looks", world_and_spawn, || {
         ride_looks(cli, character, big_root, level, Some(track))
     });
-    let (world, spawn) = world?;
+    let (mut world, spawn) = world?;
+    if let Some(qs) = &cli.quick_select {
+        let def = spawn::quick_select_event(big_root, track, qs).context("the quick-select drop's event")?;
+        world.events.push(def);
+    }
+    world.switches = rules.switches;
     let looks = looks?;
     let load_secs = start.elapsed().as_secs_f32();
     let w = RideWorld {
@@ -570,8 +612,32 @@ fn load_ride(
         vault_track: Some(track),
         track_name: track,
         sim_content_id,
+        rewind_rings,
     };
     Ok(setup_with_looks(cli, big_root, w, looks))
+}
+
+pub(super) fn rule_switches(session: bool) -> ssx_assets::career::switches::SessionRules {
+    use ssx_assets::career::switches::SessionRules;
+    let rules = if session { SessionRules::OFF } else { ssx_assets::career::switches::session() };
+    if rules != SessionRules::OFF {
+        let by: Vec<String> = rules.by.iter().map(|(n, p)| format!("{n} by {}", ssx_core::text::shown(p))).collect();
+        info!("ride: the rule switches for this run: {:?} ({})", rules.switches, by.join(", "));
+    }
+    rules
+}
+
+pub(super) fn rewind_rings(rules: &mut ssx_assets::career::switches::SessionRules) -> Option<RewindRings> {
+    let asked = rules.switches.rewind_history_s;
+    match ssx_assets::career::switches::reserve_history(rules, RewindRings::reserve) {
+        Ok(rings) => rings,
+        Err(e) => {
+            error!(
+                "ride: rewinds.history {asked} s refused before the ride, its ring has no memory ({e}): the game's 15 s"
+            );
+            None
+        }
+    }
 }
 
 pub(super) struct RideWorld<'a> {
@@ -584,6 +650,7 @@ pub(super) struct RideWorld<'a> {
     pub(super) vault_track: Option<&'a str>,
     pub(super) track_name: &'a str,
     pub(super) sim_content_id: Option<String>,
+    pub(super) rewind_rings: Option<ssx_physics::session::RewindRings>,
 }
 
 pub(super) fn ride_setup(
@@ -694,20 +761,22 @@ fn setup_with_looks(
         classic: cli.classic,
         autoplay: cli.autoplay,
         setup: game_setup,
+        looks: cli.looks.clone(),
         intro_visits: cli.intro_visits,
         own_tombstone: cli.own_tombstone.clone(),
         own_ghost: cli.own_ghost.clone(),
         live: cli.live,
         game_mode: cli.game_mode,
-        sim_content_id: w.sim_content_id,
+        sim_content_id: ride::ResultSimId::loaded(w.sim_content_id),
+        rewind_rings: w.rewind_rings,
         map: w.map,
+        viewer: cli.viewer.clone(),
     };
     (setup, decision)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Registration {
-    pub wireframe: bool,
     pub view_distance: ssx_assets::port_options::ViewDistance,
     pub viewer_hud: bool,
     pub shadow_quality: ssx_assets::port_options::ShadowQuality,
@@ -715,7 +784,10 @@ pub struct Registration {
 }
 
 pub fn render_plugin() -> bevy::render::RenderPlugin {
-    use bevy::render::{render_resource::WgpuFeatures, settings::WgpuSettings};
+    use bevy::render::{
+        render_resource::WgpuFeatures,
+        settings::{Backends, WgpuSettings},
+    };
     // PORT(choice): the Apple TV's Metal does not report `ADDRESS_MODE_CLAMP_TO_BORDER`; requesting a feature the
     // adapter lacks panics in `request_device`. The sampler sites map the disc's address mode 6 (border) to
     // `ClampToEdge` there (`render/fx_states.rs`, `ui/globe/render/pipelines.rs`). The console's border is transparent
@@ -724,7 +796,25 @@ pub fn render_plugin() -> bevy::render::RenderPlugin {
     if !cfg!(target_os = "tvos") {
         features |= WgpuFeatures::ADDRESS_MODE_CLAMP_TO_BORDER;
     }
-    bevy::render::RenderPlugin { render_creation: WgpuSettings { features, ..default() }.into(), ..default() }
+    bevy::render::RenderPlugin {
+        render_creation: WgpuSettings { backends: Some(render_backends(Backends::from_env())), features, ..default() }
+            .into(),
+        ..default()
+    }
+}
+
+// PORT(choice): the game draws with Vulkan, DX12 or Metal; Bevy 0.20's default is every backend built
+// (`Backends::all`). bevy_render builds wgpu with dx12, metal and vulkan only, but the downloads build the game
+// together with the launcher, whose eframe turned wgpu's OpenGL backend (`gles`) on for both until round gl1; the
+// game's wgpu instance then opened OpenGL at every start too (wgpu-hal 30's WGL `Instance::init` loads opengl32.dll
+// and makes a context) although DX12 or Vulkan drew, so the graphics vendor's OpenGL driver ran inside the game.
+// Players' reports of 2026-11-24..28: AMD's OpenGL driver (atio6axx.dll) crashed in the launcher before its window
+// opened, and the game on a Radeon RX 9070 crashed going fullscreen or borderless; a player got around it with
+// `WGPU_BACKEND=dx12` (no OpenGL). `WGPU_BACKEND` (vulkan, dx12, metal) still picks one. The console had one graphics
+// API, Xenos through its Direct3D.
+pub fn render_backends(from_env: Option<bevy::render::settings::Backends>) -> bevy::render::settings::Backends {
+    use bevy::render::settings::Backends;
+    from_env.unwrap_or(Backends::VULKAN | Backends::DX12 | Backends::METAL)
 }
 
 pub fn task_pool_plugin() -> bevy::app::TaskPoolPlugin {
@@ -797,8 +887,7 @@ pub fn register(app: &mut App, r: Registration) {
         .insert_resource(crate::render::shadows::ShadowSettings(r.shadow_quality))
         .insert_resource(r.post_levels);
     app.add_plugins((
-        bevy::pbr::wireframe::WireframePlugin::default(),
-        crate::render::scene::ScenePlugin { wireframe: r.wireframe },
+        crate::render::scene::ScenePlugin,
         camera::FlyCameraPlugin,
         crate::render::hooks::HooksPlugin,
         crate::render::terrain::material::TerrainMaterialPlugin,
@@ -809,7 +898,9 @@ pub fn register(app: &mut App, r: Registration) {
         crate::render::lighting::local::LocalLightsPlugin,
         crate::particles::ParticlesPlugin,
         crate::render::device_poll::DevicePollPlugin,
+        crate::render::alloc_report::AllocReportPlugin,
         crate::render::swap_chain::SwapChainPlugin,
+        crate::render::surface_guard::SurfaceGuardPlugin,
     ));
     if r.viewer_hud {
         app.add_plugins(crate::shell::viewer_hud::HudPlugin);
@@ -822,6 +913,7 @@ pub fn register(app: &mut App, r: Registration) {
     ghosts::register(app);
     geotags::register(app);
     bots::register(app);
+    app.add_plugins(crate::model_view::ModelViewPlugin);
     app.add_observer(tag_transform).add_observer(tag_node);
     crate::shell::device_loss::plugin(app);
     if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
@@ -1011,8 +1103,64 @@ fn loads_ghost_holograms(ride: Option<&ssx_physics::session::Session>) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn headless_level_app(r: Registration) -> App {
+    use bevy::prelude::{DefaultPlugins, PluginGroup};
+    use bevy::render::settings::{RenderCreation, WgpuSettings};
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .build()
+            .disable::<bevy::log::LogPlugin>()
+            .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::audio::AudioPlugin>()
+            .disable::<bevy::gilrs::GilrsPlugin>()
+            .set(bevy::window::WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..Default::default()
+            })
+            .set(bevy::render::RenderPlugin {
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    backends: None,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+    );
+    register(&mut app, r);
+    app
+}
+
+#[cfg(test)]
+pub(crate) fn schedule_holds<M>(
+    app: &App,
+    label: impl ScheduleLabel,
+    system: impl bevy::ecs::schedule::IntoSystemSet<M>,
+) -> bool {
+    use bevy::ecs::schedule::SystemSet;
+    let set = system.into_system_set().intern();
+    app.world()
+        .resource::<bevy::ecs::schedule::Schedules>()
+        .get(label)
+        .is_some_and(|s| s.graph().systems.iter().any(|(_, system, _)| system.default_system_sets().contains(&set)))
+}
+
+#[cfg(test)]
 mod tests {
     use super::loads_ghost_holograms;
+
+    #[test]
+    fn the_renderer_asks_for_vulkan_dx12_and_metal_and_no_opengl_is_built() {
+        use bevy::render::settings::{Backends, RenderCreation};
+        assert_eq!(super::render_backends(None), Backends::VULKAN | Backends::DX12 | Backends::METAL);
+        assert_eq!(super::render_backends(Some(Backends::VULKAN)), Backends::VULKAN);
+        let RenderCreation::Automatic(settings) = super::render_plugin().render_creation else {
+            panic!("the game lets Bevy create its renderer");
+        };
+        assert_eq!(settings.backends, Some(super::render_backends(Backends::from_env())));
+        let built = wgpu::Instance::enabled_backend_features();
+        assert!(!built.contains(wgpu::Backends::GL), "wgpu's OpenGL backend is built: {built:?}");
+    }
 
     #[cfg(target_os = "linux")]
     fn written_by_this_thread() -> u64 {

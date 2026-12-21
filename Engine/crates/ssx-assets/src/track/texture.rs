@@ -190,9 +190,8 @@ pub fn resource_blocks(
     for placement in placements.iter().skip(skip) {
         let start = if placement.level == 0 { fetch.base_address } else { fetch.mip_address } as usize;
         let region = memory.get(start..).context("texture address past the data section")?;
-        let blocks = surface
-            .extract(region, &placement, 0)
-            .with_context(|| format!("{} level {}", res.name, placement.level))?;
+        let blocks =
+            surface.extract(region, placement, 0).with_context(|| format!("{} level {}", res.name, placement.level))?;
         out.push(BlockLevel { width: placement.width, height: placement.height, blocks });
     }
     Ok(Some((fetch.format, out)))

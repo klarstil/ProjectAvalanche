@@ -37,6 +37,10 @@ impl Progression {
     }
 }
 
+pub fn plays(fe: &FrontEnd) -> bool {
+    fe.progression.running() && !fe.movie_queued()
+}
+
 pub fn take_calls(fe: &mut FrontEnd) {
     for call in std::mem::take(&mut fe.profile.globe_progressions) {
         let node = |d: u32| fe.career.event(d).map_or((0, 0), |e| fe.career.peak_and_range(e));
@@ -199,15 +203,19 @@ pub fn pre_launch_movies(fe: &mut FrontEnd, drop: u32) -> bool {
     true
 }
 
-pub fn final_drop_start(fe: &mut FrontEnd, _env: &mut FeEnv) {
-    let drop = focus::FINAL_DROP;
-    fe.current_drop = drop;
+pub fn final_drop_start(fe: &mut FrontEnd, env: &mut FeEnv) {
+    final_drop_loadout(fe, env);
+    fe.note("final drop: the pre-launch movies (0x8257D1A8)");
+    pre_launch_movies(fe, focus::FINAL_DROP);
+}
+
+pub fn final_drop_loadout(fe: &mut FrontEnd, env: &mut FeEnv) {
+    fe.current_drop = focus::FINAL_DROP;
     fe.messages.push(super::FeMessage::LoadoutRefresh);
-    fe.note("final drop: 0x17D251BE, its items equipped, the pre-launch movies (0x8257D1A8)");
+    fe.note("final drop: 0x17D251BE, Zoe and its items equipped (0x8257DD30(1))");
     for &(key, slot) in &FINAL_DROP_ITEMS {
-        super::equipment::flow_equip(fe, key, i64::from(slot));
+        super::equipment::flow_equip(fe, env, key, i64::from(slot));
     }
-    pre_launch_movies(fe, drop);
 }
 
 pub const FINAL_DROP_ITEMS: [(u32, u32); 6] =
@@ -223,6 +231,7 @@ pub fn load_to_final_track(fe: &mut FrontEnd, env: &mut FeEnv) {
 }
 
 pub fn quit_return(fe: &mut FrontEnd, env: &mut FeEnv) {
+    let lost = std::mem::take(&mut fe.level_lost.returning);
     if fe.ava.maps.riding.take().is_some() {
         fe.change_gear = false;
         fe.ava.maps.return_due = true;
@@ -256,6 +265,10 @@ pub fn quit_return(fe: &mut FrontEnd, env: &mut FeEnv) {
             go_to_node(fe, node, level as u32);
         }
         screen
+    } else if lost {
+        let screen = super::level_lost::return_screen(fe.game_mode);
+        fe.note(format!("the quit's return: the level did not come up → screen {screen:#x}"));
+        screen
     } else {
         PREVIOUS
     };
@@ -263,6 +276,9 @@ pub fn quit_return(fe: &mut FrontEnd, env: &mut FeEnv) {
 }
 
 pub fn pending_navigation(fe: &mut FrontEnd, env: &mut FeEnv) {
+    if fe.level_lost.message_up {
+        return;
+    }
     if std::mem::take(&mut fe.ava.maps.return_due) {
         fe.go_to_screen_by(env, super::screens::id::MAIN_MENU, super::ava::maps::OPEN);
         return;

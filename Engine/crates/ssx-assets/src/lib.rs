@@ -2,6 +2,7 @@
 mod actors;
 #[cfg(feature = "pipeline")]
 mod anim;
+pub mod app_folder;
 #[cfg(feature = "pipeline")]
 mod audio;
 #[cfg(feature = "pipeline")]
@@ -17,7 +18,13 @@ pub mod display;
 mod effects;
 #[cfg(feature = "pipeline")]
 mod landscape;
+#[cfg(feature = "pipeline")]
+pub mod mod_menus;
+#[cfg(feature = "pipeline")]
+pub mod mods_told;
 pub mod port_options;
+#[cfg(feature = "pipeline")]
+pub mod profiles;
 pub mod settings_file;
 #[cfg(feature = "pipeline")]
 mod soundtrack;
@@ -43,7 +50,7 @@ pub use disc::{exe, setup, subset};
 #[cfg(feature = "pipeline")]
 pub use effects::{
     light_script, particle_script, particles, postfx, postfx_overlay, postfx_state, postfx_topogrid, shaders,
-    track_particles,
+    texture_slots, track_particles,
 };
 #[cfg(feature = "pipeline")]
 pub use landscape::{lod, subdiv, terrain, terrain_material, terrain_vertex};

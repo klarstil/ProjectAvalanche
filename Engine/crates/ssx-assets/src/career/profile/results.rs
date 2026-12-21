@@ -18,6 +18,13 @@ pub struct EventOutcome {
     pub geotag_credits: i64,
     pub event_id: Option<ssx_content::ContentId>,
     pub sim_content_id: Option<String>,
+    pub rival: Option<RivalChallenge>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RivalChallenge {
+    pub target: u32,
+    pub reward: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,6 +39,7 @@ pub struct ResultReport {
     pub notices: Vec<Notice>,
     pub best_not_kept: Option<BestNotKept>,
     pub keep_ghost: bool,
+    pub rival_beaten: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +83,8 @@ impl Profile {
                 }
                 let c = self.drop_counts.entry(o.event).or_default();
                 if r.success {
-                    c.completions += 1
+                    c.completions += 1;
+                    self.record_drop_stats(rules, o.event, Some((o.rider, o.rewinds)));
                 } else {
                     c.failures += 1
                 }
@@ -95,9 +104,11 @@ impl Profile {
                     r.medal = Medal::from_rank(rank);
                     r.success = r.medal.is_some();
                     if let Some(m) = r.medal {
-                        let counts = self.medals.entry(o.event).or_default();
-                        for (k, c) in counts.iter_mut().enumerate() {
-                            *c += u32::from(k <= m as usize);
+                        if self.stats.writeable {
+                            let counts = self.medals.entry(o.event).or_default();
+                            for (k, c) in counts.iter_mut().enumerate() {
+                                *c += u32::from(k <= m as usize);
+                            }
                         }
                         let tier = rules.explore_rewards.get(rule.reward.clamp(0, 4) as usize);
                         r.reward = tier.map_or(0, |t| t[m as usize]);
@@ -117,13 +128,19 @@ impl Profile {
                 r.bonus += REPEAT_BONUS;
             }
             r.bonus += o.geotag_credits;
+            if let Some(c) = o.rival
+                && is_better(rule.ascending(), o.value, c.target)
+            {
+                r.rival_beaten = true;
+                r.bonus += c.reward;
+            }
             if rule.drop_type != DropType::Campaign {
                 let per = rules.explore_rewards.get(rule.reward.clamp(0, 4) as usize).map_or(0, |t| t[3]);
                 r.leaderboard = per * i64::from(o.places_passed);
             }
         }
         r.total = r.reward + r.bonus + r.leaderboard;
-        if !o.failed {
+        if !o.failed && o.geotag_credits > 0 {
             self.add_credits(-o.geotag_credits, true);
         }
         self.add_credits(r.total, true);

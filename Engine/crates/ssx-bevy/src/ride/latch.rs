@@ -1,7 +1,10 @@
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::{ButtonInput, Entity, KeyCode};
+use bevy::time::{Fixed, Time, Virtual};
 
 use super::controls::PadRead;
+pub(super) use ssx_ui::game::input::poll::FrameSpan;
+use ssx_ui::game::input::poll::Poll;
 
 pub(super) const KEYS: [KeyCode; 31] = [
     KeyCode::ArrowUp,
@@ -54,124 +57,96 @@ pub(super) const BUTTONS: [GamepadButton; 14] = [
     GamepadButton::DPadRight,
 ];
 
-const MAX_PENDING: u8 = 4;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Flips {
-    read: bool,
-    pending: u8,
-}
-
-impl Flips {
-    fn latest(self) -> bool {
-        self.read != (self.pending % 2 == 1)
-    }
-
-    fn observe(&mut self, now: bool, pressed: bool, released: bool) {
-        let flips = if self.latest() != now {
-            1
-        } else if pressed && released {
-            2
-        } else {
-            0
-        };
-        self.pending += flips;
-        while self.pending > MAX_PENDING {
-            self.pending -= 2;
-        }
-    }
-
-    fn step(&mut self) -> bool {
-        if self.pending > 0 {
-            self.read = !self.read;
-            self.pending -= 1;
-        }
-        self.read
-    }
-
-    fn flush(&mut self, now: bool) {
-        *self = Flips { read: now, pending: 0 };
-    }
-}
-
-type PadFlips = [Flips; BUTTONS.len()];
+type PadPolls = [Poll; BUTTONS.len()];
 
 fn button_index(b: GamepadButton) -> Option<usize> {
     BUTTONS.iter().position(|&x| x == b)
 }
 
-// PORT(choice): every press and release of the ride's keys and pad buttons reaches a step: each frame's input adds
-// the flips Bevy's state shows (the button changed since the last look; a press and a release in one frame from its
-// `just_pressed` and `just_released`), and each step reads the next pending flip of each button, else its state — a
-// tap released before any step ran is held for one step and released at the next; flips beyond two taps are dropped
-// in pairs. The console has no events: each 30 Hz step polls the pads once (`XamInputGetState` through 0x8317ACD8,
-// 0x82BD6CF0 at 0x823D2FE8 in `FSGameSimulationBE_Step`), on its own thread at a period of wall time (0x83047120,
-// 0x83046C48; at most one catch-up step, 0x83046CE8), so it sees a press held at a poll; the port's steps run in
-// bursts at the frames' starts and its events come once a frame, so a poll's moment does not exist there. The sticks
-// and the triggers' travel are read as the frame left them (no flips: the step takes the newest value, as a poll does).
+pub(super) fn frame_span(virt: &Time<Virtual>, fixed: &Time<Fixed>) -> FrameSpan {
+    let end = virt.elapsed();
+    FrameSpan { start: end.saturating_sub(virt.delta()), end, step: fixed.timestep() }
+}
+
+// PORT(choice): a step reads every ride key and pad button by the poll rule of the UI's FE updates
+// (`ssx_ui::game::input::poll::Poll`: a state the button had while its frame's input came in, the states of the frame
+// that may have lasted a whole step first, one per step), and the sticks and the triggers' travel as the frame left
+// them (the step takes the newest value, as a poll does). The console's step polls the pads once (`XamInputGetState`
+// through 0x8317ACD8, 0x82BD6CF0 at 0x823D2FE8 in `FSGameSimulationBE_Step`) at a period of wall time (0x83047120,
+// 0x83046C48) and takes the edges against the last poll (0x82BD6F50); the port's input comes once a drawn frame and
+// its steps run in bursts at the frames' starts.
 #[derive(Debug, Default)]
 pub(super) struct PadLatch {
-    keys: [Flips; KEYS.len()],
-    pads: Vec<(Entity, PadFlips)>,
+    keys: [Poll; KEYS.len()],
+    pads: Vec<(Entity, PadPolls)>,
     view: ButtonInput<KeyCode>,
+    span: FrameSpan,
 }
 
 impl PadLatch {
-    pub fn frame<'a>(&mut self, keys: &ButtonInput<KeyCode>, pads: impl Iterator<Item = (Entity, &'a Gamepad)>) {
-        for (f, &k) in self.keys.iter_mut().zip(&KEYS) {
-            f.observe(keys.pressed(k), keys.just_pressed(k), keys.just_released(k));
+    pub fn frame<'a>(
+        &mut self,
+        keys: &ButtonInput<KeyCode>,
+        pads: impl Iterator<Item = (Entity, &'a Gamepad)>,
+        span: FrameSpan,
+    ) {
+        self.span = span;
+        for (p, &k) in self.keys.iter_mut().zip(&KEYS) {
+            p.observe(keys.pressed(k), keys.just_pressed(k), keys.just_released(k), span);
         }
-        self.sync_pads(pads, |f, pad, b| f.observe(pad.pressed(b), pad.just_pressed(b), pad.just_released(b)));
+        self.sync_pads(pads, |p, pad, b| p.observe(pad.pressed(b), pad.just_pressed(b), pad.just_released(b), span));
     }
 
     pub fn step<'a>(&mut self, keys: &ButtonInput<KeyCode>, pads: impl Iterator<Item = (Entity, &'a Gamepad)>) {
+        let span = self.span;
         self.view.release_all();
         for k in keys.get_pressed() {
             self.view.press(*k);
         }
-        for (f, &k) in self.keys.iter_mut().zip(&KEYS) {
-            f.observe(keys.pressed(k), false, false);
-            if f.step() {
+        for (p, &k) in self.keys.iter_mut().zip(&KEYS) {
+            p.changed(keys.pressed(k), span);
+            if p.step() {
                 self.view.press(k);
             } else {
                 self.view.release(k);
             }
         }
         self.view.clear();
-        self.sync_pads(pads, |f, pad, b| {
-            f.observe(pad.pressed(b), false, false);
-            f.step();
+        self.sync_pads(pads, |p, pad, b| {
+            p.changed(pad.pressed(b), span);
+            p.step();
         });
     }
 
     pub fn flush<'a>(&mut self, keys: &ButtonInput<KeyCode>, pads: impl Iterator<Item = (Entity, &'a Gamepad)>) {
-        for (f, &k) in self.keys.iter_mut().zip(&KEYS) {
-            f.flush(keys.pressed(k));
+        let at = self.span.end;
+        for (p, &k) in self.keys.iter_mut().zip(&KEYS) {
+            *p = Poll::at(keys.pressed(k), at);
         }
-        self.sync_pads(pads, |f, pad, b| f.flush(pad.pressed(b)));
+        self.sync_pads(pads, |p, pad, b| *p = Poll::at(pad.pressed(b), at));
     }
 
     fn sync_pads<'a>(
         &mut self,
         pads: impl Iterator<Item = (Entity, &'a Gamepad)>,
-        mut look: impl FnMut(&mut Flips, &Gamepad, GamepadButton),
+        mut look: impl FnMut(&mut Poll, &Gamepad, GamepadButton),
     ) {
-        let mut kept = 0;
+        let (mut kept, at) = (0, self.span.start);
         for (entity, pad) in pads {
             let i = match self.pads.iter().position(|(e, _)| *e == entity) {
                 Some(i) => i,
                 None => {
-                    let mut flips = PadFlips::default();
-                    for (f, &b) in flips.iter_mut().zip(&BUTTONS) {
-                        f.flush(pad.pressed(b));
+                    let mut polls = PadPolls::default();
+                    for (p, &b) in polls.iter_mut().zip(&BUTTONS) {
+                        *p = Poll::at(pad.pressed(b), at);
                     }
-                    self.pads.push((entity, flips));
+                    self.pads.push((entity, polls));
                     self.pads.len() - 1
                 }
             };
             self.pads.swap(kept, i);
-            for (f, &b) in self.pads[kept].1.iter_mut().zip(&BUTTONS) {
-                look(f, pad, b);
+            for (p, &b) in self.pads[kept].1.iter_mut().zip(&BUTTONS) {
+                look(p, pad, b);
             }
             kept += 1;
         }
@@ -183,20 +158,20 @@ impl PadLatch {
     }
 
     pub fn pad<'a>(&'a self, entity: Entity, pad: &'a Gamepad) -> StepPad<'a> {
-        StepPad { pad, buttons: self.pads.iter().find(|(e, _)| *e == entity).map(|(_, f)| f) }
+        StepPad { pad, buttons: self.pads.iter().find(|(e, _)| *e == entity).map(|(_, p)| p) }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct StepPad<'a> {
     pad: &'a Gamepad,
-    buttons: Option<&'a PadFlips>,
+    buttons: Option<&'a PadPolls>,
 }
 
 impl PadRead for StepPad<'_> {
     fn pressed(&self, button: GamepadButton) -> bool {
         match (self.buttons, button_index(button)) {
-            (Some(f), Some(i)) => f[i].read,
+            (Some(p), Some(i)) => p[i].read(),
             _ => self.pad.pressed(button),
         }
     }

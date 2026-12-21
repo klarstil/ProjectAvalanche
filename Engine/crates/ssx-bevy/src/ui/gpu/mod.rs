@@ -6,14 +6,16 @@ use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::core_pipeline::upscaling::upscaling;
 use bevy::core_pipeline::{Core2d, Core2dSystems, Core3d, Core3dSystems};
 use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::texture::GpuImage;
 use bevy::render::view::ViewTarget;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
-use super::{DRAW_FLOATS, GRADIENT_ROWS, UiBlend, UiCamera, UiFrame, UiOp, UiTexture};
+use super::{DRAW_FLOATS, GRADIENT_ROWS, UiBlend, UiCamera, UiFrame, UiOp, UiTexture, UiViewImages};
 use crate::render::bind_cache::BindGroupCache;
 use pipelines::{UiPipelines, init_pipelines, result_out_pipeline};
 
@@ -27,10 +29,20 @@ struct UiShaders {
     post: Handle<Shader>,
 }
 
+pub const HOOK_ENTRY: &str = "ui/gpu/ui_fill.wesl";
+
+pub const FILL_SOURCE: &str = include_str!("ui_fill.wesl");
+
+pub(crate) fn added_shaders() -> [Shader; 2] {
+    [
+        Shader::from_wesl(FILL_SOURCE, format!("embedded://ssx_bevy/{HOOK_ENTRY}")),
+        Shader::from_wgsl(include_str!("ui_post.wgsl"), "ui/gpu/ui_post.wgsl"),
+    ]
+}
+
 pub(super) fn build(app: &mut App) {
     let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-    let fill = shaders.add(Shader::from_wgsl(include_str!("ui_fill.wgsl"), "ui/gpu/ui_fill.wgsl"));
-    let post = shaders.add(Shader::from_wgsl(include_str!("ui_post.wgsl"), "ui/gpu/ui_post.wgsl"));
+    let [fill, post] = added_shaders().map(|s| shaders.add(s));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
@@ -60,7 +72,9 @@ struct Targets {
 struct UiGpu {
     images: Vec<TextureView>,
     image_keys: Vec<usize>,
+    stack: u64,
     image_groups: HashMap<(usize, bool), BindGroup>,
+    view_groups: HashMap<(u32, bool), (TextureViewId, BindGroup)>,
     gradients: Option<(TextureView, BindGroup)>,
     white: Option<(TextureView, BindGroup)>,
     glyphs: Option<(u64, UVec2, TextureView, BindGroup)>,
@@ -71,6 +85,7 @@ struct UiGpu {
     staged: Vec<u8>,
     written: Vec<u8>,
     targets: Option<Targets>,
+    clock: Option<Buffer>,
 }
 
 // PORT(choice): the frame's draw records, vertices, paint coordinates, draw ids and indices go to the GPU in one
@@ -154,6 +169,14 @@ fn upload_rgba(
 fn write_frame(device: &RenderDevice, queue: &RenderQueue, layout: &BindGroupLayout, gpu: &mut UiGpu) {
     let size = (gpu.staged.len().max(16) as u64).next_power_of_two();
     let grown = gpu.frame.as_ref().is_none_or(|b| b.size() < size);
+    let clock = gpu.clock.get_or_insert_with(|| {
+        device.create_buffer(&BufferDescriptor {
+            label: Some("ssx_ui_clock"),
+            size: 16,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    });
     if grown {
         let usage = BufferUsages::STORAGE | BufferUsages::VERTEX | BufferUsages::INDEX | BufferUsages::COPY_DST;
         let buffer = device.create_buffer(&BufferDescriptor {
@@ -165,7 +188,7 @@ fn write_frame(device: &RenderDevice, queue: &RenderQueue, layout: &BindGroupLay
         gpu.draws_group = Some(device.create_bind_group(
             "ssx_ui_draws",
             layout,
-            &BindGroupEntries::single(buffer.as_entire_binding()),
+            &BindGroupEntries::sequential((buffer.as_entire_binding(), clock.as_entire_binding())),
         ));
         gpu.frame = Some(buffer);
     } else if gpu.staged == gpu.written {
@@ -182,15 +205,20 @@ fn write_frame(device: &RenderDevice, queue: &RenderQueue, layout: &BindGroupLay
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     frame: Option<Res<UiFrame>>,
+    view_images: Option<Res<UiViewImages>>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
     views: Query<&ViewTarget, With<UiCamera>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     pipelines: Option<ResMut<UiPipelines>>,
     mut gpu: ResMut<UiGpu>,
+    (hook, time): (Option<Res<super::UiHookDrawn>>, Res<Time>),
 ) {
     let (Some(frame), Some(mut p)) = (frame, pipelines) else { return };
     let gpu = &mut *gpu;
+    let variant = crate::render::hooks::runtime::own_variant(hook.as_ref().and_then(|h| h.0.as_ref()), HOOK_ENTRY, &[]);
+    p.follow_hook(&cache, variant);
     for view in &views {
         let format = view.main_texture_format();
         if !p.result_out.contains_key(&format) {
@@ -206,6 +234,12 @@ fn prepare(
         let v = upload_rgba(&device, &queue, "ssx_ui_white", UVec2::ONE, &[255; 4]);
         let g = paint_group(&v, &p.linear);
         gpu.white = Some((v, g));
+    }
+    if gpu.stack != frame.stack {
+        gpu.images.clear();
+        gpu.image_keys.clear();
+        gpu.image_groups.clear();
+        gpu.stack = frame.stack;
     }
     for (i, img) in frame.images.iter().enumerate() {
         let key = std::sync::Arc::as_ptr(img) as usize;
@@ -251,6 +285,13 @@ fn prepare(
     }
     gpu.regions = stage(&mut gpu.staged, &frame);
     write_frame(&device, &queue, &cache.get_bind_group_layout(&p.fill_layout), gpu);
+    if p.hooked.is_some()
+        && let Some(clock) = &gpu.clock
+    {
+        let words = [time.elapsed_secs_wrapped(), 0.0, 0.0, 0.0];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        queue.write_buffer(clock, 0, &bytes);
+    }
     let size = frame.viewport;
     if size.x > 0 && gpu.targets.as_ref().is_none_or(|t| t.size != size) {
         let attach = TextureUsages::RENDER_ATTACHMENT;
@@ -309,6 +350,27 @@ fn prepare(
             gpu.image_groups.insert(key, g);
         }
     }
+    let drawn_views: Vec<(u32, bool)> = frame
+        .ops
+        .iter()
+        .filter_map(|o| match o {
+            UiOp::Draw { texture: UiTexture::View { slot, smooth }, .. } => Some((*slot, *smooth)),
+            _ => None,
+        })
+        .collect();
+    gpu.view_groups.retain(|k, _| drawn_views.contains(k));
+    for key in drawn_views {
+        let image = view_images.as_ref().and_then(|v| v.0.get(key.0 as usize).copied().flatten());
+        let Some(image) = image.and_then(|id| gpu_images.get(id)) else {
+            gpu.view_groups.remove(&key);
+            continue;
+        };
+        let current = image.texture_view.id();
+        if gpu.view_groups.get(&key).is_none_or(|(id, _)| *id != current) {
+            let g = paint_group(&image.texture_view, if key.1 { &p.linear } else { &p.nearest });
+            gpu.view_groups.insert(key, (current, g));
+        }
+    }
 }
 
 struct Full<'a> {
@@ -346,6 +408,7 @@ fn texture_group(gpu: &UiGpu, t: UiTexture) -> Option<&BindGroup> {
         UiTexture::Gradients => gpu.gradients.as_ref().map(|g| &g.1),
         UiTexture::Image { image, smooth } => gpu.image_groups.get(&(image, smooth)),
         UiTexture::Glyphs => gpu.glyphs.as_ref().map(|g| &g.3),
+        UiTexture::View { slot, smooth } => gpu.view_groups.get(&(slot, smooth)).map(|(_, g)| g),
     }
 }
 
@@ -441,6 +504,11 @@ fn ui_pass(
     if content.len() != p.content.len() {
         return;
     }
+    let hooked: Option<HashMap<UiBlend, RenderPipeline>> = p
+        .hooked
+        .as_ref()
+        .and_then(|h| h.pipelines.iter().map(|(b, id)| Some((*b, get(*id)?))).collect::<Option<HashMap<_, _>>>());
+    let content = hooked.unwrap_or(content);
     let device = ctx.render_device().clone();
     let full_layout = cache.get_bind_group_layout(&p.full_layout);
     let post = target.post_process_write();

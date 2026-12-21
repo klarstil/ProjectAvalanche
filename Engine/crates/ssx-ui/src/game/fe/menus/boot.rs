@@ -134,10 +134,11 @@ fn esrb_done(fe: &mut FrontEnd, env: &mut FeEnv) {
 pub fn action(fe: &mut FrontEnd, env: &mut FeEnv, action: &str, param: f64) {
     match action {
         "A_BootStart" => {
-            // PORT(choice): a start without a device (the boot logo's own button `mcNextButton` clicked with the
-            // pointer: `OnStartPressed` gets no argument, the parameter is NaN, which the game's conversion makes
-            // controller 0) signs in the PC's keyboard and pointer (device 4), so that no absent pad 0 is taken for the
-            // player's; the 360 has no pointer: its mouse device is never connected.
+            // PORT(choice): a start without a device (`OnStartPressed` without an argument — a package's boot logo
+            // whose button the pointer clicked; the disc's `mcNextButton` hears no pointer, as on the console — the
+            // parameter is NaN, which the game's conversion makes controller 0) signs in the PC's keyboard and pointer
+            // (device 4), so that no absent pad 0 is taken for the player's; the 360 has no pointer: its mouse device
+            // is never connected and its Scaleform root drops pointer events (mouse cursor count 0).
             let device = if param.is_nan() { i32::from(crate::game::input::KEYBOARD_DEVICE) } else { param as i32 };
             start(fe, env, device);
             env.values.set_int(BACKGROUND_TRANSITION, 1);
@@ -179,8 +180,10 @@ fn start(fe: &mut FrontEnd, env: &mut FeEnv, device: i32) {
     env.values.set_int(0x229, device);
     env.values.set_bool(0x22A, true);
     fe.note(format!("message 0xDD9DA034; controller {device}"));
-    // PORT(choice): the local profile counts as signed in; no Live in the port: the Xbox Live / profile sign-in
-    // (0x8287CBF8: `profile_signin`, a popup) is not ported.
+    // PORT(choice): the profile the launcher started the game on counts as signed in on the pad that pressed START (a
+    // game always has one: `--profile`, the active one, or `--save FILE`'s); the console asks the dashboard's sign-in
+    // here (`XamUserGetSigninState` via 0x8287CBF8; none: the popup `profile_signin`, then the lead load's dialog 0xF
+    // with `XamShowSigninUI`), which the launcher's profiles stand in for, so neither is reached.
     fe.boot.signed_in = true;
     fe.note("FE manager event 10 (message 0xBA30389A)");
     crate::game::fe::flow::signed_in(fe, env, device);

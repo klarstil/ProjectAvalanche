@@ -4,6 +4,8 @@ use ssx_formats::t3db::{Database, FLAG_WRITTEN};
 
 use super::{Coding, SaveSchema};
 
+pub mod added;
+
 pub const COMMON_GROUP: &str = "SSXV_COMMON";
 const TABLE: &str = "common_explore_scores";
 
@@ -251,6 +253,8 @@ mod tests {
             peak: 0,
             range: 0,
             ghost_drop,
+            deadly_descent: false,
+            rivals: Vec::new(),
         };
         r.events.insert(DROP, rule);
         r

@@ -13,7 +13,7 @@ use crate::content::fmv::ffmpeg::{AUDIO_ARGS, Encode, VIDEO_ARGS, encode};
 pub(super) fn check(c: &mut Checked, root: &Path) {
     let movies = std::mem::take(&mut c.movies.movies);
     for (id, (file, walked)) in &movies {
-        decode(c, root, id, file, walked.info.duration_seconds());
+        c.within(id, |c| decode(c, root, id, file, walked.info.duration_seconds()));
     }
     c.movies.movies = movies;
 }
@@ -139,7 +139,8 @@ pub fn template(root: &Path, name: &str) -> Result<()> {
 # "movie/intro" = "movies/intro.webm"
 "#;
     let manifest = format!(
-        "# The manifest of the package \"{name}\" (Project Avalanche; every key: Docs/architecture/content.md §2, §20).\n\
+        "# The manifest of the package \"{name}\" (Project Avalanche). Every key: https://github.com/MnkyArts/ProjectAvalanche/wiki/Resource-Packages\n\
+         # Its movies: https://github.com/MnkyArts/ProjectAvalanche/wiki/Movies\n\
          # Check it with `ssx-assets mod check <folder>`, pack it with `ssx-assets mod pack <folder>`.\n\n\
          [resource]\nname = \"{name}\"\nversion = \"0.1.0\"\ntitle = \"{name}\"\nauthors = []\ndescription = \"\"\n\
          api = 1\ntype = \"mod\"\npriority = 0\n{body}"

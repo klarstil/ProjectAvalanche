@@ -23,26 +23,64 @@ pub use reload::FrontEndReload;
 #[derive(Resource, Clone, Copy)]
 pub struct AudioSettingsRes(pub AudioSettings);
 
-struct FeMusicBus(Arc<Mutex<FrontEndMusic>>, Arc<Mutex<Option<Preview>>>, MenuSongs, Arc<AtomicU64>);
+struct FeMusicBus {
+    music: Arc<Mutex<FrontEndMusic>>,
+    preview: Arc<Mutex<Option<Preview>>>,
+    menu: MenuSongs,
+    preview_stopped: Arc<AtomicU64>,
+    #[cfg(feature = "scripts")]
+    player: super::script_song::ScriptSlot,
+    #[cfg(feature = "scripts")]
+    pathfinder_gain: Option<f32>,
+}
 
 type MenuSongs = Arc<Mutex<Option<(LicensedMusic, Vec<f32>)>>>;
 
 impl MusicSource for FeMusicBus {
     fn render(&mut self, out: &mut [f32]) {
+        #[cfg(feature = "scripts")]
+        {
+            let slot = self.player.clone();
+            super::script_song::render_bus(&slot, super::script_song::Owner::FrontEnd, false, out, &mut |o| {
+                self.render_game(o)
+            });
+        }
+        #[cfg(not(feature = "scripts"))]
+        self.render_game(out);
+    }
+
+    fn render_pathfinder(&mut self, out: &mut [f32]) {
         out.fill(0.0);
-        if let Ok(mut m) = self.0.lock() {
+        if let Ok(mut m) = self.music.lock() {
             m.music.render(out);
         }
-        if let Ok(mut p) = self.1.lock()
+        #[cfg(feature = "scripts")]
+        {
+            let to = super::script_song::game_gain(&self.player, super::script_song::Owner::FrontEnd, false);
+            super::script_song::ramp_gain(out, &mut self.pathfinder_gain, to);
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.music.lock().is_ok_and(|m| m.finished())
+            && self.preview.lock().is_ok_and(|p| p.is_none())
+            && self.menu.lock().is_ok_and(|m| m.is_none())
+    }
+}
+
+impl FeMusicBus {
+    fn render_game(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        if let Ok(mut p) = self.preview.lock()
             && let Some(pv) = p.as_mut()
         {
             pv.render_add(out);
             if pv.stopped {
-                self.3.fetch_max(pv.id, Relaxed);
+                self.preview_stopped.fetch_max(pv.id, Relaxed);
                 *p = None;
             }
         }
-        if let Ok(mut menu) = self.2.lock()
+        if let Ok(mut menu) = self.menu.lock()
             && let Some((lm, buf)) = menu.as_mut()
         {
             buf.resize(out.len(), 0.0);
@@ -54,12 +92,6 @@ impl MusicSource for FeMusicBus {
                 *menu = None;
             }
         }
-    }
-
-    fn finished(&self) -> bool {
-        self.0.lock().is_ok_and(|m| m.finished())
-            && self.1.lock().is_ok_and(|p| p.is_none())
-            && self.2.lock().is_ok_and(|m| m.is_none())
     }
 }
 
@@ -144,6 +176,7 @@ pub struct FrontEndAudio {
     switches: SongSwitches,
     level_loading: bool,
     big_root: std::path::PathBuf,
+    tuning: ssx_assets::sfx_game::AudioTuning,
 }
 
 pub fn load(big_root: Option<&Path>) -> Option<FrontEndAudioData> {
@@ -159,6 +192,7 @@ pub fn load(big_root: Option<&Path>) -> Option<FrontEndAudioData> {
             return None;
         }
     };
+    engine.set_tuna_projects(&ssx_assets::sfx_tuna::Project::FRONT_END);
     let content = ssx_assets::content::GameContent::of(big_root);
     let sounds = content.sound_overrides(None);
     if !sounds.sounds.is_empty() {
@@ -172,7 +206,7 @@ pub fn load(big_root: Option<&Path>) -> Option<FrontEndAudioData> {
     let mut music = if matches!(music_mode.as_str(), "off" | "0" | "false") {
         None
     } else {
-        FrontEndMusic::load(big_root, ssx_assets::career::random::Source::Global)
+        FrontEndMusic::load(big_root, ssx_assets::career::random::Source::Global, &engine.tuning)
             .map_err(|e| ssx_core::eprintln!("warning: front-end music unavailable: {e:#}"))
             .ok()
     };
@@ -197,7 +231,7 @@ pub fn start(world: &mut World, data: Option<FrontEndAudioData>) {
         Some(s) => data.engine.apply_settings(&s.0),
         None => world.insert_resource(AudioSettingsRes(data.engine.settings)),
     }
-    let settings = data.engine.settings;
+    let (settings, tuning) = (data.engine.settings, data.engine.tuning);
     let side = FeSide {
         parked: Some(data.engine),
         ui: UiSounds::default(),
@@ -232,6 +266,7 @@ pub fn start(world: &mut World, data: Option<FrontEndAudioData>) {
         switches: SongSwitches::default(),
         level_loading: false,
         big_root: data.big_root,
+        tuning,
     };
     fe.plug();
     world.insert_resource(fe);
@@ -317,9 +352,25 @@ impl FrontEndAudio {
         }
         self.arm_menu_songs();
         let music: Option<Box<dyn MusicSource>> = self.music.as_ref().map(|m| {
-            Box::new(FeMusicBus(m.clone(), self.preview.clone(), self.menu.clone(), self.preview_stopped.clone())) as _
+            Box::new(FeMusicBus {
+                music: m.clone(),
+                preview: self.preview.clone(),
+                menu: self.menu.clone(),
+                preview_stopped: self.preview_stopped.clone(),
+                #[cfg(feature = "scripts")]
+                player: self.game.player.slot.clone(),
+                #[cfg(feature = "scripts")]
+                pathfinder_gain: None,
+            }) as _
         });
+        #[cfg(feature = "scripts")]
+        let (player, has_bus) = (self.game.player.clone(), music.is_some());
         self.post(move |m, side, _| {
+            // PORT(choice): the scripts' music player's song moves to the bus that is the game's music (the front
+            // end's in the menus, the level's in a ride) and waits where it is while there is none (loading: the front
+            // end's music fades out as the tail); the console has no scripts' music player.
+            #[cfg(feature = "scripts")]
+            player.own(if has_bus { super::script_song::Owner::FrontEnd } else { super::script_song::Owner::None });
             let engine = side.parked.take();
             let old_sfx = engine.is_some().then(|| std::mem::replace(&mut m.sfx, engine));
             if let (Some(Some(level)), Some(fe)) = (old_sfx.as_ref(), m.sfx.as_mut()) {
@@ -328,7 +379,7 @@ impl FrontEndAudio {
             let level_music = std::mem::replace(&mut m.music, music);
             let tail = std::mem::replace(&mut m.music_tail, level_music.filter(|b| !b.finished()));
             (m.remix_event_type, m.swapped) = (1, true);
-            side.music_pause = MusicPause::default();
+            side.music_pause.reset();
             discard((old_sfx, tail));
         });
         self.plugged = true;
@@ -387,7 +438,7 @@ impl FrontEndAudio {
         });
     }
 
-    pub fn hand_over_to_level(&self, goals: [i32; 2], block: Option<ssx_assets::sfx::speech::launch::LaunchBlock>) {
+    pub fn hand_over_to_level(&self, goals: [i32; 4], block: Option<ssx_assets::sfx::speech::launch::LaunchBlock>) {
         self.post(move |m, side, _| {
             let rng = side.parked.as_ref().map(|e| e.aems.rng_state());
             if let Some(sfx) = m.sfx.as_mut() {
@@ -404,12 +455,16 @@ impl FrontEndAudio {
         if !self.plugged {
             return;
         }
-        self.post(|m, side, _| {
+        #[cfg(feature = "scripts")]
+        let player = self.game.player.clone();
+        self.post(move |m, side, _| {
+            #[cfg(feature = "scripts")]
+            player.own(super::script_song::Owner::None);
             side.parked = m.sfx.take();
             let music = m.music.take();
             discard(std::mem::replace(&mut m.music_tail, music.filter(|b| !b.finished())));
             m.swapped = true;
-            side.music_pause = MusicPause::default();
+            side.music_pause.reset();
         });
         self.plugged = false;
         self.reset_pauses();
@@ -492,7 +547,7 @@ impl FrontEndAudio {
     }
 
     pub fn gameplay_start(&mut self) {
-        let secs = ssx_assets::sfx_game::tuning::MUSIC_LEVEL_START_FADE;
+        let secs = self.tuning.music_level_start_fade();
         self.stop_preview_over((secs * ssx_assets::pathfinder::SAMPLE_RATE as f32).round() as u32);
         let (menu, music) = (self.menu.clone(), self.music.clone());
         self.game.post(move |_, _| {
@@ -544,6 +599,7 @@ impl FrontEndAudio {
         }
         let (results_ready, goal_complete) = self.results;
         let setting_67 = self.setting_67;
+        let in_level = !self.plugged;
         let msg = self.flow.frame(&FlowInputs {
             screen,
             kind,
@@ -553,8 +609,9 @@ impl FrontEndAudio {
             goal_complete,
             setting_67,
             wind,
+            in_level,
         });
-        self.screen_state = ssx_assets::sfx::frontend::screen_state(screen, kind, boot_done);
+        self.screen_state = ssx_assets::sfx::frontend::screen_state(screen, kind, boot_done, in_level);
         self.last = msg;
         let (music, preview, menu) = (self.music.clone(), self.preview.clone(), self.menu.clone());
         let (plugged, level_loading, verbose, settings) =

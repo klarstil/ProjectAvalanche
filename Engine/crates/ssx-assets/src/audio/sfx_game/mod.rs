@@ -1,9 +1,12 @@
 pub mod audio_objects;
+pub mod generic;
+pub mod generic_object;
 mod rider;
 pub mod tuning;
 
 use crate::sfx::SfxEngine;
 use crate::sfx_aems::CsisHandle;
+pub use tuning::AudioTuning;
 
 pub use rider::*;
 
@@ -47,11 +50,11 @@ impl SurfaceSummary {
         Self { coverage: w.coverage, hard, soft }
     }
 
-    pub fn class(&self, m: i32) -> i32 {
+    pub fn class(&self, m: i32, tuning: &AudioTuning) -> i32 {
         if m != 0 {
             return m;
         }
-        if self.coverage >= tuning::SNOW_COVERAGE {
+        if self.coverage >= tuning.snow_coverage() {
             return if self.soft & 2 != 0 { 1 } else { 2 };
         }
         let h = self.hard;
@@ -68,8 +71,8 @@ impl SurfaceSummary {
         }
     }
 
-    pub fn grind_class(&self) -> i32 {
-        if self.coverage >= tuning::SNOW_COVERAGE {
+    pub fn grind_class(&self, tuning: &AudioTuning) -> i32 {
+        if self.coverage >= tuning.snow_coverage() {
             return if self.soft & 2 != 0 { 1 } else { 2 };
         }
         let h = self.hard;
@@ -82,6 +85,12 @@ impl SurfaceSummary {
             _ => ((i32::from(h) >> 2) & 1) << 2 | 3,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LandMsg {
+    pub speed_into_terrain: f32,
+    pub crashed: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -118,16 +127,19 @@ pub struct RideAudio {
     pub awesome_percent: f32,
     pub stick: [f32; 2],
     pub jumped: bool,
+    pub lands: Vec<LandMsg>,
     pub tricking: bool,
     pub spin_speed: f32,
     pub flip_speed: f32,
     pub rewinding: bool,
+    pub rewind_speed: f32,
     pub ms_in_air: i32,
     pub ms_to_land: i32,
     pub health_lost: f32,
     pub descent_percent: f32,
     pub ice_axe_blend: f32,
     pub vignettes: Vignettes,
+    pub oxygen_tank: OxygenTank,
     pub event_ended_by_death: bool,
     pub avalanche: crate::sfx_avalanche::AvalancheMsg,
     pub board_particle: bool,
@@ -182,6 +194,18 @@ impl Default for Vignettes {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OxygenTank {
+    pub level: f32,
+    pub use_requested: bool,
+}
+
+impl Default for OxygenTank {
+    fn default() -> Self {
+        Self { level: 1.0, use_requested: false }
+    }
+}
+
 pub fn flags(r: &RideAudio) -> u32 {
     let bits = [
         (0, r.grounded),
@@ -228,9 +252,9 @@ pub fn material_class(material: i32) -> i32 {
     }
 }
 
-fn wingsuit_params(spd: i32, r: &RideAudio, presentation: i32) -> [i32; 3] {
+fn wingsuit_params(spd: i32, r: &RideAudio, presentation: i32, tuning: &AudioTuning) -> [i32; 3] {
     let axis = |v: f32, lo: i32| ((v * 1000.0) as i32).clamp(lo, 1000);
-    let first = if presentation == crate::sfx::presentation::SKYDROP { tuning::WINGSUIT_MODE1 } else { spd };
+    let first = if presentation == crate::sfx::presentation::SKYDROP { tuning.wingsuit_mode1() } else { spd };
     [first.clamp(0, 1000), axis(r.stick[0], -1000), axis(r.stick[1], 0)]
 }
 
@@ -254,9 +278,10 @@ impl EnvironmentSounds {
         if self.ambience.is_none() {
             self.ambience = call(sfx, "SFX_Ambience", &[self.ambience_index]);
         }
-        let zone = if r.descent_percent > 66.0 {
+        let (low, high) = sfx.tuning.wind_zones();
+        let zone = if r.descent_percent > high {
             3
-        } else if r.descent_percent > 33.0 {
+        } else if r.descent_percent > low {
             2
         } else {
             1
@@ -295,8 +320,9 @@ mod tests {
         assert_eq!(wind_param(10.0, SKYDROP), 1000);
         assert_eq!(wind_param(80.0, 0), 1000);
         let r = RideAudio::default();
-        assert_eq!(wingsuit_params(350, &r, 0)[0], 350);
-        assert_eq!(wingsuit_params(350, &r, GROUND)[0], 350);
-        assert_eq!(wingsuit_params(350, &r, SKYDROP)[0], tuning::WINGSUIT_MODE1);
+        let t = AudioTuning::from_words(&[(0x68, 1000)], [0; 3]);
+        assert_eq!(wingsuit_params(350, &r, 0, &t)[0], 350);
+        assert_eq!(wingsuit_params(350, &r, GROUND, &t)[0], 350);
+        assert_eq!(wingsuit_params(350, &r, SKYDROP, &t)[0], 1000);
     }
 }

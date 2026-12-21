@@ -267,25 +267,32 @@ impl Hit<'_> {
     pub fn pick(
         &mut self,
         stage: (f32, f32),
+        reached: &dyn Fn(InstanceId) -> bool,
         button: &mut dyn FnMut(InstanceId) -> Option<Option<InstanceId>>,
     ) -> Option<InstanceId> {
         let roots: Vec<InstanceId> = self.player.levels.values().rev().copied().collect();
-        roots.into_iter().find_map(|r| self.pick_in(r, stage, button))
+        roots.into_iter().find_map(|r| self.pick_in(r, stage, reached, button))
     }
 
     fn pick_in(
         &mut self,
         id: InstanceId,
         stage: (f32, f32),
+        reached: &dyn Fn(InstanceId) -> bool,
         button: &mut dyn FnMut(InstanceId) -> Option<Option<InstanceId>>,
     ) -> Option<InstanceId> {
         let inst = self.player.get(id)?;
         if !inst.visible || inst.clip_depth.is_some() {
             return None;
         }
+        if let InstanceKind::EditText(t) = &inst.kind {
+            let p = self.player.to_local(id, stage)?;
+            let over = t.bounds.contains(p.0, p.1) && super::text_field::link_at(t, p.0, p.1).is_some();
+            return (over && reached(id)).then_some(id);
+        }
         let InstanceKind::Sprite(s) = &inst.kind else { return None };
         let children: Vec<(i32, InstanceId)> = s.children.iter().rev().map(|(d, c)| (*d, *c)).collect();
-        if let Some(area) = button(id) {
+        if let Some(area) = reached(id).then(|| button(id)).flatten() {
             let hit = match area {
                 Some(h) => self.shape(h, stage, Visibility::Ignore),
                 None => self.shape(id, stage, Visibility::Respect),
@@ -320,7 +327,7 @@ impl Hit<'_> {
             if !shown {
                 continue;
             }
-            if let Some(t) = self.pick_in(c, stage, button) {
+            if let Some(t) = self.pick_in(c, stage, reached, button) {
                 return Some(t);
             }
         }
@@ -345,7 +352,7 @@ pub fn drawn_bounds(player: &Player, lib: &Library, id: InstanceId) -> RectF {
             }),
             _ if cx.apply([1.0; 4])[3] <= 1.0 / 255.0 => RectF::EMPTY,
             InstanceKind::EditText(t) => {
-                let top = t.bounds.y0 + crate::text::GUTTER;
+                let top = t.layout.text_rect.y0;
                 t.layout.glyphs.iter().fold(RectF::EMPTY, |acc, g| {
                     let Some(&(y, h)) = t.layout.line_boxes.get(g.line as usize) else { return acc };
                     acc.union(&RectF::new(g.x, top + y, g.x + g.ink_right.max(0.0), top + y + h))
@@ -360,7 +367,7 @@ pub fn drawn_bounds(player: &Player, lib: &Library, id: InstanceId) -> RectF {
 pub fn text_char_at(player: &Player, id: InstanceId, stage: (f32, f32)) -> Option<u32> {
     let p = player.to_local(id, stage)?;
     let t = player.get(id)?.text()?;
-    let top = t.bounds.y0 + crate::text::GUTTER;
+    let top = t.layout.text_rect.y0;
     t.layout
         .glyphs
         .iter()

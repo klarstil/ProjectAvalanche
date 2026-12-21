@@ -79,7 +79,8 @@ pub fn board_part(big_root: &Path, geom: &str, material: &ssx_assets::vault_db::
         .with_context(|| format!("{geom} not found under {}", big_root.display()))?;
     let def = content.material_for(material, ssx_assets::content::resolve::MaterialUse::Riders);
     let part = load_part(big_root, &id, ssx_assets::content::resolve::ModelUse::Rider, &def)?;
-    let diffuse = material.textures.get("diffuseTexture").map_or("no diffuse", String::as_str);
+    let diffuse =
+        material.textures.get(ssx_assets::texture_slots::DIFFUSE_TEXTURE).map_or("no diffuse", String::as_str);
     let source =
         format!("{geom} ({}, {}, {diffuse})", material.name, material.effect.as_deref().unwrap_or("no effect"));
     Ok(LoadedBoard { part, source })
@@ -97,6 +98,7 @@ pub fn register(app: &mut App) {
         bevy::prelude::Update,
         crate::rider::reload::follow.run_if(resource_exists::<crate::render::reload::ContentReload>),
     );
+    app.add_systems(bevy::prelude::Update, crate::rider::look::fall_back);
     crate::shell::level::scoped::<PendingRider>(app);
     crate::shell::level::scoped::<RiderShading>(app);
     crate::shell::level::scoped::<crate::rider::skin::RiderRig>(app);

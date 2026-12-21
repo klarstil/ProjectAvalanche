@@ -35,11 +35,23 @@ pub const SCRIPT_BUSES: [&str; 8] = [
     "Script_3D_7_BUS",
 ];
 pub const SCRIPT_ORIGIN: u32 = 0xFFFF_FF00;
-// PORT(choice): a script's positioned sound is heard with the board centre's 3-D rules (`boarder_board_center`: rolloff
-// 0.0115, 1–200 m, cut at 200 m, centre level 0.5) at the script's point (its offset 0); tuning: an `audio_3d_settings`
-// collection a package names (M8's gamemodes), or measured with real packages; the game has no script sounds.
-pub const SCRIPT_EMITTER: crate::sfx_dsp::sound3d::EmitterSettings =
-    crate::sfx_dsp::sound3d::EmitterSettings { offset: [0.0; 3], ..crate::sfx_dsp::sound3d::BOARD_CENTER };
+// PORT(choice): a script's positioned sound is heard with the disc's board centre's 3-D rules (`boarder_board_center`,
+// attribdb.vlt 0x137F962D: centre level 0.5, proximity 1, HF scale 1, rolloff 0.0115, 1–200 m, cut at 200 m, delay
+// 0.2 s, delay factor 0) at the script's point (its offset 0), fixed: a package's patch of that collection changes the
+// board's emitter, not the scripts'; tuning: an `audio_3d_settings` collection a package names (M8's gamemodes), or
+// measured with real packages; the game has no script sounds.
+pub const SCRIPT_EMITTER: crate::sfx_dsp::sound3d::EmitterSettings = crate::sfx_dsp::sound3d::EmitterSettings {
+    center: 0.5,
+    proximity: 1.0,
+    hf_scale: 1.0,
+    rolloff: 0.0115,
+    min_distance: 1.0,
+    max_distance: 200.0,
+    cut_distance: 200.0,
+    offset: [0.0; 3],
+    max_delay: 0.2,
+    doppler: 0.0,
+};
 
 pub struct SfxEngine {
     pub aems: Aems,
@@ -60,10 +72,13 @@ pub struct SfxEngine {
     pub frames: u64,
     pub reverb: bool,
     pub sound3d: crate::sfx_dsp::sound3d::Renderer,
+    pub emitters: crate::sfx_dsp::sound3d::EmitterTable,
     pub speech: Option<speech::Speech>,
-    pub ui_goals: [i32; 2],
+    pub ui_goals: [i32; 4],
     pub launch_block: Option<speech::launch::LaunchBlock>,
     pub script_song: bool,
+    pub tuning: crate::sfx_game::AudioTuning,
+    since_controller: f32,
     pub settings: settings::AudioSettings,
     pub ranges: settings::FeRanges,
     faders: settings::FeFaders,
@@ -96,6 +111,8 @@ impl SfxEngine {
             aems.add_bank(bank);
         }
         let tuna = Tuna::load(big_root, &aems)?;
+        let tuning = crate::sfx_game::AudioTuning::load(big_root).context("reading audio_tuning")?;
+        let emitters = crate::sfx_dsp::sound3d::EmitterTable::load(big_root).context("reading audio_3d_settings")?;
         let ranges = settings::FeRanges::load(big_root)?;
         let mut settings = settings::AudioSettings::defaults(&ranges);
         if std::env::var("SSX_MUSIC_REMIX").is_ok_and(|v| matches!(v.as_str(), "off" | "0")) {
@@ -140,10 +157,13 @@ impl SfxEngine {
             used: FRAME_SAMPLES,
             frames: 0,
             reverb: false,
-            sound3d: Default::default(),
+            sound3d: crate::sfx_dsp::sound3d::Renderer::new(emitters.listener_factor),
+            emitters,
             speech: None,
-            ui_goals: [0; 2],
+            ui_goals: [0; 4],
             launch_block: None,
+            tuning,
+            since_controller: UPDATE_PERIOD,
             settings,
             ranges,
             faders: settings::FeFaders::default(),
@@ -327,6 +347,10 @@ impl SfxEngine {
         Some(self.aems.call(id, params))
     }
 
+    pub fn set_tuna_projects(&mut self, projects: &[crate::sfx_tuna::Project]) {
+        self.tuna.set_loaded(projects);
+    }
+
     pub fn kill_level_banks(&mut self) {
         for b in 0..self.aems.banks.len() {
             if !RESIDENT_BANKS.contains(&self.aems.banks[b].name.as_str()) {
@@ -385,18 +409,27 @@ impl SfxEngine {
         let name = self.aems.name(key);
         self.aems.log.push(crate::sfx_aems::LogLine { ms: self.aems.now_ms, text: format!("tuna {name} {params:?}") });
         for r in routes {
-            let Some(t) = r.target else { continue };
             let p = r.params(params);
-            match r.kind {
-                CallKind::Function => {
-                    let h = self.aems.call_from(t, &p, Some(origin.unwrap_or(key)));
-                    self.aems.stop(h);
-                }
-                CallKind::Event => self.aems.fire_event_from(t, &p, Some(origin.unwrap_or(key))),
-                CallKind::Global => {
-                    let v = p.first().copied().unwrap_or(0);
-                    self.aems.set_global(t, v);
-                }
+            let origin = origin.unwrap_or(key);
+            if r.delay > 0 {
+                self.tuna.queue(r, p, origin);
+            } else {
+                self.call_route(&r, &p, origin);
+            }
+        }
+    }
+
+    fn call_route(&mut self, r: &crate::sfx_tuna::Route, p: &[i32], origin: u32) {
+        let Some(t) = r.target else { return };
+        match r.kind {
+            CallKind::Function => {
+                let h = self.aems.call_from(t, p, Some(origin));
+                self.aems.stop(h);
+            }
+            CallKind::Event => self.aems.fire_event_from(t, p, Some(origin)),
+            CallKind::Global => {
+                let v = p.first().copied().unwrap_or(0);
+                self.aems.set_global(t, v);
             }
         }
     }
@@ -404,6 +437,14 @@ impl SfxEngine {
     pub fn remix_post(&mut self, name: &str, value: f32) {
         if let Some(r) = self.remix.as_mut() {
             r.inputs.post(name, value);
+        }
+        let text = match name {
+            "Jump" => Some("remix Jump".to_string()),
+            "Land" => Some(format!("remix Land {value:.4}")),
+            _ => None,
+        };
+        if let Some(text) = text {
+            self.aems.log.push(crate::sfx_aems::LogLine { ms: self.aems.now_ms, text });
         }
         let setting = self.settings.get(settings::TRICKY_STATE);
         self.tricky.post(&mut self.aems, name, value, setting);
@@ -483,8 +524,11 @@ impl SfxEngine {
             for (key, params) in self.aems.take_fired() {
                 if let Some(routes) = self.tuna.routes.get(&key).cloned() {
                     for r in routes.into_iter().filter(|r| r.kind == CallKind::Event) {
-                        if let Some(t) = r.target {
-                            self.aems.fire_event_from(t, &r.params(&params), Some(key));
+                        let p = r.params(&params);
+                        if r.delay > 0 {
+                            self.tuna.queue(r, p, key);
+                        } else {
+                            self.call_route(&r, &p, key);
                         }
                     }
                 }
@@ -502,15 +546,38 @@ impl SfxEngine {
             if self.remix_clock >= crate::remix::TICK {
                 self.remix_clock = (self.remix_clock - crate::remix::TICK).min(crate::remix::TICK);
                 if let Some(r) = self.remix.as_mut() {
+                    let (was, taps, held) = (r.pitch, r.taps, r.sample_hold);
                     r.tick(&mut self.mixer.graph);
+                    let rest = |p: f64| (p == 1.0, p == 0.0);
+                    if rest(was) != rest(r.pitch) {
+                        let text = format!("remix gPitchIn {:.3} (was {was:.3})", r.pitch);
+                        self.aems.log.push(crate::sfx_aems::LogLine { ms: self.aems.now_ms, text });
+                    }
+                    if taps != r.taps {
+                        let text = format!("remix Taps {} (was {taps})", r.taps);
+                        self.aems.log.push(crate::sfx_aems::LogLine { ms: self.aems.now_ms, text });
+                    }
+                    let ends = |(a, b): (f64, f64)| (a == 0.0, a == 1.0, b == 0.0, b == 1.0);
+                    if ends(held) != ends(r.sample_hold) {
+                        let (pass, mute) = r.sample_hold;
+                        let text = format!(
+                            "remix S&H Passthrough {pass:.3} MuteSource {mute:.3} (was {:.3} {:.3})",
+                            held.0, held.1
+                        );
+                        self.aems.log.push(crate::sfx_aems::LogLine { ms: self.aems.now_ms, text });
+                    }
                 }
             }
-            self.mixer.graph.controller_update(self.since_update);
+            if self.since_controller > self.tuning.mixer_interval() {
+                self.mixer.graph.controller_update(self.since_controller);
+                self.since_controller = 0.0;
+            }
             self.since_update = 0.0;
             self.pace = (self.pace - self.update_period).min(self.update_period);
         }
         let block = FRAME_SAMPLES as f32 / crate::sfx_aems::MIXER_RATE as f32;
         self.since_update += block;
+        self.since_controller += block;
         self.pace += block;
         self.audio_ms += FRAME_SAMPLES as f64 * 1000.0 / f64::from(crate::sfx_aems::MIXER_RATE);
         let ms = self.aems.now_ms;
@@ -542,6 +609,9 @@ impl SfxEngine {
             if Some(id) == self.tricky_sample_end {
                 self.tricky.sample_end(v);
             }
+        }
+        for d in self.tuna.due(self.audio_ms as i64) {
+            self.call_route(&d.route, &d.params, d.origin);
         }
         let (tricky, menu_sfx) =
             (self.settings.get(settings::TRICKY_STATE), self.settings.get(settings::MENU_SFX_VOLUME));
@@ -636,5 +706,28 @@ mod tests {
         }
         let mid = out[out.len() / 2];
         assert!((mid - 0.25).abs() < 1e-3, "the level's music alone: {mid}");
+    }
+
+    struct Parts(f32, f32);
+
+    impl MusicSource for Parts {
+        fn render(&mut self, out: &mut [f32]) {
+            out.fill(self.0);
+        }
+        fn render_pathfinder(&mut self, out: &mut [f32]) {
+            out.fill(self.1);
+        }
+    }
+
+    #[test]
+    fn without_the_engine_both_parts_of_the_music_and_its_tail_sound() {
+        let mut mix = OutputMix::new(Some(Box::new(Parts(0.125, 0.25))), 44_100, None);
+        mix.music_tail = Some(Box::new(Parts(0.0, 0.5)));
+        let mut out = vec![0f32; 2 * 4800];
+        for _ in 0..4 {
+            mix.render(&mut out);
+        }
+        let mid = out[out.len() / 2];
+        assert!((mid - 0.875).abs() < 1e-3, "the four parts summed: {mid}");
     }
 }

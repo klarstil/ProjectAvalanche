@@ -6,17 +6,22 @@ use ssx_assets::content::audio::AudioScope;
 use ssx_assets::music_script::{
     DdMusic, GameMusicState, ObjectiveScript, ScriptRunner, dd_script_name, track_drop_scripts,
 };
+use ssx_assets::musicbox::opener::OpenerChoice;
 use ssx_assets::musicbox::{LicensedMusic, MusicBox, Playlist, RaceType, SongSwitches};
 use ssx_assets::sfx::output::{MixQueue, Output, Scheduling, mix_queue};
 pub use ssx_assets::sfx::output::{discard, stats};
 use ssx_assets::sfx::{MusicSource, OutputMix};
 use ssx_assets::sfx_queue::{self, Receiver, Sender};
+use ssx_content::audio::opener::Marks;
 
 use crate::ride::Ride;
 
 pub mod device;
 pub mod frontend;
 pub mod map;
+pub mod opener;
+#[cfg(feature = "scripts")]
+pub(crate) mod script_song;
 
 const RATE: u32 = ssx_assets::pathfinder::SAMPLE_RATE;
 
@@ -38,10 +43,51 @@ struct Shared {
 struct MusicBus {
     shared: Arc<Mutex<Shared>>,
     script_song: bool,
+    #[cfg(feature = "scripts")]
+    player: script_song::ScriptSlot,
+    #[cfg(feature = "scripts")]
+    dd: bool,
 }
 
 impl MusicSource for MusicBus {
     fn render(&mut self, out: &mut [f32]) {
+        #[cfg(feature = "scripts")]
+        {
+            let slot = self.player.clone();
+            let held = self.dd;
+            let holds = !held && script_song::holds(&slot, script_song::Owner::Level);
+            let had = script_song::render_bus(&slot, script_song::Owner::Level, held, out, &mut |o| {
+                self.render_game(o, holds)
+            });
+            self.script_song |= had;
+        }
+        #[cfg(not(feature = "scripts"))]
+        self.render_game(out, false);
+    }
+
+    fn render_pathfinder(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        let Ok(mut s) = self.shared.lock() else { return };
+        let volume = s.volume;
+        if let Engine::Dd(dd) = &mut s.engine {
+            dd.music.render(out);
+            for x in out {
+                *x *= volume;
+            }
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.finished_game()
+    }
+
+    fn script_song(&self) -> bool {
+        self.script_song
+    }
+}
+
+impl MusicBus {
+    fn render_game(&mut self, out: &mut [f32], script_holds: bool) {
         out.fill(0.0);
         let Ok(mut s) = self.shared.lock() else { return };
         #[cfg(feature = "scripts")]
@@ -49,16 +95,16 @@ impl MusicSource for MusicBus {
             self.script_song = s.level.is_some();
         }
         let volume = s.volume;
-        match &mut s.engine {
-            Engine::Dd(dd) => dd.music.render(out),
-            Engine::Licensed(lm) => lm.render(out, ssx_assets::musicbox::MUSIC_SUBMIX_LEVEL),
-        }
-        for x in out {
-            *x *= volume;
+        if let Engine::Licensed(lm) = &mut s.engine {
+            lm.set_script_holds(script_holds);
+            lm.render(out, ssx_assets::musicbox::MUSIC_SUBMIX_LEVEL);
+            for x in out {
+                *x *= volume;
+            }
         }
     }
 
-    fn finished(&self) -> bool {
+    fn finished_game(&self) -> bool {
         let Ok(s) = self.shared.lock() else { return true };
         #[cfg(feature = "scripts")]
         let mut s = s;
@@ -73,16 +119,14 @@ impl MusicSource for MusicBus {
         }
         done
     }
-
-    fn script_song(&self) -> bool {
-        self.script_song
-    }
 }
 
 #[derive(Resource, Clone)]
 pub struct GameAudio {
     queue: MixQueue,
     back: Back,
+    #[cfg(feature = "scripts")]
+    pub(crate) player: script_song::Player,
 }
 
 impl GameAudio {
@@ -134,7 +178,12 @@ pub fn output(app: &mut App) -> GameAudio {
     }
     let (queue, inbox) = mix_queue();
     let (tx, rx) = sfx_queue::queue();
-    let g = GameAudio { queue, back: Back(tx) };
+    let g = GameAudio {
+        queue,
+        back: Back(tx),
+        #[cfg(feature = "scripts")]
+        player: script_song::Player::new(),
+    };
     app.insert_resource(g.clone()).insert_resource(AudioReplies(Mutex::new(rx))).add_systems(First, apply_replies);
     match Output::start(OutputMix::new(None, RATE, None), inbox, None, Scheduling::Audio) {
         Ok(output) => {
@@ -154,6 +203,7 @@ pub struct Music {
     game: GameAudio,
     dd: bool,
     last_steps: u64,
+    set_up: bool,
     verbose: bool,
     scope: AudioScope,
     race: Option<RaceType>,
@@ -224,15 +274,22 @@ pub fn register(app: &mut App) {
 struct MusicRegistered;
 
 pub fn load_level(big_root: Option<&Path>, track: &str, drop_key: Option<u32>, screenshot: bool) -> Option<MusicLevel> {
-    load_level_event(big_root, track, drop_key, None, &SongSwitches::default(), screenshot)
+    load_level_event(big_root, track, drop_key, Launched::default(), &SongSwitches::default(), None, screenshot)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Launched {
+    pub event_key: Option<u32>,
+    pub quick_select: Option<ssx_assets::career::quick_select::QuickSelectDrop>,
 }
 
 pub fn load_level_event(
     big_root: Option<&Path>,
     track: &str,
     drop_key: Option<u32>,
-    event_key: Option<u32>,
+    launched: Launched,
     song_flags: &SongSwitches,
+    openers: Option<Marks>,
     screenshot: bool,
 ) -> Option<MusicLevel> {
     let mode = std::env::var("SSX_MUSIC").unwrap_or_default().to_ascii_lowercase();
@@ -244,7 +301,7 @@ pub fn load_level_event(
         return None;
     };
     let volume = std::env::var("SSX_MUSIC_VOLUME").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32).clamp(0.0, 1.0);
-    match load(big_root, track, drop_key, event_key, song_flags, &mode) {
+    match load(big_root, track, drop_key, launched, song_flags, openers, &mode) {
         Ok((engine, script, label, remix_type, scope, race)) => {
             let verbose = std::env::var("SSX_MUSIC_LOG").is_ok_and(|v| v == "1");
             Some(MusicLevel { engine, script, label, remix_type, volume, verbose, scope, race })
@@ -277,13 +334,34 @@ pub fn start_level(world: &mut World, level: Option<MusicLevel>, drop_key: Optio
         restart_in: None,
         log_from: 0,
     }));
-    let (bus, remix_type) = (MusicBus { shared: shared.clone(), script_song: false }, l.remix_type);
+    let bus = MusicBus {
+        shared: shared.clone(),
+        script_song: false,
+        #[cfg(feature = "scripts")]
+        player: game.player.slot.clone(),
+        #[cfg(feature = "scripts")]
+        dd,
+    };
+    let remix_type = l.remix_type;
+    #[cfg(feature = "scripts")]
+    let player = game.player.clone();
     game.post(move |m, _| {
+        #[cfg(feature = "scripts")]
+        player.own(script_song::Owner::Level);
         discard(m.music.replace(Box::new(bus)));
         (m.remix_event_type, m.swapped) = (remix_type, true);
     });
     world.insert_resource(RemixEventType(remix_type));
-    world.insert_resource(Music { dd, shared, game, last_steps: 0, verbose: l.verbose, scope: l.scope, race: l.race });
+    world.insert_resource(Music {
+        dd,
+        shared,
+        game,
+        last_steps: 0,
+        set_up: false,
+        verbose: l.verbose,
+        scope: l.scope,
+        race: l.race,
+    });
 }
 
 pub fn end_level(world: &mut World) {
@@ -300,7 +378,11 @@ pub fn end_level(world: &mut World) {
     if !world.contains_resource::<frontend::FrontEndAudio>()
         && let Some(g) = world.get_resource::<GameAudio>()
     {
-        g.post(|m, _| {
+        #[cfg(feature = "scripts")]
+        let player = g.player.clone();
+        g.post(move |m, _| {
+            #[cfg(feature = "scripts")]
+            player.own(script_song::Owner::None);
             discard(m.music.take());
             m.remix_event_type = 1;
         });
@@ -322,12 +404,17 @@ fn load(
     big_root: &Path,
     track: &str,
     drop_key: Option<u32>,
-    event_key: Option<u32>,
+    Launched { event_key, quick_select }: Launched,
     song_flags: &SongSwitches,
+    openers: Option<Marks>,
     mode: &str,
 ) -> anyhow::Result<Loaded> {
     let drops = track_drop_scripts(big_root, track).unwrap_or_default();
-    let events = drop_key.and_then(|k| ssx_physics::spawn::load_drop_events(big_root, track, k).ok()).map(|e| e.0);
+    let mut events = drop_key.and_then(|k| ssx_physics::spawn::load_drop_events(big_root, track, k).ok()).map(|e| e.0);
+    if let Some(qs) = &quick_select {
+        let def = ssx_physics::spawn::quick_select_event(big_root, track, qs)?;
+        events.get_or_insert_with(Vec::new).push(def);
+    }
     let launched = event_key.and_then(|k| events.as_ref()?.iter().find(|e| e.key == k).cloned());
     let dd = match &launched {
         Some(d) => d.scripts.iter().find(|s| s.starts_with("eventtype_dd_")).map(|script| {
@@ -376,7 +463,10 @@ fn load(
     let off = song_flags.off();
     let (engine, label) = match race {
         Some(r) => {
-            let lm = LicensedMusic::game(mb, r);
+            let mut lm = LicensedMusic::game(mb, r);
+            if let Some(marks) = openers {
+                lm = lm.with_opener(OpenerChoice { marks, map: None }, Some(r));
+            }
             let n = LicensedMusic::candidates(&lm.mb, r).iter().filter(|(_, w)| *w > 1).count();
             let seed = ssx_assets::musicbox::session().lock().map_or(0, |s| s.seed());
             (
@@ -490,7 +580,8 @@ fn drive_music(
     }
     let steps = ride.as_ref().map_or(0, |r| r.steps);
     let respawned = steps < music.last_steps;
-    let setup = steps > 0 && music.last_steps == 0;
+    let setup = ride.is_some() && (!music.set_up || respawned);
+    music.set_up |= setup;
     music.last_steps = steps;
     acc.0 += time.delta_secs();
     let shared = music.shared.clone();
