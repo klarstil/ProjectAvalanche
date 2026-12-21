@@ -25,13 +25,18 @@
 	<array>
 		<string>arm64</string>
 	</array>
-	<!-- The Xbox One pad is an extended gamepad. The view controller is a GCEventViewController with controller user
-	     interaction off (winit patch T26), so the pad's B does not leave the app; the remote's TV button still does. -->
+	<!-- The Xbox One pad is an extended gamepad; the Siri Remote is a micro gamepad. The view controller is a
+	     GCEventViewController with controller user interaction off (winit patch T26), so the pad's B and the remote's
+	     Menu button do not leave the app; the remote's TV button still does. -->
 	<key>GCSupportedGameControllers</key>
 	<array>
 		<dict>
 			<key>ProfileName</key>
 			<string>ExtendedGamepad</string>
+		</dict>
+		<dict>
+			<key>ProfileName</key>
+			<string>MicroGamepad</string>
 		</dict>
 	</array>
 	<key>GCSupportsControllerUserInteraction</key>

@@ -4,7 +4,7 @@ Each directory here is a crate exactly as published on crates.io (the `.crate` c
 `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json`) plus the patches listed below, and nothing else. The
 workspace uses them through `[patch.crates-io]` in `Engine/Cargo.toml`; they are not workspace members (`exclude`), so
 our formatting, lints and tests do not run on them. Every patched place carries a comment that starts with
-`Project Avalanche patch` and names its patch (T1…T48 below).
+`Project Avalanche patch` and names its patch (T1…T50 below).
 
 **Licenses.** lightyear and bevy_replicon are MIT OR Apache-2.0. lightyear's published crates carry no license file;
 each lightyear directory holds `LICENSE-MIT` and `LICENSE-APACHE` from the lightyear repository at the commit the
@@ -47,7 +47,7 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `bevy_replicon` 0.45.2 | T12, T14 |
 | `rav1d` 1.1.0 | T17, T18, T39, T40, T46 |
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24, T47 (tests), T48 |
-| `gilrs-core` 0.6.8 | T21, T35, T36, T45, T47, T48 (the Wine check) |
+| `gilrs-core` 0.6.8 | T21, T35, T36, T45, T47, T48 (the Wine check), T49 |
 | `winit` 0.30.13 | T25, T26, T41, T43, T45 |
 | `bevy_render` 0.20.0 | T27 |
 | `bevy_core_pipeline` 0.20.0 | T28 |
@@ -698,6 +698,20 @@ button, so the game handles B itself. The TV button on the Siri Remote still exi
   is a `UIViewController` subclass. There is no extra dependency; the app project links `GameController.framework`.
 - `view.rs`: `UICoordinateSpace` stays imported on tvOS (`layoutSubviews` converts the window bounds through it).
 
+## T50 — the Siri Remote's UIKit presses reach the game (`winit`, vendored for it)
+
+**Why.** The tvOS Simulator delivers the Siri Remote as UIKit `UIPress` events, not as a GameController micro gamepad
+(gilrs-core T49 handles the real-hardware micro gamepad path). winit's tvOS view controller never implemented
+`pressesBegan`/`pressesEnded`, so the remote's presses were dropped and the intro "Press Start" screen and the menus
+could not be driven from the Simulator.
+
+**What.**
+- `Cargo.toml`: the `objc2-ui-kit` target dependency gains the `UIPress` and `UIPressesEvent` features.
+- `view_controller.rs`: on tvOS, `WinitViewController` implements `pressesBegan`/`pressesChanged`/`pressesEnded`/
+  `pressesCancelled` and maps each `UIPress` to a synthetic `KeyboardInput` with the game's own keys — arrows → D-pad,
+  `Select` → Space (A), `Menu` → Backspace (B), `PlayPause` → Enter (Start). The presses are emitted through
+  `app_state::handle_nonuser_events`, so bevy_winit feeds the game's existing keyboard binding.
+
 ## T27 — bevy_render cfg extended to tvOS (`bevy_render`, vendored for it)
 
 **Why.** Three places in bevy_render gate Apple-specific behaviour on `target_os = "ios"` or
@@ -824,6 +838,21 @@ failed with 337 `rustc_private` errors.
 - `Cargo.toml`: tvOS target dependencies on `objc2` 0.6.4, `objc2-foundation` 0.3.2 and `objc2-game-controller` 0.3.2
   with the `GCController`, `GCControllerAxisInput`, `GCControllerButtonInput`, `GCControllerDirectionPad`,
   `GCControllerElement`, `GCDevice`, `GCExtendedGamepad` and `GCPhysicalInputProfile` features.
+
+## T49 — the tvOS backend reads the Siri Remote's micro gamepad (`gilrs-core`, vendored for it)
+
+**Why.** T35 only read `GCExtendedGamepad`, so the Siri Remote (a `GCMicroGamepad`) was skipped in `scan()`: the
+remote was a pad slot with no values. The remote is the Apple TV's own controller, so it should drive the intro globe
+and the front-end menus. The app's `GCSupportedGameControllers` must also advertise `MicroGamepad` for GameController
+to enumerate the remote; that plist change lives outside `vendor/` (`Engine/platform/tvos/src/Info.plist.tmpl`).
+
+**What.**
+- `Cargo.toml`: add the `GCMicroGamepad` feature to the `objc2-game-controller` target dependency (T36's list).
+- `src/platform/tvos/gamepad.rs`: `scan()` falls back to `controller.microGamepad()` when a controller has no extended
+  profile, and a new `Snapshot::read_micro` maps the remote into the shared 15-button/6-axis snapshot: `buttonA` →
+  `BTN_SOUTH`, `buttonMenu` → `BTN_EAST` (B/back), `buttonX` → `BTN_START` (the remote's only Start analogue: the boot
+  "Press Start" screen and the in-game pause), the touch surface's `dpad.*` → `BTN_DPAD_*`, and its `dpad.xAxis` /
+  `dpad.yAxis` → `AXIS_LSTICKX` / `AXIS_LSTICKY` (the globe's stick).
 
 ## T39 — rav1d's ARM assembly offsets header is restored (`rav1d`)
 

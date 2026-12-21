@@ -384,7 +384,18 @@ impl Host {
         self.press_input(ui, b, device);
     }
 
-    fn press_input(&mut self, ui: &mut GameUi, b: Button, device: u8) -> bool {
+    fn press_input(&mut self, ui: &mut GameUi, mut b: Button, device: u8) -> bool {
+        // The Siri Remote's centre button is A, but the boot "Press Start" screen only starts on Start (A already
+        // skips the boot/attract movies). Treat A as Start there so the remote's one primary button drives the whole
+        // intro.
+        if b == Button::DigitalOne
+            && ui
+                .fe
+                .as_ref()
+                .is_some_and(|fe| fe.screen == super::screens::id::BOOT && fe.boot.handle_input && !fe.boot.signed_in)
+        {
+            b = Button::Start;
+        }
         if ui.fe.as_ref().is_some_and(super::FrontEnd::movie_queued) {
             if matches!(b, Button::DigitalOne | Button::Start) {
                 let frame = self.movie_frame();

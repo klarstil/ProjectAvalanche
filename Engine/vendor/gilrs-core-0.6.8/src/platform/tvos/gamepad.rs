@@ -9,8 +9,9 @@
 // `GamepadButton`/`GamepadAxis` names, as the WGI and wasm backends do. Triggers are `AXIS_LT2`/`AXIS_RT2` with
 // `min: 0`; the game reads `LeftTrigger2`/`RightTrigger2` with a 0.5 threshold.
 //
-// Values: each `next_event` reads the extended gamepad's current values and diffs them against the last snapshot. The
-// axes are quantised to gilrs's `i32` range, so float noise below one step emits nothing.
+// Values: each `next_event` reads the extended gamepad's (or the Siri Remote's micro gamepad's) current values and
+// diffs them against the last snapshot. The axes are quantised to gilrs's `i32` range, so float noise below one step
+// emits nothing.
 
 use std::collections::VecDeque;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2_game_controller::{
-    GCController, GCControllerButtonInput, GCControllerDirectionPad, GCExtendedGamepad, GCDevice,
+    GCController, GCControllerButtonInput, GCControllerDirectionPad, GCExtendedGamepad, GCDevice, GCMicroGamepad,
 };
 use uuid::Uuid;
 
@@ -147,8 +148,13 @@ impl Gilrs {
         // Values: read each connected pad, diff against the last snapshot.
         for (id, slot) in self.slots.iter_mut().enumerate() {
             let Some(controller) = &slot.controller else { continue };
-            let Some(gamepad) = (unsafe { controller.extendedGamepad() }) else { continue };
-            let snapshot = Snapshot::read(&gamepad);
+            let snapshot = if let Some(gamepad) = unsafe { controller.extendedGamepad() } {
+                Snapshot::read_extended(&gamepad)
+            } else if let Some(gamepad) = unsafe { controller.microGamepad() } {
+                Snapshot::read_micro(&gamepad)
+            } else {
+                continue;
+            };
             if snapshot.buttons != slot.last.buttons {
                 for (index, code) in BUTTONS.iter().enumerate() {
                     if snapshot.buttons[index] == slot.last.buttons[index] {
@@ -231,7 +237,7 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(gamepad: &GCExtendedGamepad) -> Self {
+    fn read_extended(gamepad: &GCExtendedGamepad) -> Self {
         unsafe {
             let dpad = gamepad.dpad();
             let thumbstick = |stick: &GCControllerDirectionPad| {
@@ -268,6 +274,40 @@ impl Snapshot {
                     right_y,
                     gamepad.leftTrigger().value(),
                     gamepad.rightTrigger().value(),
+                ],
+            }
+        }
+    }
+
+    fn read_micro(gamepad: &GCMicroGamepad) -> Self {
+        unsafe {
+            let dpad = gamepad.dpad();
+            let pressed = |button: &GCControllerButtonInput| button.isPressed();
+            Snapshot {
+                buttons: [
+                    pressed(&gamepad.buttonA()),
+                    pressed(&gamepad.buttonMenu()),
+                    false,
+                    false,
+                    false,
+                    false,
+                    pressed(&gamepad.buttonX()),
+                    false,
+                    false,
+                    false,
+                    false,
+                    pressed(&dpad.up()),
+                    pressed(&dpad.down()),
+                    pressed(&dpad.left()),
+                    pressed(&dpad.right()),
+                ],
+                axes: [
+                    dpad.xAxis().value(),
+                    dpad.yAxis().value(),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
                 ],
             }
         }

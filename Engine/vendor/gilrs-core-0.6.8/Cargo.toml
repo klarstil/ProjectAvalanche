@@ -128,6 +128,7 @@ features = [
     "GCControllerElement",
     "GCDevice",
     "GCExtendedGamepad",
+    "GCMicroGamepad",
     "GCPhysicalInputProfile",
 ]
 

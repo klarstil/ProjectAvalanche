@@ -57,6 +57,11 @@ pub fn pad_presses(
     for (entity, pad) in pads {
         let Some(device) = slots.device(entity) else { continue };
         let state = &mut sticks.pads[usize::from(device)];
+        let just: Vec<GamepadButton> =
+            pad_map.iter().filter(|(g, _)| pad.just_pressed(*g)).map(|&(g, _)| g).collect();
+        if !just.is_empty() {
+            info!("shell: gamepad device {device} just_pressed {just:?}");
+        }
         out.extend(pad_map.iter().filter(|(g, _)| pad.just_pressed(*g)).map(|&(_, b)| (b, device)));
         if search && pad.just_pressed(GamepadButton::RightThumb) {
             out.push((Button::Ras, device));

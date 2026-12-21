@@ -5,17 +5,30 @@ use objc2::rc::Retained;
 #[cfg(target_os = "tvos")]
 use objc2::msg_send;
 use objc2::{declare_class, msg_send_id, mutability, ClassType, DeclaredClass};
-use objc2_foundation::{MainThreadMarker, NSObject};
+use objc2_foundation::{MainThreadMarker, NSObject, NSSet};
 // Project Avalanche patch T25: tvOS uses a subset of UIKit; orientation/status-bar APIs are iOS-only.
 #[cfg(not(target_os = "tvos"))]
 use objc2_ui_kit::{
     UIDevice, UIInterfaceOrientationMask, UIRectEdge, UIStatusBarStyle, UIUserInterfaceIdiom,
 };
 use objc2_ui_kit::{UIResponder, UIView, UIViewController};
+// Project Avalanche patch T50: the Siri Remote's press events are read on tvOS and mapped to the game's keys.
+#[cfg(target_os = "tvos")]
+use objc2_ui_kit::{UIPress, UIPressType, UIPressesEvent};
 
-use super::app_state::{self};
+use super::app_state::{self, EventWrapper};
+#[cfg(target_os = "tvos")]
+use super::window::WinitUIWindow;
 use crate::platform::ios::{ScreenEdge, StatusBarStyle, ValidOrientations};
-use crate::window::WindowAttributes;
+#[cfg(target_os = "tvos")]
+use crate::event::{ElementState, KeyEvent, WindowEvent};
+#[cfg(target_os = "tvos")]
+use crate::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey};
+#[cfg(target_os = "tvos")]
+use crate::platform_impl::platform::DEVICE_ID;
+#[cfg(target_os = "tvos")]
+use crate::platform_impl::KeyEventExtra;
+use crate::window::{WindowAttributes, WindowId as RootWindowId};
 
 // Project Avalanche patch T26: on tvOS the view controller must subclass `GCEventViewController` so the controller's
 // Menu (B) button does not exit the app. objc2-game-controller 0.2.2 only binds the macOS `GCEventViewController`
@@ -114,10 +127,90 @@ declare_class!(
                 .preferred_screen_edges_deferring_system_gestures
                 .get()
         }
+
+        // Project Avalanche patch T50: the Simulator delivers the Siri Remote as UIKit press events (not a
+        // GameController micro gamepad), so translate the remote's presses into the game's keyboard keys: up/down/
+        // left/right → arrows, select → Space (A), Menu → Backspace (B), Play/Pause → Enter (Start).
+        #[cfg(target_os = "tvos")]
+        #[method(pressesBegan:withEvent:)]
+        fn presses_began(&self, presses: &NSSet<UIPress>, _event: Option<&UIPressesEvent>) {
+            tracing::info!("winit: pressesBegan ({} presses)", presses.into_iter().count());
+            self.handle_presses(presses, ElementState::Pressed);
+        }
+
+        #[cfg(target_os = "tvos")]
+        #[method(pressesEnded:withEvent:)]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, _event: Option<&UIPressesEvent>) {
+            tracing::info!("winit: pressesEnded ({} presses)", presses.into_iter().count());
+            self.handle_presses(presses, ElementState::Released);
+        }
+
+        #[cfg(target_os = "tvos")]
+        #[method(pressesCancelled:withEvent:)]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, _event: Option<&UIPressesEvent>) {
+            self.handle_presses(presses, ElementState::Released);
+        }
     }
 );
 
+// Project Avalanche patch T50: the Siri Remote's press types to the game's keyboard keys (see `handle_presses`).
+#[cfg(target_os = "tvos")]
+fn remote_key(press: &UIPress) -> Option<(KeyCode, NamedKey)> {
+    let ty = unsafe { press.r#type() };
+    tracing::info!("winit: remote press type {:?}", ty);
+    if ty == UIPressType::UpArrow {
+        Some((KeyCode::ArrowUp, NamedKey::ArrowUp))
+    } else if ty == UIPressType::DownArrow {
+        Some((KeyCode::ArrowDown, NamedKey::ArrowDown))
+    } else if ty == UIPressType::LeftArrow {
+        Some((KeyCode::ArrowLeft, NamedKey::ArrowLeft))
+    } else if ty == UIPressType::RightArrow {
+        Some((KeyCode::ArrowRight, NamedKey::ArrowRight))
+    } else if ty == UIPressType::Select {
+        Some((KeyCode::Space, NamedKey::Space))
+    } else if ty == UIPressType::Menu {
+        Some((KeyCode::Backspace, NamedKey::Backspace))
+    } else if ty == UIPressType::PlayPause {
+        Some((KeyCode::Enter, NamedKey::Enter))
+    } else {
+        None
+    }
+}
+
 impl WinitViewController {
+    #[cfg(target_os = "tvos")]
+    fn handle_presses(&self, presses: &NSSet<UIPress>, state: ElementState) {
+        let window = self.winit_window();
+        let window_id = RootWindowId(window.id());
+        let mtm = MainThreadMarker::new().unwrap();
+        let events = presses.into_iter().filter_map(remote_key).map(|(key_code, named)| {
+            EventWrapper::StaticEvent(crate::event::Event::WindowEvent {
+                window_id,
+                event: WindowEvent::KeyboardInput {
+                    device_id: DEVICE_ID,
+                    event: KeyEvent {
+                        state,
+                        logical_key: Key::Named(named),
+                        physical_key: PhysicalKey::Code(key_code),
+                        platform_specific: KeyEventExtra {},
+                        repeat: false,
+                        location: KeyLocation::Standard,
+                        text: None,
+                    },
+                    is_synthetic: false,
+                },
+            })
+        });
+        app_state::handle_nonuser_events(mtm, events);
+    }
+
+    #[cfg(target_os = "tvos")]
+    fn winit_window(&self) -> Retained<WinitUIWindow> {
+        let view = self.view().unwrap();
+        let window = view.window().unwrap();
+        unsafe { Retained::cast(window) }
+    }
+
     // Project Avalanche patch T25: status bar is iOS-only.
     #[cfg(not(target_os = "tvos"))]
     pub(crate) fn set_prefers_status_bar_hidden(&self, val: bool) {

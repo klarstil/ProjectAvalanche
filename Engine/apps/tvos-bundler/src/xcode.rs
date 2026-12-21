@@ -315,6 +315,7 @@ mod tests {
         let out = crate::template::render(&text, &values).unwrap();
         assert!(out.contains("<string>ProjectAvalanche</string>"));
         assert!(out.contains("ExtendedGamepad"));
+        assert!(out.contains("MicroGamepad"));
     }
 
     #[test]

@@ -457,6 +457,8 @@ features = [
     "UIView",
     "UIViewController",
     "UIWindow",
+    "UIPress",
+    "UIPressesEvent",
 ]
 
 # Project Avalanche patch T26: no objc2-game-controller dependency. Its 0.2.2 binding only models the macOS
