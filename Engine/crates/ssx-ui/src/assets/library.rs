@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context, Result};
 use ssx_formats::gfx::avm1::Action;
@@ -16,6 +16,20 @@ use crate::image::{self, ImageData};
 
 pub type MovieId = usize;
 pub type ImageId = usize;
+
+/// One library image slot: the decoded pixels (dropped on a memory warning) and the source they were decoded from,
+/// so the library can decode them again on demand. The slot keeps its `ImageId`, so every bitmap reference stays
+/// valid.
+struct ImageSlot {
+    source: String,
+    reloadable: bool,
+    data: Mutex<Option<Arc<ImageData>>>,
+}
+
+fn empty_image() -> Arc<ImageData> {
+    static EMPTY: OnceLock<Arc<ImageData>> = OnceLock::new();
+    EMPTY.get_or_init(|| Arc::new(ImageData { width: 1, height: 1, rgba: vec![0; 4], source: String::new() })).clone()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CharRef {
@@ -159,7 +173,7 @@ pub struct Library {
     movies: Vec<MovieDef>,
     by_path: HashMap<String, MovieId>,
     builders: HashMap<String, MovieBuilder>,
-    images: Vec<Arc<ImageData>>,
+    images: Vec<ImageSlot>,
     image_by_path: HashMap<String, ImageId>,
     font_lib: HashMap<String, Arc<Font>>,
     pub log: Vec<String>,
@@ -453,12 +467,64 @@ impl Library {
         &self.movies
     }
 
-    pub fn image(&self, id: ImageId) -> &Arc<ImageData> {
-        &self.images[id]
+    /// Number of image slots: image ids stay stable after [`Library::release_images`].
+    pub fn images_len(&self) -> usize {
+        self.images.len()
     }
 
-    pub fn images(&self) -> &[Arc<ImageData>] {
-        &self.images
+    /// The image with `id`, decoded lazily from its source when a memory warning released it (a 1×1 transparent
+    /// placeholder when there is no image or it cannot be decoded).
+    pub fn image(&self, id: ImageId) -> Arc<ImageData> {
+        let Some(slot) = self.images.get(id) else { return empty_image() };
+        if let Some(img) = slot.data.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return img;
+        }
+        let loaded = if slot.source.is_empty() { None } else { image::load(self.fs.as_ref(), &slot.source).ok() };
+        let img = Arc::new(loaded.unwrap_or_else(|| ImageData {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+            source: slot.source.clone(),
+        }));
+        *slot.data.lock().unwrap_or_else(PoisonError::into_inner) = Some(img.clone());
+        img
+    }
+
+    /// The shared 1×1 transparent placeholder image for a library slot the frame does not draw.
+    pub fn placeholder() -> Arc<ImageData> {
+        empty_image()
+    }
+
+    /// Drops every reloadable image's decoded RGBA buffer (a memory warning): the next frame decodes only the images
+    /// it draws, from the same file source. Returns the images released and their bytes.
+    pub fn release_images(&mut self) -> (usize, u64) {
+        let (mut n, mut bytes) = (0usize, 0u64);
+        for slot in &mut self.images {
+            if !slot.reloadable {
+                continue;
+            }
+            let mut data = slot.data.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(img) = data.take() {
+                n += 1;
+                bytes += img.rgba.len() as u64;
+            }
+        }
+        (n, bytes)
+    }
+
+    /// Stops the work-ahead threads and drops what they decoded or parsed so far (a memory warning, leaving the
+    /// front end). Returns the entries dropped and their decoded image bytes.
+    pub fn clear_ahead(&mut self) -> (usize, u64) {
+        let mut total = (0usize, 0u64);
+        if let Some(ahead) = self.ahead.take() {
+            let (n, bytes) = ahead.clear();
+            total = (total.0 + n, total.1 + bytes);
+        }
+        if let Some(ahead) = self.movies_ahead.take() {
+            let (n, bytes) = ahead.clear();
+            total = (total.0 + n, total.1 + bytes);
+        }
+        total
     }
 
     pub fn movie_by_path(&self, rel: &str) -> Option<MovieId> {
@@ -480,23 +546,25 @@ impl Library {
     }
 
     pub fn insert_image(&mut self, img: ImageData) -> ImageId {
-        self.images.push(Arc::new(img));
+        let reloadable = !img.source.is_empty() && self.fs.exists(&img.source);
+        let source = img.source.clone();
+        self.images.push(ImageSlot { source, reloadable, data: Mutex::new(Some(Arc::new(img))) });
         self.images.len() - 1
     }
 
     pub fn reload_images(&mut self, changed: impl Fn(&str) -> bool) -> usize {
         let mut n = 0;
-        for i in 0..self.images.len() {
-            let source = self.images[i].source.clone();
-            if !changed(&source) {
+        let fs = self.fs.clone();
+        for slot in &mut self.images {
+            if !changed(&slot.source) {
                 continue;
             }
-            match image::load(self.fs.as_ref(), &source) {
+            match image::load(fs.as_ref(), &slot.source) {
                 Ok(img) => {
-                    self.images[i] = Arc::new(img);
+                    *slot.data.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(img));
                     n += 1;
                 }
-                Err(e) => self.log.push(format!("reloading {source}: {e:#}")),
+                Err(e) => self.log.push(format!("reloading {}: {e:#}", slot.source)),
             }
         }
         n
@@ -624,8 +692,7 @@ impl Library {
         };
         match loaded {
             Ok(img) => {
-                let id = self.images.len();
-                self.images.push(Arc::new(img));
+                let id = self.insert_image(img);
                 self.image_by_path.insert(path.to_string(), id);
                 Some(id)
             }
@@ -919,7 +986,8 @@ impl Library {
                         continue;
                     };
                     let Some(img) = self.image_file(&path) else { continue };
-                    let (w, h) = (self.images[img].width, self.images[img].height);
+                    let data = self.image(img);
+                    let (w, h) = (data.width, data.height);
                     if (w, h) != (u32::from(e.target_width), u32::from(e.target_height)) {
                         self.log.push(format!(
                             "{key}: image {} is {w}×{h}, the tag says {}×{}",
@@ -978,5 +1046,45 @@ impl Library {
             }
         }
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Files;
+
+    impl FileSource for Files {
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn exists(&self, path: &str) -> bool {
+            path == "a.dds"
+        }
+        fn list(&self, _: &str, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn image(&self, path: &str) -> Result<ImageData> {
+            if path == "a.dds" {
+                Ok(ImageData { width: 2, height: 1, rgba: vec![9; 8], source: path.into() })
+            } else {
+                Err(anyhow::anyhow!("{path}: no image"))
+            }
+        }
+    }
+
+    #[test]
+    fn releasing_images_keeps_ids_and_decodes_them_again_on_demand() {
+        let mut lib = Library::new(Box::new(Files));
+        let id = lib.insert_image(ImageData { width: 2, height: 1, rgba: vec![9; 8], source: "a.dds".into() });
+        assert_eq!((lib.images_len(), lib.image(id).rgba.clone()), (1, vec![9; 8]));
+        assert_eq!(lib.release_images(), (1, 8));
+        assert_eq!(lib.images_len(), 1, "ids stay stable across a release");
+        assert_eq!(lib.image(id).rgba, vec![9; 8], "decoded again from the source on demand");
+        let other = lib.insert_image(ImageData { width: 1, height: 1, rgba: vec![1; 4], source: "nope.dds".into() });
+        assert_eq!(lib.release_images(), (1, 8), "a slot with no source file stays decoded");
+        assert_eq!(lib.image(other).rgba, vec![1; 4]);
+        assert_eq!(lib.image(999).width, 1, "an out-of-range id is the 1x1 placeholder");
     }
 }

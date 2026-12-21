@@ -16,6 +16,9 @@ use crate::shell::level;
 /// How long after launch `SSX_TEST_MEMORY_WARNING=1` triggers its one warning.
 const TEST_WARNING_DELAY: f64 = 5.0;
 
+/// The cap a memory warning lowers the active texture cap to.
+const TIGHT_CAP_SIDE: u32 = 256;
+
 static WARNINGS: AtomicU64 = AtomicU64::new(0);
 static PENDING: AtomicBool = AtomicBool::new(false);
 static PRESSURE: AtomicBool = AtomicBool::new(false);
@@ -30,15 +33,24 @@ pub struct MemoryWarning {
 /// The C hook behind a memory warning: tightens the lock-free budgets at once and counts the warning. Callbacks of
 /// one warning that arrive before the next frame's poll coalesce on one count.
 pub fn note_warning() {
-    if !PENDING.swap(true, Ordering::AcqRel) {
-        WARNINGS.fetch_add(1, Ordering::AcqRel);
-    }
+    count_warning();
     PRESSURE.store(true, Ordering::Release);
     tighten();
 }
 
+/// Counts a warning unless one is already pending in this turn (the delegate and notification callbacks coalesce).
+fn count_warning() {
+    if !PENDING.swap(true, Ordering::AcqRel) {
+        WARNINGS.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 /// Immediately lowers the budgets that background work reads without waiting for a frame.
-fn tighten() {}
+fn tighten() {
+    ssx_content::texture::tighten_cap(TIGHT_CAP_SIDE);
+    crate::render::uploads::tighten();
+    crate::render::terrain::textures::tighten();
+}
 
 /// Whether a memory warning has been received and the conservative budgets are in force.
 pub fn pressure() -> bool {
@@ -84,9 +96,22 @@ fn poll_warnings(mut warnings: MessageWriter<MemoryWarning>, mut poll: Local<Pol
     }
 }
 
-/// Registers the message and the once-a-frame poll. Call once on the game app.
+/// Registers the message, the once-a-frame poll and the UI's reclaim response. Call once on the game app.
 pub fn register(app: &mut App) {
-    app.add_message::<MemoryWarning>().add_systems(PreUpdate, poll_warnings);
+    app.add_message::<MemoryWarning>().add_systems(PreUpdate, poll_warnings).add_systems(Update, respond_warnings);
+}
+
+/// Releases the UI library's decoded images and work-ahead results; the next frame decodes only the images it draws.
+fn respond_warnings(mut warnings: MessageReader<MemoryWarning>, scene: Option<ResMut<crate::ui::UiScene>>) {
+    if warnings.read().count() == 0 {
+        return;
+    }
+    let Some(mut scene) = scene else { return };
+    let Some(state) = scene.state() else { return };
+    let (ahead_n, ahead_bytes) = state.lib.clear_ahead();
+    let (images, image_bytes) = state.lib.release_images();
+    let bytes = ahead_bytes + image_bytes;
+    info!("memory: ui released {:.1} MiB ({images} images, {ahead_n} work-ahead entries)", bytes as f64 / 1048576.0);
 }
 
 /// `SSX_TEST_MEMORY_WARNING_AT=<seconds>` triggers a warning that many seconds after launch;
@@ -127,12 +152,13 @@ mod tests {
     fn callbacks_in_one_turn_coalesce_and_each_turn_counts() {
         reset();
         assert!(!pressure());
-        note_warning();
-        note_warning();
+        count_warning();
+        count_warning();
+        PRESSURE.store(true, Ordering::SeqCst);
         assert!(pressure());
         assert_eq!(take_warning(0), Some(1));
         assert_eq!(take_warning(1), None);
-        note_warning();
+        count_warning();
         assert_eq!(take_warning(1), Some(2));
         assert_eq!(take_warning(2), None);
         reset();

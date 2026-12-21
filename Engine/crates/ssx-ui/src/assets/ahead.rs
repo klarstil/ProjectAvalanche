@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ssx_formats::gfx::{Movie, Tag};
@@ -30,6 +31,7 @@ impl Inputs {
 pub struct Ahead {
     inputs: Inputs,
     images: Arc<Mutex<HashMap<String, ImageData>>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 pub fn is_movie(data: &[u8]) -> bool {
@@ -48,15 +50,19 @@ impl Ahead {
         files.truncate(MAX_FILES);
         let inputs = Inputs::now(fs.as_ref());
         let images = Arc::new(Mutex::new(HashMap::new()));
-        let out = images.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (out, stop) = (images.clone(), cancelled.clone());
         std::thread::Builder::new().name("ui images ahead".into()).spawn(move || {
             for file in files {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
                 if let Some(img) = decode(fs.as_ref(), &file) {
                     out.lock().unwrap_or_else(PoisonError::into_inner).insert(file, img);
                 }
             }
         })?;
-        Ok(Ahead { inputs, images })
+        Ok(Ahead { inputs, images, cancelled })
     }
 
     pub fn is_current(&self, fs: &dyn FileSource) -> bool {
@@ -66,6 +72,17 @@ impl Ahead {
     pub fn take(&self, file: &str) -> Option<ImageData> {
         self.images.lock().unwrap_or_else(PoisonError::into_inner).remove(file)
     }
+
+    /// Stops the worker's remaining decodes and drops everything it has decoded (a memory warning, leaving the front
+    /// end). The images are decoded again on demand by the library.
+    pub fn clear(&self) -> (usize, u64) {
+        self.cancelled.store(true, Ordering::Release);
+        let mut images = self.images.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes: u64 = images.values().map(|i| i.rgba.len() as u64).sum();
+        let n = images.len();
+        images.clear();
+        (n, bytes)
+    }
 }
 
 pub const MAX_MOVIES: usize = 64;
@@ -73,6 +90,7 @@ pub const MAX_MOVIES: usize = 64;
 pub struct MoviesAhead {
     inputs: Inputs,
     found: Arc<Mutex<Found>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -85,11 +103,12 @@ impl MoviesAhead {
     pub fn start(fs: Arc<dyn FileSource>, keys: Vec<String>, held: HashSet<String>) -> std::io::Result<Self> {
         let inputs = Inputs::now(fs.as_ref());
         let found = Arc::new(Mutex::new(Found::default()));
-        let out = found.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (out, stop) = (found.clone(), cancelled.clone());
         std::thread::Builder::new()
             .name("ui movies ahead".into())
-            .spawn(move || walk(fs.as_ref(), keys, held, &out))?;
-        Ok(MoviesAhead { inputs, found })
+            .spawn(move || walk(fs.as_ref(), keys, held, &out, &stop))?;
+        Ok(MoviesAhead { inputs, found, cancelled })
     }
 
     pub fn is_current(&self, fs: &dyn FileSource) -> bool {
@@ -103,12 +122,26 @@ impl MoviesAhead {
     pub fn take_image(&self, path: &str) -> Option<ImageData> {
         self.found.lock().unwrap_or_else(PoisonError::into_inner).images.remove(path)
     }
+
+    /// Stops the worker's remaining walk and drops the parsed movies and decoded images it holds.
+    pub fn clear(&self) -> (usize, u64) {
+        self.cancelled.store(true, Ordering::Release);
+        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes: u64 = found.images.values().map(|i| i.rgba.len() as u64).sum();
+        let n = found.movies.len() + found.images.len();
+        found.movies.clear();
+        found.images.clear();
+        (n, bytes)
+    }
 }
 
-fn walk(fs: &dyn FileSource, keys: Vec<String>, held: HashSet<String>, out: &Mutex<Found>) {
+fn walk(fs: &dyn FileSource, keys: Vec<String>, held: HashSet<String>, out: &Mutex<Found>, cancel: &AtomicBool) {
     let mut walk = Walk { seen: held, walked: 0 };
     for key in keys {
-        walk_from(fs, key, &mut walk, out);
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        walk_from(fs, key, &mut walk, out, cancel);
     }
 }
 
@@ -117,9 +150,12 @@ struct Walk {
     walked: usize,
 }
 
-fn walk_from(fs: &dyn FileSource, key: String, walk: &mut Walk, out: &Mutex<Found>) {
+fn walk_from(fs: &dyn FileSource, key: String, walk: &mut Walk, out: &Mutex<Found>, cancel: &AtomicBool) {
     let mut queue = std::collections::VecDeque::from([key]);
     while let Some(key) = queue.pop_front() {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
         if walk.walked >= MAX_MOVIES || !walk.seen.insert(key.clone()) {
             continue;
         }
@@ -311,7 +347,7 @@ mod tests {
         let files = Logged(Mutex::new(Vec::new()));
         let keys = ["views/a.gfx", "missing.gfx", "parts.gfx", "views/a.gfx", "broken.gfx"].map(String::from).to_vec();
         let out = Mutex::new(Found::default());
-        walk(&files, keys, HashSet::new(), &out);
+        walk(&files, keys, HashSet::new(), &out, &AtomicBool::new(false));
         let read: Vec<String> = files.0.into_inner().unwrap().into_iter().filter(|p| p.ends_with(".gfx")).collect();
         let movies = ["views/a.gfx", "parts.gfx", "missing.gfx", "broken.gfx"].map(|k| format!("{FE_ROOT}{k}"));
         let expected: Vec<String> = movies.into_iter().flat_map(|m| [m.clone(), m]).collect();
@@ -329,12 +365,52 @@ mod tests {
         let mut held: HashSet<String> = (0..MAX_MOVIES).map(|i| format!("held{i}.gfx")).collect();
         held.insert("parts.gfx".into());
         let out = Mutex::new(Found::default());
-        walk(&files, vec!["views/a.gfx".into()], held, &out);
+        walk(&files, vec!["views/a.gfx".into()], held, &out, &AtomicBool::new(false));
         let view = format!("{FE_ROOT}views/a.gfx");
         let icon = format!("{FE_ROOT}icon.dds");
         assert_eq!(files.0.into_inner().unwrap(), [view.clone(), view.clone(), icon.clone()]);
         let found = out.into_inner().unwrap();
         assert_eq!(found.movies.keys().collect::<Vec<_>>(), [&view]);
         assert_eq!(found.images.keys().collect::<Vec<_>>(), [&icon]);
+    }
+
+    #[test]
+    fn clear_stops_the_worker_and_drops_the_decoded_images() {
+        let fs: Arc<dyn FileSource> = Arc::new(Files);
+        let ahead = Ahead::start(fs.clone(), vec!["b.dds".into()]).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ahead.take("b.dds").is_none() {
+            assert!(std::time::Instant::now() < deadline, "b.dds not decoded");
+            std::thread::yield_now();
+        }
+        let (n, bytes) = ahead.clear();
+        assert_eq!((n, bytes), (0, 0), "the taken entry was already removed");
+        assert!(ahead.take("b.dds").is_none());
+
+        let ahead = Ahead::start(fs.clone(), vec!["b.dds".into()]).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let guard = ahead.images.lock().unwrap();
+            if guard.contains_key("b.dds") {
+                break;
+            }
+            drop(guard);
+            assert!(std::time::Instant::now() < deadline, "b.dds not decoded");
+            std::thread::yield_now();
+        }
+        let (n, bytes) = ahead.clear();
+        assert_eq!((n, bytes), (1, 4));
+        assert!(ahead.take("b.dds").is_none());
+
+        let movies = MoviesAhead::start(Arc::new(Movies), vec!["views/a.gfx".into()], HashSet::new()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while movies.take_movie("data/common/fe/views/a.gfx").is_none() {
+            assert!(std::time::Instant::now() < deadline, "the view not parsed");
+            std::thread::yield_now();
+        }
+        let (count, bytes) = movies.clear();
+        assert!(count <= 2 && bytes <= 4, "{count} items, {bytes} bytes");
+        assert!(movies.take_movie("data/common/fe/parts.gfx").is_none());
+        assert!(movies.take_image("data/common/fe/icon.dds").is_none());
     }
 }

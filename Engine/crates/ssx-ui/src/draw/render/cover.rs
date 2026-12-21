@@ -15,7 +15,7 @@ pub struct OpaqueBitmaps(HashMap<(ImageId, [u32; 4]), bool>);
 impl OpaqueBitmaps {
     pub fn is_opaque(&mut self, lib: &Library, b: &BitmapDef) -> bool {
         *self.0.entry((b.image, b.rect)).or_insert_with(|| {
-            let Some(img) = lib.images().get(b.image) else { return false };
+            let img = lib.image(b.image);
             let (w, h) = (img.width.min(b.rect[2]), img.height.min(b.rect[3]));
             let (x0, y0) = (b.rect[0], b.rect[1]);
             if x0 >= w || y0 >= h {

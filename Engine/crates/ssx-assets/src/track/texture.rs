@@ -104,6 +104,14 @@ fn finish_texel(format: TextureFormat, swizzle: [Swizzle; 4], dxn: DxnExport, ra
     [r, g, blue, 255]
 }
 
+/// The XPR's data section with its endian swap applied, shared by the RGBA and block extraction paths so one
+/// decode does not make two copies of the file's data.
+pub fn endian_memory(file: &[u8], xpr: &XprFile, fetch: &ssx_formats::xpr::TextureFetch) -> Vec<u8> {
+    let mut memory = xpr.data(file).to_vec();
+    fetch.endian.apply(&mut memory);
+    memory
+}
+
 pub fn decode_resource(
     file: &[u8],
     xpr: &XprFile,
@@ -112,9 +120,18 @@ pub fn decode_resource(
     dxn: DxnExport,
     cap: Option<u32>,
 ) -> Result<Vec<TextureLevel>> {
+    let memory = endian_memory(file, xpr, &res.fetch);
+    decode_resource_memory(&memory, res, all_mips, dxn, cap)
+}
+
+pub fn decode_resource_memory(
+    memory: &[u8],
+    res: &XprResource,
+    all_mips: bool,
+    dxn: DxnExport,
+    cap: Option<u32>,
+) -> Result<Vec<TextureLevel>> {
     let fetch = &res.fetch;
-    let mut memory = xpr.data(file).to_vec();
-    fetch.endian.apply(&mut memory);
     let finish = |texels: Vec<[u8; 4]>| -> Vec<u8> {
         texels.into_iter().flat_map(|t| finish_texel(fetch.format, fetch.swizzle, dxn, t)).collect()
     };
@@ -171,6 +188,15 @@ pub fn resource_blocks(
     res: &XprResource,
     cap: Option<u32>,
 ) -> Result<Option<(TextureFormat, Vec<BlockLevel>)>> {
+    let memory = endian_memory(file, xpr, &res.fetch);
+    resource_blocks_memory(&memory, res, cap)
+}
+
+pub fn resource_blocks_memory(
+    memory: &[u8],
+    res: &XprResource,
+    cap: Option<u32>,
+) -> Result<Option<(TextureFormat, Vec<BlockLevel>)>> {
     let fetch = &res.fetch;
     let identity = [Swizzle::X, Swizzle::Y, Swizzle::Z, Swizzle::W];
     let gpu_format =
@@ -182,8 +208,6 @@ pub fn resource_blocks(
     if surface.array_size != 1 {
         return Ok(None);
     }
-    let mut memory = xpr.data(file).to_vec();
-    fetch.endian.apply(&mut memory);
     let mut out = Vec::new();
     let placements = surface.levels();
     let skip = ssx_content::texture::cap_skip(placements.iter().map(|p| (p.width, p.height)), cap);

@@ -895,7 +895,7 @@ fn run() -> Result<()> {
                 let stem = path.file_stem().context("file has no name")?.to_string_lossy().into_owned();
                 for r in &xpr.resources {
                     let base = if xpr.resources.len() > 1 { format!("{stem}_{}", r.name) } else { stem.clone() };
-                    let levels = match texture::decode_resource(&data, &xpr, r, all_mips, dxn) {
+                    let levels = match texture::decode_resource(&data, &xpr, r, all_mips, dxn, None) {
                         Ok(levels) => levels,
                         Err(e) => {
                             eprintln!("skipped {}: {e:#}", path.display());

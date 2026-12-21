@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::asset::{Asset, AssetId};
 use bevy::prelude::*;
@@ -24,6 +25,31 @@ const MESH_BYTES_PER_FRAME: usize = 8 << 20;
 // are the level's terrain and object textures. The console streams its levels from the disc into memory it owns; a PC
 // copies them into the graphics driver's memory.
 const IMAGE_BYTES_PER_FRAME: usize = 8 << 20;
+
+// PORT(choice): after a memory warning the loading screen still uploads its level, but at most 2 MiB of meshes and 2
+// MiB of textures a frame, so the spike the budget spreads is also smaller.
+const TIGHT_MESH_BYTES_PER_FRAME: usize = 2 << 20;
+const TIGHT_IMAGE_BYTES_PER_FRAME: usize = 2 << 20;
+
+static TIGHT: AtomicBool = AtomicBool::new(false);
+
+/// A memory warning arrived: lower the per-frame upload budgets (set from the lock-free warning hook).
+pub(crate) fn tighten() {
+    TIGHT.store(true, Ordering::Release);
+}
+
+fn mesh_budget(tight: bool) -> usize {
+    if tight { TIGHT_MESH_BYTES_PER_FRAME } else { MESH_BYTES_PER_FRAME }
+}
+
+fn image_budget(tight: bool) -> usize {
+    if tight { TIGHT_IMAGE_BYTES_PER_FRAME } else { IMAGE_BYTES_PER_FRAME }
+}
+
+fn budgets() -> (usize, usize) {
+    let tight = TIGHT.load(Ordering::Acquire);
+    (mesh_budget(tight), image_budget(tight))
+}
 
 const SETTLE_FRAMES: u32 = 3;
 
@@ -183,6 +209,7 @@ pub fn begin(world: &mut World) {
 pub fn finish(uploads: &mut LevelUploads) -> String {
     uploads.loading = false;
     let t = uploads.totals;
+    let (mesh_budget, image_budget) = budgets();
     let mib = |b: usize| b as f64 / f64::from(1 << 20);
     format!(
         "level uploads: {} meshes, {:.1} MiB and {} textures, {:.1} MiB over {} frames (at most {} and {} MiB a frame)",
@@ -191,8 +218,8 @@ pub fn finish(uploads: &mut LevelUploads) -> String {
         t.images,
         mib(t.image_bytes),
         t.frames,
-        MESH_BYTES_PER_FRAME >> 20,
-        IMAGE_BYTES_PER_FRAME >> 20
+        mesh_budget >> 20,
+        image_budget >> 20
     )
 }
 
@@ -212,8 +239,9 @@ fn trickle(mut uploads: ResMut<LevelUploads>, mut meshes: ResMut<Assets<Mesh>>, 
         return;
     }
     u.since_insert = 0;
-    move_within(&mut u.meshes, &mut meshes, MESH_BYTES_PER_FRAME);
-    move_within(&mut u.images, &mut images, IMAGE_BYTES_PER_FRAME);
+    let (mesh_budget, image_budget) = budgets();
+    move_within(&mut u.meshes, &mut meshes, mesh_budget);
+    move_within(&mut u.images, &mut images, image_budget);
     u.totals.frames += 1;
 }
 
@@ -397,5 +425,15 @@ mod tests {
         assert!(!world.resource::<Assets<Mesh>>().contains(&mesh));
         let after = add_texture(&mut world, 1);
         assert!(world.resource::<Assets<Image>>().contains(&after));
+    }
+
+    #[test]
+    fn a_warning_tightens_both_upload_budgets() {
+        assert_eq!(mesh_budget(false), MESH_BYTES_PER_FRAME);
+        assert_eq!(image_budget(false), IMAGE_BYTES_PER_FRAME);
+        assert_eq!(mesh_budget(true), TIGHT_MESH_BYTES_PER_FRAME);
+        assert_eq!(image_budget(true), TIGHT_IMAGE_BYTES_PER_FRAME);
+        assert!(TIGHT_MESH_BYTES_PER_FRAME < MESH_BYTES_PER_FRAME);
+        assert!(TIGHT_IMAGE_BYTES_PER_FRAME < IMAGE_BYTES_PER_FRAME);
     }
 }

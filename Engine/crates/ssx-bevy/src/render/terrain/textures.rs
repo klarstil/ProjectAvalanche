@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use bevy::asset::RenderAssetUsages;
@@ -34,6 +34,30 @@ impl MipChain {
 
 pub static BLOCK_BYTES: AtomicU64 = AtomicU64::new(0);
 pub static DECODED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+// PORT(choice): the decode workers are bounded by an estimated in-flight byte budget as well as the CPUs: each job's
+// estimate is twice its RGBA level-0 size at the active cap (the RGBA chain and the source buffer together), so a
+// memory warning's tighter budget leaves one or two workers instead of one per texture.
+const DECODE_BUDGET_NORMAL: usize = 256 << 20;
+const DECODE_BUDGET_TIGHT: usize = 4 << 20;
+static DECODE_TIGHT: AtomicBool = AtomicBool::new(false);
+
+/// A memory warning arrived: bound the in-flight decode work more tightly (set from the lock-free warning hook).
+pub(crate) fn tighten() {
+    DECODE_TIGHT.store(true, Ordering::Release);
+}
+
+fn decode_threads(jobs: usize, cap: Option<u32>, tight: bool) -> usize {
+    if jobs == 0 {
+        return 0;
+    }
+    let budget = if tight { DECODE_BUDGET_TIGHT } else { DECODE_BUDGET_NORMAL };
+    let side = cap.unwrap_or(1024).clamp(1, 2048) as usize;
+    let per_job = (side * side * 4 * 2).max(1);
+    let by_budget = (budget / per_job).max(1);
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    jobs.min(by_budget).min(cpus).max(1)
+}
 
 static BLOCK_TEXTURES: AtomicBool = AtomicBool::new(true);
 
@@ -232,16 +256,38 @@ pub fn decode_all(
     let mut unique: Vec<(ContentId, Want)> = items.into_iter().collect();
     unique.sort();
     unique.dedup();
+    let workers = decode_threads(unique.len(), ssx_content::texture::cap_side(), DECODE_TIGHT.load(Ordering::Acquire));
+    if workers == 0 {
+        return Ok(HashMap::new());
+    }
+    let next = AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<Result<MipChain>>>> =
+        (0..unique.len()).map(|_| Default::default()).collect();
     std::thread::scope(|scope| {
-        let jobs: Vec<_> =
-            unique.iter().map(|item| (item, scope.spawn(move || load_chain(big_root, &item.0, &item.1)))).collect();
-        jobs.into_iter()
-            .map(|(item, job)| {
-                let chain = job.join().map_err(|_| anyhow::anyhow!("decoder thread panicked on {}", item.0))??;
-                Ok((item.clone(), chain))
-            })
-            .collect()
-    })
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= unique.len() {
+                        break;
+                    }
+                    let (id, want) = &unique[i];
+                    let chain =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_chain(big_root, id, want)))
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("decoder thread panicked on {id}")));
+                    *slots[i].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chain);
+                }
+            });
+        }
+    });
+    unique
+        .into_iter()
+        .zip(slots)
+        .map(|(item, slot)| {
+            let chain = slot.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+            Ok((item, chain.expect("every decode job runs before the scope returns")?))
+        })
+        .collect()
 }
 
 pub fn fit_layers(big_root: &Path, layers: &[&MipChain], want: &Want) -> Vec<Option<MipChain>> {
@@ -492,5 +538,20 @@ mod tests {
         assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
         let want: Vec<u8> = rgba.iter().flat_map(|l| l.rgba.iter().copied()).collect();
         assert_eq!(image.data.unwrap(), want);
+    }
+
+    #[test]
+    fn the_decode_pool_is_bounded_by_the_cpu_count_and_the_byte_budget() {
+        assert_eq!(decode_threads(0, Some(512), false), 0);
+        assert_eq!(decode_threads(1, Some(512), false), 1);
+        assert_eq!(decode_threads(64, Some(512), false), decode_threads(64, Some(512), false).min(64));
+        assert!((1..=2).contains(&decode_threads(64, Some(512), true)), "4 MiB budget, 2 MiB per job");
+        assert!(
+            decode_threads(64, Some(256), true) >= decode_threads(64, Some(512), true),
+            "256 cap halves the estimate"
+        );
+        assert!(decode_threads(64, Some(512), false) >= decode_threads(64, Some(512), true));
+        assert_eq!(decode_threads(3, None, true), 1, "an uncapped job estimates 8 MiB");
+        assert!(decode_threads(64, Some(4096), true) <= 64);
     }
 }

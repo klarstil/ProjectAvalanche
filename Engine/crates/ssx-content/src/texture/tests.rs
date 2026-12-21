@@ -287,3 +287,14 @@ fn the_cap_setting_parses_off_and_a_side() {
     assert_eq!(parse_cap(Some("4"), Some(512)), Some(512));
     assert_eq!(parse_cap(Some("bogus"), None), None);
 }
+
+#[test]
+fn tightening_the_cap_lowers_it_and_never_reenables_it() {
+    assert_eq!(tightened(Some(512), 256), Some(256));
+    assert_eq!(tightened(Some(256), 512), Some(256));
+    assert_eq!(tightened(None, 256), None);
+    assert_eq!(tightened(Some(4), 256), Some(4), "a side under the minimum is already the smaller cap");
+    assert_eq!(tightened(Some(512), 8), Some(16), "the tightened side is clamped to the minimum");
+    assert_eq!(decode_cap(encode_cap(Some(512))), Some(512));
+    assert_eq!(decode_cap(encode_cap(None)), None);
+}

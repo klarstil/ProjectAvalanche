@@ -240,7 +240,8 @@ pub fn decode_xpr(data: &[u8], name: &str) -> Result<Texture> {
     let xpr = XprFile::parse(data).with_context(|| format!("parsing {name}"))?;
     let res = xpr.resources.first().with_context(|| format!("{name}: no resource"))?;
     let cap = ssx_content::texture::cap_side();
-    let decoded = texture::decode_resource(data, &xpr, res, true, DxnExport::Raw, cap)
+    let memory = texture::endian_memory(data, &xpr, &res.fetch);
+    let decoded = texture::decode_resource_memory(&memory, res, true, DxnExport::Raw, cap)
         .with_context(|| format!("decoding {name}"))?;
     if let Some(volume) = res.fetch.linear_volume() {
         let strip = decoded.into_iter().next().with_context(|| format!("{name}: no volume"))?.image;
@@ -265,14 +266,14 @@ pub fn decode_xpr(data: &[u8], name: &str) -> Result<Texture> {
         }
         levels.push(Level { width, height, images: faces.into_iter().map(|(_, i)| i.rgba).collect() });
     }
-    let blocks = texture::resource_blocks(data, &xpr, res, cap).with_context(|| format!("blocks of {name}"))?.and_then(
-        |(format, levels)| {
+    let blocks = texture::resource_blocks_memory(&memory, res, cap)
+        .with_context(|| format!("blocks of {name}"))?
+        .and_then(|(format, levels)| {
             let format = block_format(format)?;
             let levels =
                 levels.into_iter().map(|l| BlockLevel { width: l.width, height: l.height, data: l.blocks }).collect();
             Some(BlockChain { format, levels })
-        },
-    );
+        });
     Ok(Texture { shape, levels, blocks, kind: None, source: None })
 }
 

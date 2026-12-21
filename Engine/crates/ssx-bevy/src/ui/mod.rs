@@ -199,6 +199,8 @@ pub struct UiOverlay {
 struct FrameBuilder<'a> {
     lib: &'a Library,
     extra: &'a [Arc<ImageData>],
+    /// One slot per library image: the referenced ones are decoded on demand, the rest share the 1×1 placeholder.
+    images: Vec<Arc<ImageData>>,
     vertices: Vec<[f32; 2]>,
     paint_coords: Vec<[f32; 2]>,
     draw_ids: Vec<u32>,
@@ -253,7 +255,7 @@ impl FrameBuilder<'_> {
                 (inv, kind, [v, focal, f32::from(g.spread), 0.0], [256.0, GRADIENT_ROWS as f32], UiTexture::Gradients)
             }
             Paint::Bitmap { bitmap, matrix, smooth, .. }
-                if let Some(slot) = bitmap.image.checked_sub(self.lib.images().len() + VIEW_IMAGE_BASE) =>
+                if let Some(slot) = bitmap.image.checked_sub(self.lib.images_len() + VIEW_IMAGE_BASE) =>
             {
                 match u32::try_from(slot).ok().filter(|&s| s < MAX_VIEW_SLOTS) {
                     Some(slot) => {
@@ -267,10 +269,16 @@ impl FrameBuilder<'_> {
                 }
             }
             Paint::Bitmap { bitmap, matrix, repeat, smooth } => {
-                let n = self.lib.images().len();
+                let n = self.lib.images_len();
                 let img = match bitmap.image.checked_sub(n) {
-                    Some(k) => self.extra.get(k),
-                    None => Some(self.lib.image(bitmap.image)),
+                    Some(k) => self.extra.get(k).cloned(),
+                    None => {
+                        let img = self.lib.image(bitmap.image);
+                        if let Some(slot) = self.images.get_mut(bitmap.image) {
+                            *slot = img.clone();
+                        }
+                        Some(img)
+                    }
                 };
                 match img {
                     Some(img) => {
@@ -364,6 +372,7 @@ pub fn flatten(lib: &Library, list: &RenderList, glyphs: Option<Arc<GlyphAtlas>>
     let mut b = FrameBuilder {
         lib,
         extra,
+        images: vec![Library::placeholder(); lib.images_len()],
         vertices: Vec::new(),
         paint_coords: Vec::new(),
         draw_ids: Vec::new(),
@@ -387,6 +396,7 @@ pub fn flatten(lib: &Library, list: &RenderList, glyphs: Option<Arc<GlyphAtlas>>
             Command::MaskPopEnd => ops.push(UiOp::MaskPopEnd),
         }
     }
+    let images = Arc::new(b.images.into_iter().chain(extra.iter().cloned()).collect());
     UiFrame {
         viewport: UVec2::new(list.viewport.0, list.viewport.1),
         gradient_rows_used: b.gradient_rows.len() as u32,
@@ -397,7 +407,7 @@ pub fn flatten(lib: &Library, list: &RenderList, glyphs: Option<Arc<GlyphAtlas>>
         draws: Arc::new(b.draws),
         ops: Arc::new(ops),
         gradients: Arc::new(b.gradients),
-        images: Arc::new(lib.images().iter().chain(extra).cloned().collect()),
+        images,
         glyphs,
         clear: None,
         views: Arc::new(b.views),
@@ -532,7 +542,7 @@ fn build(s: &mut UiSceneState, size: UVec2, dt: f64, overlay: Option<OverlayInpu
             let t = std::time::Instant::now();
             let viewport = (size.x, size.y);
             let stage = ssx_ui::render::overlay::stage_transform(viewport, s.scale_mode);
-            let base = s.lib.images().len();
+            let base = s.lib.images_len();
             let more = s.renderer.overlay(&s.lib, &o.font, &o.draws, stage, viewport, base);
             list.commands.extend(more);
             overlay_cpu = Some(t.elapsed());

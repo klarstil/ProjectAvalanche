@@ -89,10 +89,10 @@ fn a_bitmap_covers_only_when_every_texel_is_opaque() {
     let mut rgba = vec![255u8; 4 * 4 * 4];
     lib.add_image_movie("opaque.png", ImageData { width: 4, height: 4, rgba: rgba.clone(), source: "o".into() })
         .unwrap();
-    let opaque = lib.images().len() - 1;
+    let opaque = lib.images_len() - 1;
     rgba[4 * 5 + 3] = 254;
     lib.add_image_movie("hole.png", ImageData { width: 4, height: 4, rgba, source: "h".into() }).unwrap();
-    let hole = lib.images().len() - 1;
+    let hole = lib.images_len() - 1;
     let bitmap = |image: ImageId, r: [u32; 4]| Paint::Bitmap {
         bitmap: BitmapDef { image, rect: r, size: [r[2] - r[0], r[3] - r[1]] },
         matrix: Mat2d::IDENTITY,

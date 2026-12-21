@@ -18,7 +18,8 @@ pub use load::{
 pub use resolve::{Fallback, Found, Sampling, Want, fit, resolve, resolve_in};
 pub use settings::{FolderSettings, TextureSettings};
 
-use std::sync::OnceLock;
+use std::sync::Once;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::hash::ContentHash;
 
@@ -246,15 +247,66 @@ pub const TVOS_CAP_SIDE: u32 = 512;
 const MIN_CAP_SIDE: u32 = 16;
 const MAX_CAP_SIDE: u32 = 4096;
 
+/// The runtime cap: 0 means off, otherwise the active maximum side.
+static CAP_INIT: Once = Once::new();
+static CAP_SIDE: AtomicU32 = AtomicU32::new(0);
+
+fn ensure_cap() {
+    CAP_INIT.call_once(|| {
+        let default = cfg!(target_os = "tvos").then_some(TVOS_CAP_SIDE);
+        let raw = std::env::var("SSX_TEXTURE_CAP").ok();
+        CAP_SIDE.store(encode_cap(parse_cap(raw.as_deref(), default)), Ordering::Release);
+    });
+}
+
+fn encode_cap(side: Option<u32>) -> u32 {
+    side.unwrap_or(0)
+}
+
+fn decode_cap(raw: u32) -> Option<u32> {
+    (raw != 0).then_some(raw)
+}
+
+fn tightened(current: Option<u32>, side: u32) -> Option<u32> {
+    let side = side.clamp(MIN_CAP_SIDE, MAX_CAP_SIDE);
+    current.map(|c| c.min(side))
+}
+
 /// The maximum texture side decoded for the GPU, or `None` to keep every size. `SSX_TEXTURE_CAP=<side>` sets it
 /// (16 to 4096); `off`, `0` or `false` disables it; the tvOS build defaults to [`TVOS_CAP_SIDE`], the desktop to none.
 pub fn cap_side() -> Option<u32> {
-    static CAP: OnceLock<Option<u32>> = OnceLock::new();
-    *CAP.get_or_init(|| {
-        let default = cfg!(target_os = "tvos").then_some(TVOS_CAP_SIDE);
-        let raw = std::env::var("SSX_TEXTURE_CAP").ok();
-        parse_cap(raw.as_deref(), default)
-    })
+    ensure_cap();
+    decode_cap(CAP_SIDE.load(Ordering::Acquire))
+}
+
+/// Sets the active cap (`None` disables it) and returns the cap in force. For tests and tools; a memory warning uses
+/// [`tighten_cap`].
+pub fn set_cap_side(side: Option<u32>) -> Option<u32> {
+    ensure_cap();
+    let side = side.map(|s| s.clamp(MIN_CAP_SIDE, MAX_CAP_SIDE));
+    CAP_SIDE.store(encode_cap(side), Ordering::Release);
+    side
+}
+
+/// Lowers the active cap to at most `side` (16 to 4096); never raises it and never re-enables an explicitly disabled
+/// cap. Lock-free, so the memory-warning hook can call it before the next frame. Returns the cap in force.
+pub fn tighten_cap(side: u32) -> Option<u32> {
+    ensure_cap();
+    let side = side.clamp(MIN_CAP_SIDE, MAX_CAP_SIDE);
+    let mut current = CAP_SIDE.load(Ordering::Acquire);
+    loop {
+        let next = match tightened(decode_cap(current), side) {
+            Some(next) => encode_cap(Some(next)),
+            None => return None,
+        };
+        if next == current {
+            return decode_cap(current);
+        }
+        match CAP_SIDE.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(next),
+            Err(actual) => current = actual,
+        }
+    }
 }
 
 fn parse_cap(raw: Option<&str>, default: Option<u32>) -> Option<u32> {

@@ -6,10 +6,12 @@ pub(crate) mod render;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
 use anyhow::{Context, Result};
-use bevy::prelude::{App, Last, Plugin, Res, ResMut, Resource, SystemSet, Time, error, info};
+use bevy::ecs::schedule::IntoScheduleConfigs;
+use bevy::prelude::{App, Last, MessageReader, Plugin, Res, ResMut, Resource, SystemSet, Time, error, info};
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use ssx_assets::career::globe::GlobeData;
@@ -37,7 +39,7 @@ impl Plugin for GlobePlugin {
         .init_resource::<GlobeHooks>()
         .init_resource::<MidgroundLoad>()
         .init_resource::<PostCache>()
-        .add_systems(Last, (load_midground, update_post, follow_hooks));
+        .add_systems(Last, (load_midground, update_post, follow_hooks, respond_memory_warning).chain());
         render::build(app);
     }
 }
@@ -108,6 +110,8 @@ fn follow_hooks(
 #[extract_app(RenderApp)]
 pub struct GlobeView {
     pub assets: Option<Arc<GlobeAssets>>,
+    /// What [`GlobeView::assets`] is rebuilt from when a memory warning released it off the globe.
+    pub assets_source: Option<(PathBuf, Arc<GlobeData>)>,
     pub frame: Option<GlobeFrame>,
     pub raw_scale: Option<f32>,
     pub midground: Option<Arc<MidgroundAssets>>,
@@ -169,15 +173,48 @@ fn update_post(mut view: ResMut<GlobeView>, mut cache: ResMut<PostCache>, time: 
 
 #[derive(Resource, Default)]
 struct MidgroundLoad {
-    pending: Option<(u32, std::sync::Mutex<Receiver<anyhow::Result<MidgroundAssets>>>)>,
+    pending: Option<(u32, std::sync::Mutex<Receiver<anyhow::Result<MidgroundAssets>>>, Arc<AtomicBool>)>,
+}
+
+impl MidgroundLoad {
+    /// Cancels a pending mid-ground load (the worker stops at its next mesh or texture).
+    fn clear(&mut self) {
+        if let Some((_, _, cancel)) = self.pending.take() {
+            cancel.store(true, Ordering::Release);
+        }
+    }
 }
 
 fn load_midground(mut view: ResMut<GlobeView>, mut load: ResMut<MidgroundLoad>) {
+    // A memory warning released the globe's assets in a level; rebuild them when the globe shows again.
+    if view.assets.is_none()
+        && view.frame.is_some()
+        && let Some((root, data)) = view.assets_source.clone()
+    {
+        view.assets_source = None;
+        match GlobeAssets::load(&root, &data) {
+            Ok(a) => {
+                info!("globe assets: restored lazily ({})", a.texture_line());
+                view.assets = Some(Arc::new(a));
+            }
+            Err(e) => error!("globe assets: could not be restored: {e:#}"),
+        }
+    }
     let want = view.frame.as_ref().map_or(0, |f| f.midground_range);
-    if let Some((range, rx)) = load.pending.as_ref() {
+    if want == 0 {
+        if let Some(m) = view.midground.take() {
+            info!(
+                "globe: the mid-ground released (not on the globe; {:.1} MiB)",
+                m.resident_bytes() as f64 / 1048576.0
+            );
+        }
+        load.clear();
+        return;
+    }
+    if let Some((range, rx, cancel)) = load.pending.as_ref() {
         let got = rx.lock().ok().and_then(|r| r.try_recv().ok());
         if let Some(r) = got {
-            let range = *range;
+            let (range, cancel) = (*range, cancel.clone());
             load.pending = None;
             match r {
                 Ok(m) => {
@@ -187,7 +224,9 @@ fn load_midground(mut view: ResMut<GlobeView>, mut load: ResMut<MidgroundLoad>) 
                         .flat_map(|p| &p.textures)
                         .chain(m.waves.iter().flat_map(|w| &w.textures))
                         .collect();
-                    let bytes = midground::texture_bytes(textures.iter().map(|t| (&t.levels[..], t.blocks.as_ref())));
+                    let bytes = midground::texture_bytes(
+                        textures.iter().map(|t| (t.levels.iter().map(Vec::len).sum(), t.blocks.as_ref())),
+                    );
                     info!(
                         "globe: the mid-ground of range {range:#x} loaded ({} meshes, {} wave meshes; {})",
                         m.parts.len(),
@@ -196,20 +235,50 @@ fn load_midground(mut view: ResMut<GlobeView>, mut load: ResMut<MidgroundLoad>) 
                     );
                     view.midground = Some(Arc::new(m));
                 }
+                Err(_) if cancel.load(Ordering::Acquire) => {}
                 Err(e) => error!("globe: the mid-ground of range {range:#x}: {e:#}"),
             }
         }
         return;
     }
-    if want == 0 || view.midground.as_ref().is_some_and(|m| m.range == want) {
+    if view.midground.as_ref().is_some_and(|m| m.range == want) {
         return;
     }
     let Some(assets) = view.assets.clone() else { return };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(MidgroundAssets::load(&assets.big_root, &assets.data, want));
+        let _ = tx.send(MidgroundAssets::load_cancellable(&assets.big_root, &assets.data, want, Some(&stop)));
     });
-    load.pending = Some((want, std::sync::Mutex::new(rx)));
+    load.pending = Some((want, std::sync::Mutex::new(rx), cancel));
+}
+
+/// A memory warning: off the globe (in a level) release the mid-ground, the pending load, the globe's assets (they
+/// rebuild from `big_root` + `GlobeData` when the globe shows again) and the post cache.
+fn respond_memory_warning(
+    mut warnings: MessageReader<crate::memory::MemoryWarning>,
+    mut view: ResMut<GlobeView>,
+    mut load: ResMut<MidgroundLoad>,
+    mut cache: ResMut<PostCache>,
+) {
+    if warnings.read().count() == 0 || view.frame.is_some() {
+        return;
+    }
+    let mut freed = 0u64;
+    if let Some(m) = view.midground.take() {
+        freed += m.resident_bytes() as u64;
+    }
+    load.clear();
+    if let Some(assets) = view.assets.take() {
+        freed += assets.resident_bytes() as u64;
+        view.assets_source = Some((assets.big_root.clone(), assets.data.clone()));
+    }
+    freed += cache.lut.len() as u64;
+    cache.lut = Arc::new(Vec::new());
+    cache.cubes = None;
+    view.post = None;
+    info!("memory: globe released {:.1} MiB (mid-ground, assets, post cache)", freed as f64 / 1048576.0);
 }
 
 #[derive(Clone, Debug, Default)]
@@ -260,15 +329,24 @@ impl GlobeAssets {
 
     pub fn texture_line(&self) -> String {
         let singles = [&self.diffuse, &self.relief, &self.frost, &self.background];
-        let one: Vec<Vec<Vec<u8>>> = singles.iter().map(|t| vec![t.rgba.clone()]).collect();
         let mips = self.sky_textures.values().chain(self.particle_textures.values());
-        let all: Vec<(&[Vec<u8>], Option<&Blocks>)> = one
+        let all: Vec<(usize, Option<&Blocks>)> = singles
             .iter()
-            .zip(singles)
-            .map(|(l, t)| (&l[..], t.blocks.as_ref()))
-            .chain(mips.map(|t| (&t.levels[..], t.blocks.as_ref())))
+            .map(|t| (t.rgba.len(), t.blocks.as_ref()))
+            .chain(mips.map(|t| (t.levels.iter().map(Vec::len).sum(), t.blocks.as_ref())))
             .collect();
         midground::bytes_line(all.len(), midground::texture_bytes(all))
+    }
+
+    pub fn resident_bytes(&self) -> usize {
+        let texture_bytes = |t: &GlobeTexture| {
+            t.rgba.len() + t.blocks.as_ref().map_or(0, |b| b.levels.iter().map(Vec::len).sum::<usize>())
+        };
+        let mesh = |m: &GlobeMesh| m.positions.len() * 12 + m.uvs.len() * 8 + m.indices.len() * 4;
+        [&self.diffuse, &self.relief, &self.frost, &self.background].iter().map(|t| texture_bytes(t)).sum::<usize>()
+            + mesh(&self.earth)
+            + mesh(&self.halo)
+            + self.sky_textures.values().chain(self.particle_textures.values()).map(midground::mip_bytes).sum::<usize>()
     }
 }
 

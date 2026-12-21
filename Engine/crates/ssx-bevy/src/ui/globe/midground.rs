@@ -1,6 +1,7 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use ssx_assets::career::globe::GlobeData;
 use ssx_assets::texture_slots::{FE_MIDGROUND_EFFECT, FE_MIDGROUND_TEXTURES, FE_WAVE_EFFECT, FE_WAVE_TEXTURES};
 use ssx_assets::vault_db::Material;
@@ -104,10 +105,9 @@ pub(super) fn mip_texture(big_root: &Path, rel: &str) -> Result<MipTexture> {
     texture_by_id(big_root, &id, false)
 }
 
-pub fn texture_bytes<'a>(textures: impl IntoIterator<Item = (&'a [Vec<u8>], Option<&'a Blocks>)>) -> [usize; 4] {
+pub fn texture_bytes<'a>(textures: impl IntoIterator<Item = (usize, Option<&'a Blocks>)>) -> [usize; 4] {
     let mut out = [0; 4];
-    for (rgba, blocks) in textures {
-        let all: usize = rgba.iter().map(Vec::len).sum();
+    for (all, blocks) in textures {
         out[3] += all;
         match blocks {
             Some(b) => {
@@ -118,6 +118,11 @@ pub fn texture_bytes<'a>(textures: impl IntoIterator<Item = (&'a [Vec<u8>], Opti
         }
     }
     out
+}
+
+pub(super) fn mip_bytes(t: &MipTexture) -> usize {
+    t.levels.iter().map(Vec::len).sum::<usize>()
+        + t.blocks.as_ref().map_or(0, |b| b.levels.iter().map(Vec::len).sum::<usize>())
 }
 
 pub fn bytes_line(n: usize, [k, bc, rgba, all]: [usize; 4]) -> String {
@@ -136,9 +141,17 @@ pub fn bytes_line(n: usize, [k, bc, rgba, all]: [usize; 4]) -> String {
 
 impl MidgroundAssets {
     pub fn load(big_root: &Path, data: &GlobeData, range: u32) -> Result<Self> {
+        Self::load_cancellable(big_root, data, range, None)
+    }
+
+    pub fn load_cancellable(big_root: &Path, data: &GlobeData, range: u32, stop: Option<&AtomicBool>) -> Result<Self> {
+        let stopped = || stop.is_some_and(|s| s.load(Ordering::Acquire));
         let meshes = data.midground_meshes.get(&range).with_context(|| format!("range {range:#x}: no mid-ground"))?;
         let mut parts = Vec::new();
         for m in meshes.iter().filter(|m| m.material.effect.as_deref() == Some(FE_MIDGROUND_EFFECT)) {
+            if stopped() {
+                bail!("cancelled");
+            }
             let o = crate::render::sky::midground::static_mesh(big_root, &m.geometry)?;
             let n = o.positions.len();
             let mesh = MidgroundMesh {
@@ -159,6 +172,9 @@ impl MidgroundAssets {
         }
         let mut waves = Vec::new();
         for m in meshes.iter().filter(|m| m.material.effect.as_deref() == Some(FE_WAVE_EFFECT)) {
+            if stopped() {
+                bail!("cancelled");
+            }
             let o = crate::render::sky::midground::static_mesh(big_root, &m.geometry)?;
             let n = o.positions.len();
             let colours = o.colours.clone().unwrap_or_else(|| vec![[255; 4]; n]);
@@ -179,6 +195,19 @@ impl MidgroundAssets {
             waves.push(WavePart { mesh, colours, material: m.material.clone(), textures });
         }
         Ok(MidgroundAssets { range, parts, waves })
+    }
+
+    pub fn resident_bytes(&self) -> usize {
+        let mesh = |m: &MidgroundMesh| {
+            m.positions.len() * 12
+                + m.normals.len() * 12
+                + m.tangents.len() * 12
+                + m.uvs.len() * 8
+                + m.indices.len() * 4
+        };
+        let textures = |t: &[MipTexture]| t.iter().map(mip_bytes).sum::<usize>();
+        self.parts.iter().map(|p| mesh(&p.mesh) + textures(&p.textures)).sum::<usize>()
+            + self.waves.iter().map(|w| mesh(&w.mesh) + textures(&w.textures) + w.colours.len() * 4).sum::<usize>()
     }
 }
 
