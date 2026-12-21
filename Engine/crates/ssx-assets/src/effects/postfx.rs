@@ -366,7 +366,7 @@ pub fn check_base_cube(big_root: &Path) -> Result<(usize, usize)> {
     let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let xpr = XprFile::parse(&data)?;
     let res = xpr.resources.first().context("no resource")?;
-    let levels = crate::texture::decode_resource(&data, &xpr, res, false, crate::texture::DxnExport::Raw)?;
+    let levels = crate::texture::decode_resource(&data, &xpr, res, false, crate::texture::DxnExport::Raw, None)?;
     let img = &levels.first().context("no level")?.image;
     if (img.width as usize, img.height as usize) != (CUBE_SIZE * CUBE_SIZE, CUBE_SIZE) {
         bail!("base cube decodes to {}x{}, expected a 1024x32 strip", img.width, img.height);

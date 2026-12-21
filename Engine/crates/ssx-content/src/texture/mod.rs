@@ -14,6 +14,8 @@ pub use load::{FORMATS, TextureProbe, decode_file, image_size, probe_file};
 pub use resolve::{Fallback, Found, Sampling, Want, fit, resolve, resolve_in};
 pub use settings::{FolderSettings, TextureSettings};
 
+use std::sync::OnceLock;
+
 use crate::hash::ContentHash;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -178,6 +180,69 @@ pub fn chain_bytes(width: u32, height: u32) -> u64 {
 
 pub fn chain_len(width: u32, height: u32) -> u32 {
     32 - width.max(height).max(1).leading_zeros()
+}
+
+/// The side the tvOS build caps decoded textures at: its GPU reports no BC support, so the disc's textures arrive as
+/// RGBA8 (four times the block data) and one level's upload (339 MiB for a tutorial on the device) crossed the system's
+/// about 2 GiB memory limit. Skipping the top mips to a side of at most 512 saves 4× on a 1024 texture and 16× on a
+/// 2048 one.
+pub const TVOS_CAP_SIDE: u32 = 512;
+
+const MIN_CAP_SIDE: u32 = 16;
+const MAX_CAP_SIDE: u32 = 4096;
+
+/// The maximum texture side decoded for the GPU, or `None` to keep every size. `SSX_TEXTURE_CAP=<side>` sets it
+/// (16 to 4096); `off`, `0` or `false` disables it; the tvOS build defaults to [`TVOS_CAP_SIDE`], the desktop to none.
+pub fn cap_side() -> Option<u32> {
+    static CAP: OnceLock<Option<u32>> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let default = cfg!(target_os = "tvos").then_some(TVOS_CAP_SIDE);
+        let raw = std::env::var("SSX_TEXTURE_CAP").ok();
+        parse_cap(raw.as_deref(), default)
+    })
+}
+
+fn parse_cap(raw: Option<&str>, default: Option<u32>) -> Option<u32> {
+    match raw.map(str::trim) {
+        Some(s) if matches!(s.to_ascii_lowercase().as_str(), "off" | "0" | "false") => None,
+        Some(s) => match s.parse::<u32>() {
+            Ok(n) if (MIN_CAP_SIDE..=MAX_CAP_SIDE).contains(&n) => Some(n),
+            _ => {
+                ssx_core::eprintln!(
+                    "warning: SSX_TEXTURE_CAP {s:?}: a texture side from {MIN_CAP_SIDE} to {MAX_CAP_SIDE}, or off; \
+                     using {default:?}"
+                );
+                default
+            }
+        },
+        None => default,
+    }
+}
+
+/// How many leading (larger than `cap`) levels a chain has. `None` or a chain whose base already fits: 0; a chain with
+/// no level at or under the cap: 0 (all of it is kept).
+pub fn cap_skip(sizes: impl IntoIterator<Item = (u32, u32)>, cap: Option<u32>) -> usize {
+    let Some(cap) = cap else { return 0 };
+    sizes.into_iter().position(|(w, h)| w.max(h) <= cap).unwrap_or(0)
+}
+
+/// Drops the levels larger than `cap` from a decoded chain in place, keeping `blocks` aligned with `levels`. Returns the
+/// number of levels dropped (0 when nothing changed).
+pub fn trim_to_cap(levels: &mut Vec<Level>, blocks: &mut Option<BlockChain>, cap: Option<u32>) -> usize {
+    let start = cap_skip(levels.iter().map(|l| (l.width, l.height)), cap);
+    if start == 0 {
+        return 0;
+    }
+    let total = levels.len();
+    levels.drain(..start);
+    if let Some(chain) = blocks.as_mut() {
+        if chain.levels.len() == total {
+            chain.levels.drain(..start);
+        } else {
+            *blocks = None;
+        }
+    }
+    start
 }
 
 #[cfg(test)]

@@ -245,3 +245,45 @@ fn headers_are_measured_before_decoding() {
     let over = Limits { max_file_bytes: 100, ..Limits::default() };
     assert!(probe_file("h.png", 101, &mut { never }, &over).unwrap_err().to_string().contains("over the texture file"));
 }
+
+#[test]
+fn caps_skip_levels_and_keep_blocks_aligned() {
+    let level = |w, h| Level { width: w, height: h, images: vec![vec![0; (w * h * 4) as usize]] };
+    let sizes = [(8, 8), (4, 4), (2, 2), (1, 1)];
+    assert_eq!(cap_skip([(8, 8), (4, 4), (2, 2)].into_iter(), None), 0);
+    assert_eq!(cap_skip([(8, 8), (4, 4), (2, 2)].into_iter(), Some(4)), 1);
+    assert_eq!(cap_skip([(8, 8), (4, 4)].into_iter(), Some(2)), 0);
+    assert_eq!(cap_skip([(2, 2), (1, 1)].into_iter(), Some(4)), 0);
+
+    let mut levels: Vec<Level> = sizes.iter().map(|&(w, h)| level(w, h)).collect();
+    let block_levels = |sizes: &[(u32, u32)]| {
+        sizes.iter().map(|&(w, h)| BlockLevel { width: w, height: h, data: vec![0; 8] }).collect::<Vec<_>>()
+    };
+    let mut blocks = Some(BlockChain { format: BlockFormat::Bc1, levels: block_levels(&sizes) });
+    assert_eq!(trim_to_cap(&mut levels, &mut blocks, Some(2)), 2);
+    assert_eq!(levels.iter().map(|l| l.width).collect::<Vec<_>>(), [2, 1]);
+    let chain = blocks.unwrap();
+    assert_eq!(chain.levels.iter().map(|l| l.width).collect::<Vec<_>>(), [2, 1]);
+
+    let mut levels: Vec<Level> = sizes.iter().map(|&(w, h)| level(w, h)).collect();
+    let mut blocks = Some(BlockChain { format: BlockFormat::Bc1, levels: block_levels(&sizes[..1]) });
+    assert_eq!(trim_to_cap(&mut levels, &mut blocks, Some(2)), 2);
+    assert!(blocks.is_none(), "mismatched blocks are dropped, not left misaligned");
+
+    let mut levels: Vec<Level> = sizes.iter().map(|&(w, h)| level(w, h)).collect();
+    let mut blocks = None;
+    assert_eq!(trim_to_cap(&mut levels, &mut blocks, None), 0);
+    assert_eq!(levels.len(), 4);
+}
+
+#[test]
+fn the_cap_setting_parses_off_and_a_side() {
+    assert_eq!(parse_cap(None, Some(TVOS_CAP_SIDE)), Some(TVOS_CAP_SIDE));
+    assert_eq!(parse_cap(None, None), None);
+    assert_eq!(parse_cap(Some("off"), Some(512)), None);
+    assert_eq!(parse_cap(Some("0"), Some(512)), None);
+    assert_eq!(parse_cap(Some("false"), Some(512)), None);
+    assert_eq!(parse_cap(Some(" 1024 "), Some(512)), Some(1024));
+    assert_eq!(parse_cap(Some("4"), Some(512)), Some(512));
+    assert_eq!(parse_cap(Some("bogus"), None), None);
+}

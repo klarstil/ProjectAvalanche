@@ -211,8 +211,9 @@ fn block_format(f: TextureFormat) -> Option<BlockFormat> {
 pub fn decode_xpr(data: &[u8], name: &str) -> Result<Texture> {
     let xpr = XprFile::parse(data).with_context(|| format!("parsing {name}"))?;
     let res = xpr.resources.first().with_context(|| format!("{name}: no resource"))?;
-    let decoded =
-        texture::decode_resource(data, &xpr, res, true, DxnExport::Raw).with_context(|| format!("decoding {name}"))?;
+    let cap = ssx_content::texture::cap_side();
+    let decoded = texture::decode_resource(data, &xpr, res, true, DxnExport::Raw, cap)
+        .with_context(|| format!("decoding {name}"))?;
     if let Some(volume) = res.fetch.linear_volume() {
         let strip = decoded.into_iter().next().with_context(|| format!("{name}: no volume"))?.image;
         let (w, h, d) = (volume.width as usize, volume.height as usize, volume.depth as usize);
@@ -236,7 +237,7 @@ pub fn decode_xpr(data: &[u8], name: &str) -> Result<Texture> {
         }
         levels.push(Level { width, height, images: faces.into_iter().map(|(_, i)| i.rgba).collect() });
     }
-    let blocks = texture::resource_blocks(data, &xpr, res).with_context(|| format!("blocks of {name}"))?.and_then(
+    let blocks = texture::resource_blocks(data, &xpr, res, cap).with_context(|| format!("blocks of {name}"))?.and_then(
         |(format, levels)| {
             let format = block_format(format)?;
             let levels =

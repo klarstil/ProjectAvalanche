@@ -110,6 +110,7 @@ pub fn decode_resource(
     res: &XprResource,
     all_mips: bool,
     dxn: DxnExport,
+    cap: Option<u32>,
 ) -> Result<Vec<TextureLevel>> {
     let fetch = &res.fetch;
     let mut memory = xpr.data(file).to_vec();
@@ -136,7 +137,13 @@ pub fn decode_resource(
         bail!("{}: {:?} textures are not decoded", res.name, fetch.dimension);
     };
     let mut out = Vec::new();
-    for placement in surface.levels().iter().take(if all_mips { usize::MAX } else { 1 }) {
+    let placements = surface.levels();
+    let (skip, take) = if all_mips {
+        (ssx_content::texture::cap_skip(placements.iter().map(|p| (p.width, p.height)), cap), usize::MAX)
+    } else {
+        (0, 1)
+    };
+    for placement in placements.iter().skip(skip).take(take) {
         let start = if placement.level == 0 { fetch.base_address } else { fetch.mip_address } as usize;
         let region = memory.get(start..).context("texture address past the data section")?;
         for face in 0..surface.array_size {
@@ -162,6 +169,7 @@ pub fn resource_blocks(
     file: &[u8],
     xpr: &XprFile,
     res: &XprResource,
+    cap: Option<u32>,
 ) -> Result<Option<(TextureFormat, Vec<BlockLevel>)>> {
     let fetch = &res.fetch;
     let identity = [Swizzle::X, Swizzle::Y, Swizzle::Z, Swizzle::W];
@@ -177,7 +185,9 @@ pub fn resource_blocks(
     let mut memory = xpr.data(file).to_vec();
     fetch.endian.apply(&mut memory);
     let mut out = Vec::new();
-    for placement in surface.levels() {
+    let placements = surface.levels();
+    let skip = ssx_content::texture::cap_skip(placements.iter().map(|p| (p.width, p.height)), cap);
+    for placement in placements.iter().skip(skip) {
         let start = if placement.level == 0 { fetch.base_address } else { fetch.mip_address } as usize;
         let region = memory.get(start..).context("texture address past the data section")?;
         let blocks = surface
@@ -252,7 +262,7 @@ mod tests {
         file.extend(memory);
 
         let xpr = XprFile::parse(&file).unwrap();
-        let levels = decode_resource(&file, &xpr, &xpr.resources[0], true, DxnExport::Raw).unwrap();
+        let levels = decode_resource(&file, &xpr, &xpr.resources[0], true, DxnExport::Raw, None).unwrap();
         assert_eq!(levels.len(), 1);
         let image = &levels[0].image;
         assert_eq!((image.width, image.height), (32, 32));

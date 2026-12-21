@@ -681,6 +681,9 @@ impl GameContent {
     }
 
     fn with_blocks(&self, id: &ContentId, want: &Want, device_bc: bool, mut found: Found) -> Result<Found, LoadError> {
+        if !device_bc {
+            found.texture.blocks = None;
+        }
         if found.layer == Layer::Base || !device_bc || found.texture.shape != Shape::Plane {
             return Ok(found);
         }

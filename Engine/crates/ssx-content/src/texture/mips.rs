@@ -54,6 +54,19 @@ pub fn build_chain(level0: Level) -> Vec<Level> {
     levels
 }
 
+/// [`build_chain`] from the first level at most `cap` on either side: larger levels are reduced and dropped as they are
+/// made, so they never stay in memory (`texture::cap_side`).
+pub fn build_chain_capped(mut level0: Level, cap: Option<u32>) -> Vec<Level> {
+    if let Some(cap) = cap {
+        while level0.width.max(level0.height) > cap && (level0.width > 1 || level0.height > 1) {
+            let (w, h) = ((level0.width / 2).max(1), (level0.height / 2).max(1));
+            let images = level0.images.iter().map(|i| reduce(i, level0.width, level0.height, w, h)).collect();
+            level0 = Level { width: w, height: h, images };
+        }
+    }
+    build_chain(level0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +110,18 @@ mod tests {
         let shapes: Vec<_> = chain.iter().map(|l| (l.width, l.height, l.images.len())).collect();
         assert_eq!(shapes, [(8, 2, 6), (4, 1, 6), (2, 1, 6), (1, 1, 6)]);
         assert!(chain.iter().all(|l| l.images.iter().all(|i| i.iter().all(|&v| v == 200))));
+    }
+
+    #[test]
+    fn a_capped_chain_starts_at_the_cap() {
+        let l0 = Level { width: 8, height: 4, images: vec![vec![200; 8 * 4 * 4]] };
+        let chain = build_chain_capped(l0, Some(2));
+        let shapes: Vec<_> = chain.iter().map(|l| (l.width, l.height)).collect();
+        assert_eq!(shapes, [(2, 1), (1, 1)]);
+        assert!(chain.iter().all(|l| l.images[0].iter().all(|&v| v == 200)));
+        let uncapped = build_chain_capped(Level { width: 8, height: 2, images: vec![vec![0; 64]] }, None);
+        assert_eq!(uncapped.len(), 4);
+        let already_fits = build_chain_capped(Level { width: 4, height: 2, images: vec![vec![7; 32]] }, Some(4));
+        assert_eq!(already_fits.iter().map(|l| l.width).collect::<Vec<_>>(), [4, 2, 1]);
     }
 }

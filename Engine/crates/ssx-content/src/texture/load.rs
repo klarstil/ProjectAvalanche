@@ -105,14 +105,16 @@ pub fn decode_file(
             (t[2], t[3]) = (0, 255);
         }
     }
+    let cap = super::cap_side();
     if levels.len() == 1
         && let Some(level0) = levels.pop()
     {
-        levels = mips::build_chain(level0);
+        levels = mips::build_chain_capped(level0, cap);
         if levels.len() > 1 {
             blocks = None;
         }
     }
+    super::trim_to_cap(&mut levels, &mut blocks, cap);
     // TODO(guess): a mod's colour values are kept as stored, sRGB-encoded or not (no colour profile, gamma or sRGB
     // flag is applied), as the game keeps its texels raw and squares colours in its shaders; the disc's UI and splash
     // textures shown raw look as authored, so the disc stores display-encoded colours as an author's image does;

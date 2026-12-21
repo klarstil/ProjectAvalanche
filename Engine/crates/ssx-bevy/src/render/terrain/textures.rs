@@ -44,6 +44,10 @@ pub(crate) fn block_textures() -> bool {
     !off && BLOCK_TEXTURES.load(Ordering::Relaxed)
 }
 
+fn kept_blocks(blocks: Option<BlockChain>) -> Option<BlockChain> {
+    if block_textures() { blocks } else { None }
+}
+
 pub fn init_block_textures(app: &mut bevy::app::App) {
     let bc = app
         .world()
@@ -55,9 +59,11 @@ pub fn init_block_textures(app: &mut bevy::app::App) {
         use bevy::ecs::schedule::IntoScheduleConfigs;
         app.add_systems(bevy::app::PostUpdate, decode_blocks.after(bevy::asset::AssetEventSystems));
     }
+    let cap = ssx_content::texture::cap_side();
     bevy::log::info!(
-        "textures: {}",
-        if block_textures() { "the disc's BC blocks on the GPU" } else { "decoded to RGBA8" }
+        "textures: {}{}",
+        if block_textures() { "the disc's BC blocks on the GPU" } else { "decoded to RGBA8" },
+        cap.map_or_else(String::new, |side| format!(", mip-capped to {side} px"))
     );
 }
 
@@ -167,7 +173,7 @@ pub fn load_chain(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipCha
         })
         .collect();
     ensure!(!levels.is_empty(), "{id}: no levels");
-    Ok(MipChain { levels, blocks: t.blocks, origin: Some((id.clone(), found.layer)) })
+    Ok(MipChain { levels, blocks: kept_blocks(t.blocks), origin: Some((id.clone(), found.layer)) })
 }
 
 pub fn model_image_chain(
@@ -188,7 +194,7 @@ pub fn model_image_chain(
         })
         .collect();
     ensure!(!levels.is_empty(), "{model} image {image}: no levels");
-    Ok(MipChain { levels, blocks: t.blocks, origin: Some((model.clone(), found.layer)) })
+    Ok(MipChain { levels, blocks: kept_blocks(t.blocks), origin: Some((model.clone(), found.layer)) })
 }
 
 pub fn rgba_chain(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipChain> {
@@ -203,7 +209,7 @@ pub fn rgba_chain(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipCha
         })
         .collect();
     ensure!(!levels.is_empty(), "{id}: no levels");
-    Ok(MipChain { levels, blocks: t.blocks, origin: Some((id.clone(), found.layer)) })
+    Ok(MipChain { levels, blocks: kept_blocks(t.blocks), origin: Some((id.clone(), found.layer)) })
 }
 
 pub fn decode_all(
@@ -249,7 +255,7 @@ pub fn fit_layers(big_root: &Path, layers: &[&MipChain], want: &Want) -> Vec<Opt
                             l.images.into_iter().next().map(|rgba| texture::Image { width, height, rgba })
                         })
                         .collect();
-                    Some(MipChain { levels, blocks: found.texture.blocks, origin: Some((id, Layer::Base)) })
+                    Some(MipChain { levels, blocks: kept_blocks(found.texture.blocks), origin: Some((id, Layer::Base)) })
                 }
                 Err(e) => {
                     warn!("content: {id}: the disc's texture for its array: {e}");
@@ -289,7 +295,7 @@ pub fn origin_chain(big_root: &Path, id: &ContentId, origin: &Origin, want: &Wan
         })
         .collect();
     ensure!(!levels.is_empty(), "{id}: no levels");
-    Ok(MipChain { levels, blocks: t.blocks, origin: Some((id.clone(), found.layer)) })
+    Ok(MipChain { levels, blocks: kept_blocks(t.blocks), origin: Some((id.clone(), found.layer)) })
 }
 
 pub fn source_recipe(
