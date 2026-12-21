@@ -31,6 +31,16 @@ impl BackdropMovie {
         Self { content, slot: fe_background_id(), state: State::Idle(None) }
     }
 
+    // PORT(choice): the tvOS Home button suspends the app. The shell drops any running backdrop movie here so its
+    // decode worker and its buffered packets/pictures are freed, instead of decoding (and holding memory) while the
+    // app is suspended. The next shown frame re-decides from the beginning — the same stop-and-restart the globe does
+    // when it is hidden.
+    pub(super) fn suspend(&mut self) {
+        if matches!(self.state, State::Deciding { .. } | State::Playing { .. }) {
+            self.state = State::Idle(None);
+        }
+    }
+
     // PORT(choice): a hidden slot movie (the sky drawn at a range, a level, a full-screen movie) stops and starts from
     // its beginning when the globe shows again, rather than pausing with its decoder's process held (the slot is the
     // port's own; the disc's backdrop is a still picture).

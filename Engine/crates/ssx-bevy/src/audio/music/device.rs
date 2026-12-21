@@ -253,6 +253,23 @@ impl AudioDevice {
         device
     }
 
+    // Project Avalanche tvOS patch: the Home button suspends the app. Dropping the cpal stream releases the audio
+    // device (tvOS interrupts the session itself, but this is explicit); with no device callbacks the mixer fills its
+    // lead and blocks. `resume` reopens the device on the way back.
+    pub fn suspend(&mut self) {
+        if self.stream.is_some() {
+            info!("audio: the output stopped (the app is suspended)");
+            self.stream = None;
+            self.retry_at = None;
+        }
+    }
+
+    pub fn resume(&mut self) {
+        if self.stream.is_none() {
+            self.open();
+        }
+    }
+
     fn capture_path(&self) -> Option<PathBuf> {
         let path = self.capture.clone()?;
         if self.opens == 0 {

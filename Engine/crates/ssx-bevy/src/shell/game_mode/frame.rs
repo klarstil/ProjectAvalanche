@@ -327,9 +327,20 @@ pub(super) fn shell_step(mut shell: ResMut<Shell>, mut ui: ResMut<GameUiRes>, mu
         .as_deref()
         .filter(|r| r.enabled)
         .map_or_else(|| f.windows.iter().next().map_or(Vec2::new(1280.0, 720.0), |w| w.size()), |r| r.size.as_vec2());
-    s.play_movie(&mut ui, movie_dt, window, &mut f.images, &mut f.sprites, &mut f.cameras, f.audio.as_deref_mut());
-    let backdrop_shown = s.movie.is_none() && f.globe.frame.as_ref().is_some_and(|g| g.visible);
-    f.globe.backdrop_movie = s.backdrop.frame(backdrop_shown, movie_dt, &mut f.images);
+    if s.suspended {
+        if let Ok((mut sprite, mut v)) = f.sprites.get_mut(s.movie_sprite) {
+            *v = Visibility::Hidden;
+            sprite.image = Handle::default();
+        }
+        if let Ok(mut c) = f.cameras.get_mut(s.movie_camera) {
+            c.is_active = false;
+        }
+        f.globe.backdrop_movie = None;
+    } else {
+        s.play_movie(&mut ui, movie_dt, window, &mut f.images, &mut f.sprites, &mut f.cameras, f.audio.as_deref_mut());
+        let backdrop_shown = s.movie.is_none() && f.globe.frame.as_ref().is_some_and(|g| g.visible);
+        f.globe.backdrop_movie = s.backdrop.frame(backdrop_shown, movie_dt, &mut f.images);
+    }
     if s.stage == Stage::Level
         && let (Some(l), Some(ride)) = (f.level.as_mut(), f.ride.as_deref())
     {

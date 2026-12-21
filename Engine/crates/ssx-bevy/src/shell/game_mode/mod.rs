@@ -394,6 +394,7 @@ struct Shell {
     live_away: Option<live::Away>,
     live_hub_at: f64,
     live_next_since: Option<f64>,
+    suspended: bool,
     #[cfg(feature = "net")]
     link: Option<ssx_ui::game::fe::ava::browser::ServerAddress>,
     #[cfg(feature = "net")]
@@ -611,7 +612,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     #[cfg(target_os = "tvos")]
     app.add_systems(Update, exit_on_app_exit);
     app.add_systems(Startup, report_gpu);
-    app.add_systems(Update, app_lifecycle);
+    app.add_systems(Update, app_lifecycle.before(shell_step));
     app.insert_resource(crate::shell::device_loss::ShellEndsOnRenderStop::default());
     if let Some(watch) = dev {
         app.add_plugins(crate::render::reload::ReloadPlugin { big_root: a.big_root.clone(), watch });
@@ -779,6 +780,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
             live_away: None,
             live_hub_at: 0.0,
             live_next_since: None,
+            suspended: false,
             #[cfg(feature = "net")]
             link: a.link.clone(),
             #[cfg(feature = "net")]
@@ -870,13 +872,33 @@ fn audio_values(list: &[(u16, i32)]) -> Vec<(u32, i32)> {
     list.iter().filter(|(id, _)| (0x21..=0x2A).contains(id)).map(|&(id, v)| (u32::from(id), v)).collect()
 }
 
+impl Shell {
+    /// Stop everything that would otherwise keep running while the app is suspended: drop the active movie (its
+    /// decoder threads and buffered pictures are freed) and stop the looping globe backdrop.
+    fn suspend(&mut self) {
+        if self.suspended {
+            return;
+        }
+        self.suspended = true;
+        self.movie = None;
+        self.backdrop.suspend();
+    }
+
+    fn resume(&mut self) {
+        self.suspended = false;
+    }
+}
+
 /// Project Avalanche tvOS patch: the Home button suspends the app. Bevy runs one last update before the suspension and
 /// none while it lasts, but the first update after the resume would advance the game by the time spent in the
 /// background (capped at the virtual clock's maximum delta). Pausing the virtual clock before the suspension makes the
-/// resume continue exactly where it was. tvOS interrupts the audio with the suspension itself, so nothing else stops.
+/// resume continue exactly where it was. The same hook drops running movies and releases the audio device so they do
+/// not decode (and hold memory) in the background; both come back on resume (movies restart from the beginning).
 fn app_lifecycle(
     mut events: MessageReader<bevy::window::WindowEvent>,
     mut time: ResMut<bevy::time::Time<bevy::time::Virtual>>,
+    mut shell: ResMut<Shell>,
+    mut device: Option<ResMut<crate::audio::music::device::AudioDevice>>,
 ) {
     for event in events.read() {
         let bevy::window::WindowEvent::AppLifecycle(lifecycle) = event else { continue };
@@ -886,11 +908,19 @@ fn app_lifecycle(
                     time.pause();
                     info!("shell: the app is suspended: the game's clock paused");
                 }
+                shell.suspend();
+                if let Some(d) = device.as_deref_mut() {
+                    d.suspend();
+                }
             }
             bevy::window::AppLifecycle::WillResume | bevy::window::AppLifecycle::Running => {
                 if time.is_paused() {
                     time.unpause();
                     info!("shell: the app resumed: the game's clock continues");
+                }
+                shell.resume();
+                if let Some(d) = device.as_deref_mut() {
+                    d.resume();
                 }
             }
             bevy::window::AppLifecycle::Idle => {}
