@@ -957,11 +957,46 @@ pub fn stats(world: &mut World) -> String {
     )
 }
 
-fn resident() -> String {
+#[cfg(target_os = "linux")]
+pub(crate) fn resident() -> String {
     let pages = std::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|s| s.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok()));
     pages.map_or_else(|| "-".into(), |p| format!("{:.0} MiB", (p * 4096) as f64 / (1024.0 * 1024.0)))
+}
+
+/// The process's physical footprint (what tvOS's about-2 GiB limit measures) and, while a limit applies, what is left.
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
+pub(crate) fn resident() -> String {
+    use mach2::kern_return::KERN_SUCCESS;
+    use mach2::message::mach_msg_type_number_t;
+    use mach2::task::task_info;
+    use mach2::task_info::{TASK_VM_INFO, task_vm_info};
+    use mach2::traps::mach_task_self;
+    use mach2::vm_types::natural_t;
+    let mut info = task_vm_info::default();
+    let mut count = (std::mem::size_of::<task_vm_info>() / std::mem::size_of::<natural_t>()) as mach_msg_type_number_t;
+    // SAFETY: the current task's port, and `info` is the `task_vm_info` the count describes; the kernel writes at most
+    // that many natural words into it.
+    let kr = unsafe { task_info(mach_task_self(), TASK_VM_INFO, (&mut info as *mut task_vm_info).cast(), &mut count) };
+    if kr != KERN_SUCCESS {
+        return "-".into();
+    }
+    let footprint = info.phys_footprint;
+    let left = info.limit_bytes_remaining;
+    let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+    if footprint == 0 {
+        "-".into()
+    } else if left > 0 && left != u64::MAX {
+        format!("{:.0} MiB ({:.0} MiB left)", mib(footprint), mib(left))
+    } else {
+        format!("{:.0} MiB", mib(footprint))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "tvos")))]
+pub(crate) fn resident() -> String {
+    "-".into()
 }
 
 // PORT(choice): a ride on an `exp_` ghost event whose racers did not load (`BotData::load` failed: the rig bundle or
@@ -1034,5 +1069,12 @@ mod tests {
     fn the_compute_pool_takes_every_cpu_but_one_at_most_four() {
         let threads = |cpus| super::compute_threads(cpus);
         assert_eq!([1, 2, 3, 4, 5, 6, 16, 64].map(threads), [1, 1, 2, 3, 4, 4, 4, 4]);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "tvos"))]
+    #[test]
+    fn resident_reads_the_apple_footprint() {
+        let r = super::resident();
+        assert!(r.ends_with(" MiB") || r.contains(" MiB ("), "{r}");
     }
 }

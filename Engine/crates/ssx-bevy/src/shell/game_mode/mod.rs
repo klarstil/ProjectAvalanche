@@ -403,8 +403,34 @@ struct Shell {
 
 const LAUNCH_BOOT_WAIT: f64 = 20.0;
 
+/// Times the boot from the top of `run` to the front end's first world, one stderr line per phase. The early phases
+/// (the mods, the DLC, the boot UI, the front end, the save, the globe, the front-end audio) run before the app's
+/// plugins build their tracing subscriber, so they use `ssx_core::eprintln!` rather than `info!`; the device console
+/// (`devicectl --console`) reads the process's stderr, which is how the bundler's `logs`/`logs --perf` pull them over
+/// the Device Hub.
+struct BootTimer {
+    start: Instant,
+    last: Instant,
+}
+
+impl BootTimer {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self { start: now, last: now }
+    }
+
+    fn mark(&mut self, phase: &str) {
+        let now = Instant::now();
+        let this = (now - self.last).as_secs_f64();
+        let total = (now - self.start).as_secs_f64();
+        self.last = now;
+        ssx_core::eprintln!("boot: {phase} {this:.3}s (cumulative {total:.3}s)");
+    }
+}
+
 pub fn run(mut a: GameArgs) -> Result<AppExit> {
     use ssx_ui::game::fe::host::parse_script;
+    let mut boot = BootTimer::new();
     let cpu_note = crate::shell::cpu::place_threads();
     if let Some(scene) = a.benchmark.clone() {
         benchmark::prepare(&mut a, &scene);
@@ -417,7 +443,9 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     let lang = Language::parse(&a.lang).with_context(|| format!("--lang {}", a.lang))?;
     let speech_lang = crate::audio::sfx_input::SpeechLanguage::of(Some(lang));
     let (mods, dev) = mount_mods(&a);
+    boot.mark("mods");
     let dlc = a.dlc_root.as_ref().map(|root| ssx_assets::content::GameContent::of(&a.big_root).mount_dlc(root));
+    boot.mark("dlc");
     let save_path = a.save.clone().unwrap_or_else(default_save_path);
     let tuner_note = match ssx_assets::content::tuner::load(a.tuner.as_deref(), Some(&save_path)) {
         Ok(Some(loaded)) => {
@@ -467,6 +495,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     };
     crate::render::fx_states::init(&a.big_root);
     let (mut game, mut scene) = boot_ui(&a.big_root, lang, a.classic_front_end, a.window.expected_display())?;
+    boot.mark("boot_ui");
     // PORT(choice): a PC start has no launch data (the Xbox's `XamLoaderGetLaunchData`, which 0x82366560 reads and the
     // UI table's start stores as `BOOT_SkipIntro` at 0x823820D4); the option stands in for the one byte the game's
     // restart after a sign-out hands itself (1, written at 0x82366F64: no boot movie, the start screen with its intro).
@@ -476,6 +505,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
         &a.big_root,
         Profile::new(),
     )?;
+    boot.mark("front_end");
     if let Some(s) = scene.state() {
         s.lib.decode_ahead(ssx_ui::game::fe::notify::ride_icons(&fe.rules));
     }
@@ -492,6 +522,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     let stat_names = std::sync::Arc::new(ssx_assets::career::save::modelled_stats(&schema));
     let (ghost_save, ghost_note) = ghosts::GhostSave::load(ghosts::ghosts_path(&save_path), &schema)?;
     let (save, mut profile, note) = SaveSlot::load(save_path, schema)?;
+    boot.mark("save");
     let mut notes = vec![cpu_note, note, ghost_note];
     notes.push(tuner_note);
     if a.boot_movie != ssx_assets::port_options::BootMovie::default() {
@@ -553,7 +584,9 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
             .inspect_err(|e| globe_note = Some(Err(format!("{e:#}"))))
             .ok()
     });
+    boot.mark("globe");
     let fe_audio_data = std::sync::Mutex::new(fe_audio::load(Some(&a.big_root)));
+    boot.mark("fe_audio");
     start_failure_hook();
     let mut app = App::new();
     let defaults = DefaultPlugins
@@ -789,6 +822,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
                 && (a.launch.is_some() || a.launch_map.is_some()),
         })
         .add_systems(Startup, move |world: &mut World| {
+            boot.mark("bevy");
             spawn_front_end_camera(world);
             let data = fe_audio_data.lock().ok().and_then(|mut d| d.take());
             fe_audio::start(world, data);
@@ -799,6 +833,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
             }
             let stats = level::stats(world);
             info!("shell: the front end's world: {stats}");
+            boot.mark("front_end_world");
         })
         .add_systems(
             PreUpdate,

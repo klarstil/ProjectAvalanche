@@ -164,7 +164,11 @@ impl Shell {
                 };
                 match received {
                     Ok(Ok(loaded)) => {
-                        info!("shell: the level's data arrived after {:.2} s", since.elapsed().as_secs_f32());
+                        info!(
+                            "shell: the level's data arrived after {:.2} s; resident {}",
+                            since.elapsed().as_secs_f32(),
+                            crate::shell::level::resident()
+                        );
                         self.loading = None;
                         self.set_op(WorldOp::Spawn(Box::new(loaded)));
                         self.stage = Stage::Level;

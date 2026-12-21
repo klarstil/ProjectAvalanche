@@ -35,6 +35,7 @@ const MIRROR_LIMIT: usize = 900 * 1024;
 /// Called once, from the app's main thread, before the run loop starts.
 #[unsafe(no_mangle)]
 pub extern "C" fn avalanche_tvos_main() {
+    ssx_core::eprintln!("boot: entry");
     if let Err(e) = run_from_bundle() {
         ssx_core::eprintln!("error: {e:#}");
     }
