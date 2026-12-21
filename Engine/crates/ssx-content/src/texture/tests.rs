@@ -53,7 +53,7 @@ fn jpeg_baseline_progressive_and_grey() {
 fn dds_blocks_bytes_and_cubes() {
     let t = decode("a.dds", &dds_legacy_fourcc(4, 4, 3, b"DXT1", &[RED_BLUE_BC1; 3].concat())).unwrap();
     let chain = t.blocks.as_ref().unwrap();
-    assert_eq!((chain.format, chain.levels.len(), t.levels.len()), (BlockFormat::Bc1, 3, 3));
+    assert_eq!((chain.format, chain.levels.len(), t.levels.len()), (GpuFormat::Bc(BlockFormat::Bc1), 3, 3));
     assert_eq!(&t.levels[0].images[0][..8], &[255, 0, 0, 255, 0, 0, 255, 255]);
     let bgra = dds_legacy_rgb(2, 1, 32, [0xFF_0000, 0xFF00, 0xFF, 0xFF00_0000], &[1, 2, 3, 4, 5, 6, 7, 8]);
     let t = decode("b.dds", &bgra).unwrap();
@@ -259,14 +259,14 @@ fn caps_skip_levels_and_keep_blocks_aligned() {
     let block_levels = |sizes: &[(u32, u32)]| {
         sizes.iter().map(|&(w, h)| BlockLevel { width: w, height: h, data: vec![0; 8] }).collect::<Vec<_>>()
     };
-    let mut blocks = Some(BlockChain { format: BlockFormat::Bc1, levels: block_levels(&sizes) });
+    let mut blocks = Some(BlockChain { format: GpuFormat::Bc(BlockFormat::Bc1), levels: block_levels(&sizes) });
     assert_eq!(trim_to_cap(&mut levels, &mut blocks, Some(2)), 2);
     assert_eq!(levels.iter().map(|l| l.width).collect::<Vec<_>>(), [2, 1]);
     let chain = blocks.unwrap();
     assert_eq!(chain.levels.iter().map(|l| l.width).collect::<Vec<_>>(), [2, 1]);
 
     let mut levels: Vec<Level> = sizes.iter().map(|&(w, h)| level(w, h)).collect();
-    let mut blocks = Some(BlockChain { format: BlockFormat::Bc1, levels: block_levels(&sizes[..1]) });
+    let mut blocks = Some(BlockChain { format: BlockFormat::Bc1.into(), levels: block_levels(&sizes[..1]) });
     assert_eq!(trim_to_cap(&mut levels, &mut blocks, Some(2)), 2);
     assert!(blocks.is_none(), "mismatched blocks are dropped, not left misaligned");
 

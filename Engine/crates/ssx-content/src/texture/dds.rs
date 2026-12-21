@@ -194,7 +194,7 @@ pub(super) fn decode(bytes: &[u8], file: &str, limits: &Limits) -> Result<Parts,
         }
     }
     let (chain, stored) = match texels {
-        Texels::Blocks(format) if !cube => (Some(BlockChain { format, levels: blocks }), Some(format)),
+        Texels::Blocks(format) if !cube => (Some(BlockChain { format: format.into(), levels: blocks }), Some(format)),
         Texels::Blocks(format) => (None, Some(format)),
         Texels::Bytes { .. } => (None, None),
     };

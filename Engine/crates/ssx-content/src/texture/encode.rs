@@ -1,4 +1,4 @@
-use super::{BlockChain, BlockFormat, BlockLevel, Shape, Texture, TextureKind};
+use super::{BlockChain, BlockFormat, BlockLevel, GpuFormat, Shape, Texture, TextureKind};
 
 pub const ENCODER: &str = "texpresso 2.0.2 cluster-fit";
 
@@ -56,7 +56,7 @@ pub fn encode_chain(texture: &Texture, format: BlockFormat, kind: TextureKind) -
             data: compress(tex_format, image, w, h, p),
         });
     }
-    Ok(BlockChain { format, levels })
+    Ok(BlockChain { format: GpuFormat::Bc(format), levels })
 }
 
 #[cfg(test)]

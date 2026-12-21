@@ -24,6 +24,7 @@ pub mod mods;
 pub mod modtool;
 pub mod objects;
 pub mod particles;
+pub mod prebaked;
 pub mod presets;
 pub mod recipes;
 pub mod record_hooks;

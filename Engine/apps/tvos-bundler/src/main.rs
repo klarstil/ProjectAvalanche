@@ -21,6 +21,7 @@ mod paths;
 mod sim;
 mod stage;
 mod template;
+mod textures;
 mod tool;
 mod util;
 mod xcode;
@@ -98,6 +99,12 @@ enum Command {
         /// Leave the DLC out and remove one a previous stage installed.
         #[arg(long, conflicts_with = "dlc")]
         no_dlc: bool,
+        /// Prebaked ASTC chain cap in pixels (default 1024).
+        #[arg(long, value_name = "PX", default_value_t = crate::textures::DEFAULT_ASTC_MAX_SIDE)]
+        astc_max_side: u32,
+        /// Skip the ASTC prebake (the app decodes textures on the device).
+        #[arg(long)]
+        no_astc: bool,
     },
     /// Install the signed IPA on the Apple TV and launch it (the save is backed up first).
     Install {
@@ -168,6 +175,12 @@ enum Command {
         /// Leave the DLC out and remove one a previous stage installed.
         #[arg(long, conflicts_with = "dlc")]
         no_dlc: bool,
+        /// Prebaked ASTC chain cap in pixels (default 1024).
+        #[arg(long, value_name = "PX", default_value_t = crate::textures::DEFAULT_ASTC_MAX_SIDE)]
+        astc_max_side: u32,
+        /// Skip the ASTC prebake (the app decodes textures on the device).
+        #[arg(long)]
+        no_astc: bool,
     },
     /// `Stage/` to an Xcode project and (by default) a `.app`.
     Xcode {
@@ -266,6 +279,12 @@ enum Command {
         /// Leave the DLC out and remove one a previous stage installed.
         #[arg(long, conflicts_with = "dlc")]
         no_dlc: bool,
+        /// Prebaked ASTC chain cap in pixels (default 1024).
+        #[arg(long, value_name = "PX", default_value_t = crate::textures::DEFAULT_ASTC_MAX_SIDE)]
+        astc_max_side: u32,
+        /// Skip the ASTC prebake (the app decodes textures on the device).
+        #[arg(long)]
+        no_astc: bool,
         /// The app's bundle id (default `org.projavalanche.tvos.<team>`, stable across runs).
         #[arg(long, value_name = "ID")]
         bundle_id: Option<String>,
@@ -312,7 +331,21 @@ fn options(command: Command) -> Options {
             o
         }
         Command::Devices => Options::new(Action::Devices),
-        Command::BuildDevice { iso, data, stage, out, bundle_id, team, no_sign, package, lang, dlc, no_dlc } => {
+        Command::BuildDevice {
+            iso,
+            data,
+            stage,
+            out,
+            bundle_id,
+            team,
+            no_sign,
+            package,
+            lang,
+            dlc,
+            no_dlc,
+            astc_max_side,
+            no_astc,
+        } => {
             let mut o = Options::new(Action::BuildDevice);
             o.iso = iso;
             if let Some(data) = data {
@@ -329,6 +362,8 @@ fn options(command: Command) -> Options {
             o.lang = lang;
             o.dlc = dlc;
             o.no_dlc = no_dlc;
+            o.astc_max_side = astc_max_side;
+            o.no_astc = no_astc;
             o
         }
         Command::Install { device, ipa, out, bundle_id, resign_only, team } => {
@@ -364,7 +399,7 @@ fn options(command: Command) -> Options {
             }
             o
         }
-        Command::Stage { data, out, lang, fonts, dlc, no_dlc } => {
+        Command::Stage { data, out, lang, fonts, dlc, no_dlc, astc_max_side, no_astc } => {
             let mut o = Options::new(Action::Stage);
             if let Some(data) = data {
                 o.data = data;
@@ -376,6 +411,8 @@ fn options(command: Command) -> Options {
             o.fonts = fonts;
             o.dlc = dlc;
             o.no_dlc = no_dlc;
+            o.astc_max_side = astc_max_side;
+            o.no_astc = no_astc;
             o
         }
         Command::Xcode { stage, config, bundle_id, team, package, project_dir, no_build, platform_dir, staticlib } => {
@@ -426,6 +463,8 @@ fn options(command: Command) -> Options {
             lang,
             dlc,
             no_dlc,
+            astc_max_side,
+            no_astc,
             bundle_id,
             team,
             package,
@@ -446,6 +485,8 @@ fn options(command: Command) -> Options {
             o.lang = lang;
             o.dlc = dlc;
             o.no_dlc = no_dlc;
+            o.astc_max_side = astc_max_side;
+            o.no_astc = no_astc;
             o.bundle_id = bundle_id;
             o.team = team;
             o.package = package;

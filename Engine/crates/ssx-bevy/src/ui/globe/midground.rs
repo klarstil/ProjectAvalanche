@@ -27,7 +27,7 @@ pub struct MipTexture {
 
 #[derive(Clone, Debug)]
 pub struct Blocks {
-    pub format: ssx_content::texture::BlockFormat,
+    pub format: ssx_content::texture::GpuFormat,
     pub levels: Vec<Vec<u8>>,
 }
 
@@ -37,7 +37,8 @@ pub(super) fn blocks_of(
     levels: usize,
 ) -> Option<Blocks> {
     let chain = chain?;
-    if width % 4 != 0 || height % 4 != 0 || chain.levels.len() < levels {
+    let (bw, bh) = chain.format.block_dims();
+    if width % bw != 0 || height % bh != 0 || chain.levels.len() < levels || levels == 0 {
         return None;
     }
     let shapes_match = chain
@@ -59,22 +60,47 @@ pub(super) fn texture_and_source_by_id(
     id: &ssx_content::ContentId,
     level0_only: bool,
 ) -> Result<(MipTexture, String)> {
-    let bc = crate::render::terrain::textures::block_textures();
-    let found =
-        ssx_assets::content::GameContent::of(big_root).texture_for_gpu(id, &ssx_content::texture::Want::PLANE, bc)?;
+    let target = crate::render::terrain::textures::compression_target();
+    let found = ssx_assets::content::GameContent::of(big_root).texture_for_gpu(
+        id,
+        &ssx_content::texture::Want::PLANE,
+        target,
+    )?;
     let source = found.source;
     let t = found.texture;
-    let first = t.levels.first().context("no texture level")?;
-    let (width, height) = (first.width, first.height);
+    let (width, height) = (t.width(), t.height());
+    let blocks = match t.blocks {
+        Some(chain)
+            if matches!(
+                (target, chain.format),
+                (ssx_content::texture::CompressedTarget::Bc, ssx_content::texture::GpuFormat::Bc(_))
+                    | (ssx_content::texture::CompressedTarget::Astc, ssx_content::texture::GpuFormat::Astc { .. })
+            ) =>
+        {
+            Some(chain)
+        }
+        _ => None,
+    };
     let mut out = MipTexture { width, height, levels: Vec::new(), blocks: None };
-    for (i, l) in t.levels.into_iter().enumerate() {
-        let (w, h) = ((width >> i).max(1), (height >> i).max(1));
-        if l.width != w || l.height != h || (level0_only && i > 0) {
+    let mut n = 0;
+    for l in t.levels {
+        let (w, h) = ((width >> n).max(1), (height >> n).max(1));
+        if l.width != w || l.height != h || (level0_only && n > 0) {
             break;
         }
-        out.levels.extend(l.images.into_iter().next());
+        if let Some(rgba) = l.images.into_iter().next() {
+            out.levels.push(rgba);
+            n += 1;
+        } else {
+            break;
+        }
     }
-    out.blocks = blocks_of(t.blocks, (width, height), out.levels.len());
+    let mips = if !out.levels.is_empty() {
+        out.levels.len()
+    } else {
+        blocks.as_ref().map_or(0, |b| if level0_only { 1 } else { b.levels.len() })
+    };
+    out.blocks = blocks_of(blocks, (width, height), mips);
     Ok((out, source))
 }
 

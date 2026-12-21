@@ -94,6 +94,10 @@ pub struct Options {
     pub dlc: Option<PathBuf>,
     /// `--no-dlc`: leave the DLC out and remove one a previous stage installed.
     pub no_dlc: bool,
+    /// `--astc-max-side`: prebaked ASTC chain cap (default 1024).
+    pub astc_max_side: u32,
+    /// `--no-astc`: skip the ASTC prebake.
+    pub no_astc: bool,
     pub config: Config,
     pub bundle_id: Option<String>,
     pub team: Option<String>,
@@ -144,6 +148,8 @@ impl Options {
             fonts: None,
             dlc: None,
             no_dlc: false,
+            astc_max_side: crate::textures::DEFAULT_ASTC_MAX_SIDE,
+            no_astc: false,
             config: Config::Sim,
             bundle_id: None,
             team: None,
@@ -328,6 +334,8 @@ impl Bundle {
                     fonts: o.fonts_folder()?,
                     dlc: o.dlc_source(),
                     no_dlc: o.no_dlc,
+                    astc_max_side: o.astc_max_side,
+                    no_astc: o.no_astc,
                 }));
                 let team = o.team_or_detect()?;
                 steps.push(Step::Xcode(xcode::Xcode {
@@ -389,6 +397,8 @@ impl Bundle {
                 fonts: o.fonts_folder()?,
                 dlc: o.dlc_source(),
                 no_dlc: o.no_dlc,
+                astc_max_side: o.astc_max_side,
+                no_astc: o.no_astc,
             })],
             Action::Xcode => vec![Step::Xcode(self.xcode_step()?)],
             Action::Sim => {
@@ -429,6 +439,8 @@ impl Bundle {
                     fonts: o.fonts_folder()?,
                     dlc: o.dlc_source(),
                     no_dlc: o.no_dlc,
+                    astc_max_side: o.astc_max_side,
+                    no_astc: o.no_astc,
                 }));
                 steps.push(Step::Xcode(self.xcode_step()?));
                 steps.push(Step::Sim(self.sim_step()?));

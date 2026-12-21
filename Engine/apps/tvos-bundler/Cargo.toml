@@ -13,7 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 ssx-assets = { path = "../../crates/ssx-assets", default-features = false, features = ["pipeline"] }
+ssx-formats.workspace = true
 ssx-content.workspace = true
+ctt-astcenc = "0.7.0"
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true

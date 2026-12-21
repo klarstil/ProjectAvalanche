@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -11,7 +12,7 @@ use bevy::render::render_resource::{
 };
 use ssx_assets::content::GameContent;
 use ssx_assets::texture;
-use ssx_content::texture::{BlockChain, BlockFormat, Want};
+use ssx_content::texture::{BlockChain, BlockFormat, CompressedTarget, GpuFormat, Want};
 use ssx_content::{ContentId, Layer};
 
 use crate::render::reload::Recipe;
@@ -29,6 +30,22 @@ impl MipChain {
 
     pub fn is_mod(&self) -> bool {
         self.origin.as_ref().is_some_and(|(_, l)| *l > Layer::Port)
+    }
+
+    /// The base dimensions, from the decoded levels or (ASTC blocks-only) from the compressed levels.
+    pub fn dims(&self) -> Option<(u32, u32)> {
+        self.levels
+            .first()
+            .map(|l| (l.width, l.height))
+            .or_else(|| self.blocks.as_ref().and_then(|b| b.levels.first()).map(|l| (l.width, l.height)))
+    }
+
+    /// The level shapes, from the decoded levels or from the compressed levels when only blocks are held.
+    pub fn shapes(&self) -> Vec<(u32, u32)> {
+        if !self.levels.is_empty() {
+            return self.levels.iter().map(|l| (l.width, l.height)).collect();
+        }
+        self.blocks.as_ref().map_or_else(Vec::new, |b| b.levels.iter().map(|l| (l.width, l.height)).collect())
     }
 }
 
@@ -59,17 +76,86 @@ fn decode_threads(jobs: usize, cap: Option<u32>, tight: bool) -> usize {
     jobs.min(by_budget).min(cpus).max(1)
 }
 
-static BLOCK_TEXTURES: AtomicBool = AtomicBool::new(true);
+/// The compressed GPU texture target chosen for this process (M6: BC, ASTC LDR or the RGBA8 fallback).
+static TARGET: OnceLock<CompressedTarget> = OnceLock::new();
 
-pub(crate) fn block_textures() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let off = *OFF
-        .get_or_init(|| std::env::var("SSX_BC_TEXTURES").is_ok_and(|v| matches!(v.as_str(), "off" | "0" | "false")));
-    !off && BLOCK_TEXTURES.load(Ordering::Relaxed)
+fn env_target() -> Option<CompressedTarget> {
+    match std::env::var("SSX_TEXTURE_FORMAT").ok()?.trim().to_ascii_lowercase().as_str() {
+        "bc" => Some(CompressedTarget::Bc),
+        "astc" => Some(CompressedTarget::Astc),
+        "rgba" | "rgba8" | "none" | "off" => Some(CompressedTarget::None),
+        _ => None,
+    }
 }
 
-fn kept_blocks(blocks: Option<BlockChain>) -> Option<BlockChain> {
-    if block_textures() { blocks } else { None }
+fn compressed_env_disabled() -> bool {
+    std::env::var("SSX_BC_TEXTURES")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "fallback"))
+}
+
+/// What the process asked for before the adapter is known: the explicit `SSX_TEXTURE_FORMAT`, else the platform's
+/// default (ASTC on tvOS, BC on desktop), else RGBA when `SSX_BC_TEXTURES` disables compressed uploads.
+fn requested_target() -> CompressedTarget {
+    if let Some(t) = env_target() {
+        return t;
+    }
+    if compressed_env_disabled() {
+        return CompressedTarget::None;
+    }
+    if cfg!(target_os = "tvos") { CompressedTarget::Astc } else { CompressedTarget::Bc }
+}
+
+/// The compression target in force (the adapter's supported one once [`init_block_textures`] ran).
+pub(crate) fn compression_target() -> CompressedTarget {
+    TARGET.get().copied().unwrap_or_else(requested_target)
+}
+
+fn select_target(formats: bevy::image::CompressedImageFormats) -> CompressedTarget {
+    use bevy::image::CompressedImageFormats as F;
+    let bc = formats.contains(F::BC);
+    let astc = formats.contains(F::ASTC_LDR);
+    if let Some(t) = env_target() {
+        let ok = match t {
+            CompressedTarget::None => true,
+            CompressedTarget::Bc => bc,
+            CompressedTarget::Astc => astc,
+        };
+        if !ok {
+            bevy::log::warn!(
+                "textures: SSX_TEXTURE_FORMAT asks for {} but the adapter reports no support; using RGBA8",
+                target_name(t)
+            );
+            return CompressedTarget::None;
+        }
+        return t;
+    }
+    if compressed_env_disabled() {
+        return CompressedTarget::None;
+    }
+    if bc {
+        CompressedTarget::Bc
+    } else if astc {
+        CompressedTarget::Astc
+    } else {
+        CompressedTarget::None
+    }
+}
+
+fn target_name(t: CompressedTarget) -> &'static str {
+    match t {
+        CompressedTarget::Bc => "BC",
+        CompressedTarget::Astc => "ASTC",
+        CompressedTarget::None => "RGBA8",
+    }
+}
+
+fn kept_blocks(blocks: Option<BlockChain>, target: CompressedTarget) -> Option<BlockChain> {
+    let matches = blocks.as_ref().is_some_and(|b| match target {
+        CompressedTarget::Bc => matches!(b.format, GpuFormat::Bc(_)),
+        CompressedTarget::Astc => matches!(b.format, GpuFormat::Astc { .. }),
+        CompressedTarget::None => false,
+    });
+    matches.then_some(blocks).flatten()
 }
 
 fn compression_flags(formats: bevy::image::CompressedImageFormats) -> String {
@@ -87,19 +173,31 @@ pub fn init_block_textures(app: &mut bevy::app::App) {
         .world()
         .get_resource::<bevy::image::CompressedImageFormatSupport>()
         .map_or(bevy::image::CompressedImageFormats::NONE, |s| s.0);
-    let bc = formats.contains(bevy::image::CompressedImageFormats::BC);
-    let fallback = std::env::var("SSX_BC_TEXTURES").is_ok_and(|v| v == "fallback");
-    if !bc || fallback {
-        BLOCK_TEXTURES.store(false, Ordering::Relaxed);
+    let requested = requested_target();
+    let selected = select_target(formats);
+    let target = *TARGET.get_or_init(|| selected);
+    // Globe assets load before the render device exists, with `requested_target`; if the adapter chose another target
+    // they are rebuilt lazily from `assets_source` on the next globe frame.
+    if target != requested {
+        crate::ui::globe::release_loaded_assets(app.world_mut());
+    }
+    if target == CompressedTarget::None {
         use bevy::ecs::schedule::IntoScheduleConfigs;
         app.add_systems(bevy::app::PostUpdate, decode_blocks.after(bevy::asset::AssetEventSystems));
     }
     let cap = ssx_content::texture::cap_side();
+    let block = match target {
+        CompressedTarget::Bc => "BC (the disc's blocks on the GPU)",
+        CompressedTarget::Astc => "ASTC LDR (prebaked cache)",
+        CompressedTarget::None => "RGBA8 (decoded)",
+    };
+    if std::env::var("SSX_BC_TEXTURES").is_ok_and(|v| v == "fallback") {
+        bevy::log::info!("textures: SSX_BC_TEXTURES=fallback: compressed textures decoded on the CPU");
+    }
     bevy::log::info!(
-        "textures: {} [{}]; {}; cap {}",
+        "textures: {} [{}]; target {block}; cap {}",
         crate::shell::level::MEMORY_BUILD,
         compression_flags(formats),
-        if block_textures() { "target BC (the disc's blocks on the GPU)" } else { "target RGBA8 (decoded)" },
         cap.map_or_else(|| "off".into(), |side| format!("{side} px"))
     );
 }
@@ -171,12 +269,30 @@ pub(crate) fn block_format(format: BlockFormat, texels: Texels) -> Option<Textur
     }
 }
 
-fn block_upload(chains: &[(&MipChain, usize)], mips: usize, texels: Texels) -> Option<(TextureFormat, Vec<u8>)> {
-    if !block_textures() {
-        return None;
+pub(crate) fn gpu_format(format: GpuFormat, texels: Texels) -> Option<TextureFormat> {
+    use bevy::render::render_resource::{AstcBlock, AstcChannel};
+    match format {
+        GpuFormat::Bc(f) => block_format(f, texels),
+        GpuFormat::Astc { block, channel } => {
+            let block = match block {
+                ssx_content::texture::AstcBlock::B4x4 => AstcBlock::B4x4,
+                ssx_content::texture::AstcBlock::B5x5 => AstcBlock::B5x5,
+                ssx_content::texture::AstcBlock::B6x6 => AstcBlock::B6x6,
+                ssx_content::texture::AstcBlock::B8x8 => AstcBlock::B8x8,
+            };
+            let channel = match channel {
+                ssx_content::texture::AstcChannel::Unorm => AstcChannel::Unorm,
+                ssx_content::texture::AstcChannel::UnormSrgb => AstcChannel::UnormSrgb,
+            };
+            Some(TextureFormat::Astc { block, channel })
+        }
     }
+}
+
+fn block_upload(chains: &[(&MipChain, usize)], mips: usize, texels: Texels) -> Option<(TextureFormat, Vec<u8>)> {
     let first = chains.first()?.0.blocks.as_ref()?;
-    let format = block_format(first.format, texels)?;
+    let format = gpu_format(first.format, texels)?;
+    let (bw, bh) = first.format.block_dims();
     let mut data = Vec::new();
     for &(chain, skip) in chains {
         let b = chain.blocks.as_ref()?;
@@ -184,12 +300,13 @@ fn block_upload(chains: &[(&MipChain, usize)], mips: usize, texels: Texels) -> O
             return None;
         }
         let base = &b.levels[skip];
-        if base.width % 4 != 0 || base.height % 4 != 0 {
+        if base.width % bw != 0 || base.height % bh != 0 {
             return None;
         }
         for (k, level) in b.levels[skip..skip + mips].iter().enumerate() {
-            let rgba = &chain.levels[skip + k];
-            if (level.width, level.height) != (rgba.width, rgba.height) {
+            if let Some(rgba) = chain.levels.get(skip + k)
+                && (level.width, level.height) != (rgba.width, rgba.height)
+            {
                 return None;
             }
             data.extend_from_slice(&level.data);
@@ -199,7 +316,8 @@ fn block_upload(chains: &[(&MipChain, usize)], mips: usize, texels: Texels) -> O
 }
 
 pub fn load_chain(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipChain> {
-    let found = GameContent::of(big_root).texture_for_gpu(id, want, block_textures())?;
+    let target = compression_target();
+    let found = GameContent::of(big_root).texture_for_gpu(id, want, target)?;
     let t = found.texture;
     let levels: Vec<texture::Image> = t
         .levels
@@ -209,8 +327,9 @@ pub fn load_chain(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipCha
             l.images.into_iter().next().map(|rgba| texture::Image { width, height, rgba })
         })
         .collect();
-    ensure!(!levels.is_empty(), "{id}: no levels");
-    Ok(MipChain { levels, blocks: kept_blocks(t.blocks), origin: Some((id.clone(), found.layer)) })
+    let blocks = kept_blocks(t.blocks, target);
+    ensure!(!levels.is_empty() || blocks.is_some(), "{id}: no levels");
+    Ok(MipChain { levels, blocks, origin: Some((id.clone(), found.layer)) })
 }
 
 pub fn model_image_chain(
@@ -220,7 +339,8 @@ pub fn model_image_chain(
     kind: ssx_content::texture::TextureKind,
     want: &Want,
 ) -> Result<MipChain> {
-    let found = GameContent::of(big_root).model_image_for_gpu(model, image, kind, want, block_textures())?;
+    let target = compression_target();
+    let found = GameContent::of(big_root).model_image_for_gpu(model, image, kind, want, target)?;
     let t = found.texture;
     let levels: Vec<texture::Image> = t
         .levels
@@ -230,8 +350,9 @@ pub fn model_image_chain(
             l.images.into_iter().next().map(|rgba| texture::Image { width, height, rgba })
         })
         .collect();
-    ensure!(!levels.is_empty(), "{model} image {image}: no levels");
-    Ok(MipChain { levels, blocks: kept_blocks(t.blocks), origin: Some((model.clone(), found.layer)) })
+    let blocks = kept_blocks(t.blocks, target);
+    ensure!(!levels.is_empty() || blocks.is_some(), "{model} image {image}: no levels");
+    Ok(MipChain { levels, blocks, origin: Some((model.clone(), found.layer)) })
 }
 
 pub fn rgba_chain(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipChain> {
@@ -246,7 +367,11 @@ pub fn rgba_chain(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipCha
         })
         .collect();
     ensure!(!levels.is_empty(), "{id}: no levels");
-    Ok(MipChain { levels, blocks: kept_blocks(t.blocks), origin: Some((id.clone(), found.layer)) })
+    Ok(MipChain {
+        levels,
+        blocks: kept_blocks(t.blocks, compression_target()),
+        origin: Some((id.clone(), found.layer)),
+    })
 }
 
 pub fn decode_all(
@@ -292,7 +417,7 @@ pub fn decode_all(
 
 pub fn fit_layers(big_root: &Path, layers: &[&MipChain], want: &Want) -> Vec<Option<MipChain>> {
     use ssx_content::texture::stack::{Size, fit_stack, stack_of};
-    let sizes = |c: &MipChain| -> Vec<Size> { c.levels.iter().map(|l| (l.width, l.height)).collect() };
+    let sizes = |c: &MipChain| -> Vec<Size> { c.shapes().into_iter().collect() };
     let others: Vec<Vec<Size>> = layers.iter().filter(|c| !c.is_mod()).map(|c| sizes(c)).collect();
     let stack = stack_of(&others.iter().map(Vec::as_slice).collect::<Vec<_>>());
     let content = GameContent::of(big_root);
@@ -319,7 +444,7 @@ pub fn fit_layers(big_root: &Path, layers: &[&MipChain], want: &Want) -> Vec<Opt
                         .collect();
                     Some(MipChain {
                         levels,
-                        blocks: kept_blocks(found.texture.blocks),
+                        blocks: kept_blocks(found.texture.blocks, compression_target()),
                         origin: Some((id, Layer::Base)),
                     })
                 }
@@ -346,9 +471,10 @@ pub enum Origin {
 
 pub fn origin_chain(big_root: &Path, id: &ContentId, origin: &Origin, want: &Want) -> Result<MipChain> {
     let content = GameContent::of(big_root);
+    let target = compression_target();
     let found = match origin {
         Origin::Registry => return load_chain(big_root, id, want),
-        Origin::Package(source, layer) => content.texture_for_gpu_from(id, source, *layer, want, block_textures())?,
+        Origin::Package(source, layer) => content.texture_for_gpu_from(id, source, *layer, want, target)?,
         Origin::Base => content.base_texture(id, want)?,
     };
     let t = found.texture;
@@ -360,8 +486,9 @@ pub fn origin_chain(big_root: &Path, id: &ContentId, origin: &Origin, want: &Wan
             l.images.into_iter().next().map(|rgba| texture::Image { width, height, rgba })
         })
         .collect();
-    ensure!(!levels.is_empty(), "{id}: no levels");
-    Ok(MipChain { levels, blocks: kept_blocks(t.blocks), origin: Some((id.clone(), found.layer)) })
+    let blocks = kept_blocks(t.blocks, target);
+    ensure!(!levels.is_empty() || blocks.is_some(), "{id}: no levels");
+    Ok(MipChain { levels, blocks, origin: Some((id.clone(), found.layer)) })
 }
 
 pub fn source_recipe(
@@ -443,16 +570,17 @@ impl Texels {
 }
 
 pub fn texture_2d(chain: &MipChain, texels: Texels, sampler: ImageSampler) -> Image {
-    let (width, height) = (chain.levels[0].width, chain.levels[0].height);
-    let mips = chain
-        .levels
+    let (width, height) = chain.dims().unwrap_or((1, 1));
+    let shapes = chain.shapes();
+    let mips = shapes
         .iter()
         .enumerate()
-        .take_while(|(i, l)| l.width == (width >> i).max(1) && l.height == (height >> i).max(1))
-        .count();
+        .take_while(|(i, shape)| shape.0 == (width >> i).max(1) && shape.1 == (height >> i).max(1))
+        .count()
+        .max(1);
     let (format, data) = block_upload(&[(chain, 0)], mips, texels).unwrap_or_else(|| {
         let mut data = Vec::new();
-        for level in &chain.levels[..mips] {
+        for level in &chain.levels[..mips.min(chain.levels.len())] {
             texels.extend(&mut data, level);
         }
         (texels.format(), data)
@@ -468,30 +596,37 @@ pub fn texture_2d(chain: &MipChain, texels: Texels, sampler: ImageSampler) -> Im
 
 pub fn array_texture(layers: &[&MipChain], texels: Texels, sampler: ImageSampler) -> Result<Image> {
     let first = layers.first().context("no texture layers")?;
-    let base = layers.iter().map(|c| c.levels[0].width).min().unwrap_or(0);
-    if layers.iter().any(|c| c.levels[0].width != base) {
+    let shapes: Vec<Vec<(u32, u32)>> = layers.iter().map(|c| c.shapes()).collect();
+    let base = shapes.iter().filter_map(|s| s.first().map(|&(w, _)| w)).min().unwrap_or(0);
+    if shapes.iter().any(|s| s.first().map(|&(w, _)| w) != Some(base)) {
         warn!("texture array layers of different sizes: larger ones lose their top mips");
     }
-    let mut trimmed = Vec::with_capacity(layers.len());
+    let mut trimmed_shapes = Vec::with_capacity(layers.len());
     let mut skips = Vec::with_capacity(layers.len());
-    for chain in layers {
-        let skip = chain.levels.iter().position(|l| l.width == base).with_context(|| {
-            format!("cannot stack: no {base}-wide level in a chain starting at {}", chain.levels[0].width)
+    for (chain, shape) in layers.iter().zip(&shapes) {
+        let skip = shape.iter().position(|&(w, _)| w == base).with_context(|| {
+            format!(
+                "cannot stack: no {base}-wide level in a chain starting at {}",
+                shape.first().map_or(0, |&(w, _)| w)
+            )
         })?;
-        trimmed.push(&chain.levels[skip..]);
+        trimmed_shapes.push(shape[skip..].to_vec());
         skips.push((*chain, skip));
     }
-    let mips = trimmed.iter().map(|l| l.len()).min().unwrap_or(0);
-    let shape = |levels: &[texture::Image]| levels[..mips].iter().map(|l| (l.width, l.height)).collect::<Vec<_>>();
-    let expected = shape(trimmed[0]);
-    if trimmed.iter().any(|l| shape(l) != expected) {
-        bail!("texture layers differ in shape (first layer {}x{})", first.levels[0].width, first.levels[0].height);
+    let mips = trimmed_shapes.iter().map(Vec::len).min().unwrap_or(0);
+    let expected = trimmed_shapes[0][..mips].to_vec();
+    if trimmed_shapes.iter().any(|s| s[..mips] != expected[..]) {
+        bail!(
+            "texture layers differ in shape (first layer {}x{})",
+            first.dims().map_or(0, |(w, _)| w),
+            first.dims().map_or(0, |(_, h)| h)
+        );
     }
 
     let (format, data) = block_upload(&skips, mips, texels).unwrap_or_else(|| {
         let mut data = Vec::new();
-        for levels in &trimmed {
-            for level in &levels[..mips] {
+        for &(chain, skip) in &skips {
+            for level in &chain.levels[skip..skip + mips] {
                 texels.extend(&mut data, level);
             }
         }
@@ -553,5 +688,42 @@ mod tests {
         assert!(decode_threads(64, Some(512), false) >= decode_threads(64, Some(512), true));
         assert_eq!(decode_threads(3, None, true), 1, "an uncapped job estimates 8 MiB");
         assert!(decode_threads(64, Some(4096), true) <= 64);
+    }
+
+    #[test]
+    fn a_blocks_only_astc_chain_uploads_without_rgba() {
+        let format = GpuFormat::Astc {
+            block: ssx_content::texture::AstcBlock::B8x8,
+            channel: ssx_content::texture::AstcChannel::UnormSrgb,
+        };
+        let mut levels = Vec::new();
+        let (mut w, mut h) = (64u32, 64u32);
+        loop {
+            levels.push(ssx_content::texture::BlockLevel {
+                width: w,
+                height: h,
+                data: vec![0; format.level_bytes(w, h) as usize],
+            });
+            if (w, h) == (1, 1) {
+                break;
+            }
+            (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        }
+        let chain = MipChain { levels: Vec::new(), blocks: Some(BlockChain { format, levels }), origin: None };
+        assert_eq!(chain.dims(), Some((64, 64)));
+        assert_eq!(chain.shapes().len(), 7);
+        let image = texture_2d(&chain, Texels::Linear, ImageSampler::Default);
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Astc {
+                block: bevy::render::render_resource::AstcBlock::B8x8,
+                channel: bevy::render::render_resource::AstcChannel::UnormSrgb,
+            }
+        );
+        assert_eq!(image.texture_descriptor.mip_level_count, 7);
+        assert_eq!(image.texture_descriptor.size.width, 64);
+        let array = array_texture(&[&chain], Texels::Linear, ImageSampler::Default).unwrap();
+        assert_eq!(array.texture_descriptor.size.depth_or_array_layers, 1);
+        assert_eq!(array.texture_descriptor.format, image.texture_descriptor.format);
     }
 }

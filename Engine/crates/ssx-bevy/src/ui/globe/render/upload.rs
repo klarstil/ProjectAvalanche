@@ -86,19 +86,20 @@ pub(super) fn upload_mesh(device: &RenderDevice, queue: &RenderQueue, m: &GlobeM
 
 // TODO(guess): the host GPU's block decode stands in for the Xenos texture unit's, as for the terrain (`terrain::textures::block_format`); settle: the Xenos' own DXT interpolation (a capture of decoded texels from the console).
 fn block_format(device: &RenderDevice, b: &super::super::Blocks) -> Option<TextureFormat> {
-    use ssx_content::texture::BlockFormat as B;
-    let off = std::env::var("SSX_BC_TEXTURES").is_ok_and(|v| matches!(v.as_str(), "off" | "0" | "false" | "fallback"));
-    if off || !device.features().contains(WgpuFeatures::TEXTURE_COMPRESSION_BC) {
-        return None;
-    }
+    let features = device.features();
     match b.format {
-        B::Bc1 => Some(TextureFormat::Bc1RgbaUnorm),
-        B::Bc2 => Some(TextureFormat::Bc2RgbaUnorm),
-        B::Bc3 => Some(TextureFormat::Bc3RgbaUnorm),
-        B::Bc4 => Some(TextureFormat::Bc4RUnorm),
-        B::Bc5 => Some(TextureFormat::Bc5RgUnorm),
-        B::Bc7 => Some(TextureFormat::Bc7RgbaUnorm),
+        ssx_content::texture::GpuFormat::Bc(_) => {
+            if !features.contains(WgpuFeatures::TEXTURE_COMPRESSION_BC) {
+                return None;
+            }
+        }
+        ssx_content::texture::GpuFormat::Astc { .. } => {
+            if !features.contains(WgpuFeatures::TEXTURE_COMPRESSION_ASTC) {
+                return None;
+            }
+        }
     }
+    crate::render::terrain::textures::gpu_format(b.format, crate::render::terrain::textures::Texels::Linear)
 }
 
 fn upload_levels(
@@ -109,12 +110,22 @@ fn upload_levels(
     rgba: &[&[u8]],
     blocks: Option<&super::super::Blocks>,
 ) -> TextureView {
-    let block = blocks.and_then(|b| block_format(device, b).map(|f| (f, b.levels[..rgba.len()].concat())));
-    let (format, data) = block.unwrap_or_else(|| (TextureFormat::Rgba8Unorm, rgba.concat()));
+    let block = blocks.and_then(|b| {
+        let format = block_format(device, b)?;
+        let mips = if rgba.is_empty() { b.levels.len() } else { rgba.len().min(b.levels.len()) };
+        Some((format, b.levels[..mips].concat(), mips))
+    });
+    let (format, data, mips) = match block {
+        Some(b) => b,
+        None if rgba.is_empty() => (TextureFormat::Rgba8Unorm, vec![0, 0, 0, 0], 1),
+        None => (TextureFormat::Rgba8Unorm, rgba.concat(), rgba.len()),
+    };
+    let (width, height) =
+        if rgba.is_empty() && mips == 1 && data.len() == 4 { (1, 1) } else { (width.max(1), height.max(1)) };
     let desc = TextureDescriptor {
         label: Some(label),
-        size: Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
-        mip_level_count: rgba.len().max(1) as u32,
+        size: Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: mips.max(1) as u32,
         sample_count: 1,
         dimension: TextureDimension::D2,
         format,
@@ -132,7 +143,9 @@ pub(super) fn upload_texture(
     label: &'static str,
     t: &GlobeTexture,
 ) -> TextureView {
-    upload_levels(device, queue, label, (t.width, t.height), &[&t.rgba], t.blocks.as_ref())
+    let level = t.rgba.as_slice();
+    let levels: &[&[u8]] = if t.rgba.is_empty() { &[] } else { std::slice::from_ref(&level) };
+    upload_levels(device, queue, label, (t.width, t.height), levels, t.blocks.as_ref())
 }
 
 pub(super) fn upload_mips(device: &RenderDevice, queue: &RenderQueue, t: &MipTexture) -> TextureView {

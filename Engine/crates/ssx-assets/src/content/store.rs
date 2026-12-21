@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use ssx_content::texture::cache::{Outcome, TextureCache, blocks_for};
 use ssx_content::texture::{
-    BlockChain, BlockFormat, Found, Sampling, Shape, Texture, TextureKind, Want, resolve, resolve_in,
+    BlockChain, BlockFormat, CompressedTarget, Found, GpuFormat, Sampling, Shape, Texture, TextureKind, Want, resolve,
+    resolve_in,
 };
 use ssx_content::{Asset, ContentId, Kind, Layer, LoadError, PackageSource, Registry, Source};
 
@@ -25,6 +26,8 @@ pub struct GameContent {
     big_root: PathBuf,
     pub(super) registry: RwLock<Registry>,
     disc: Option<Arc<DiscTextures>>,
+    /// The prebaked ASTC cache beside `big_root` (`GameData/Cache/Textures`), when the bundler staged one.
+    prebaked: Option<Arc<super::prebaked::Prebaked>>,
     models: Option<Arc<DiscModels>>,
     records: Option<Arc<DiscRecords>>,
     records_mounted: std::sync::atomic::AtomicBool,
@@ -157,12 +160,20 @@ impl GameContent {
             }
         };
         let records = models.as_ref().map(|m| Arc::new(DiscRecords::new(big_root, m.clone())));
+        // The prebaked ASTC cache the bundler put in `<stage>/GameData/Cache/Textures`, a sibling of `big_root`.
+        let prebaked = big_root
+            .parent()
+            .map(|p| p.join(TEXTURE_CACHE))
+            .and_then(|dir| super::prebaked::Prebaked::load(&dir))
+            .filter(|p| !p.is_empty())
+            .map(Arc::new);
         registry.mount(Layer::Port, 0, Box::new(super::level::PortSkies));
         registry.mount(Layer::Port, 0, Box::new(super::markers::PortMarkers));
         GameContent {
             big_root: big_root.to_path_buf(),
             registry: RwLock::new(registry),
             disc,
+            prebaked,
             models,
             records,
             records_mounted: std::sync::atomic::AtomicBool::new(false),
@@ -702,9 +713,28 @@ impl GameContent {
         self.registry.read().unwrap_or_else(std::sync::PoisonError::into_inner).has(id)
     }
 
-    pub fn texture_for_gpu(&self, id: &ContentId, want: &Want, device_bc: bool) -> Result<Found, LoadError> {
+    pub fn texture_for_gpu(&self, id: &ContentId, want: &Want, target: CompressedTarget) -> Result<Found, LoadError> {
+        // A prebaked ASTC entry avoids decoding the source XPR/DDS at all (the base layer only; mods are RGBA/BC).
+        if target == CompressedTarget::Astc
+            && self.winner_layer(id).is_none_or(|l| l == Layer::Base)
+            && let Some(prebaked) = &self.prebaked
+            && let Some((chain, kind)) = prebaked.chain(id, want)
+        {
+            return Ok(Found {
+                texture: Texture {
+                    shape: Shape::Plane,
+                    levels: Vec::new(),
+                    blocks: Some(chain),
+                    kind: Some(kind),
+                    source: None,
+                },
+                kind,
+                layer: Layer::Base,
+                source: "prebaked ASTC".to_string(),
+            });
+        }
         let found = self.texture(id, want)?;
-        self.with_blocks(id, want, device_bc, found)
+        self.with_blocks(id, want, target, found)
     }
 
     pub fn texture_for_gpu_from(
@@ -713,7 +743,7 @@ impl GameContent {
         source: &str,
         layer: Layer,
         want: &Want,
-        device_bc: bool,
+        target: CompressedTarget,
     ) -> Result<Found, LoadError> {
         let found = {
             let registry = self.registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -732,31 +762,42 @@ impl GameContent {
             let kind = ssx_content::texture::fit(texture.shape, texture.kind, want).map_err(failed)?;
             Found { texture, kind, layer, source: source.to_string() }
         };
-        self.with_blocks(id, want, device_bc, found)
+        self.with_blocks(id, want, target, found)
     }
 
-    fn with_blocks(&self, id: &ContentId, want: &Want, device_bc: bool, mut found: Found) -> Result<Found, LoadError> {
-        if !device_bc {
-            found.texture.blocks = None;
-        }
-        if found.layer == Layer::Base || !device_bc || found.texture.shape != Shape::Plane {
-            return Ok(found);
-        }
-        let target = self.block_target(id, want, &found.texture);
-        let fits = found
-            .texture
-            .blocks
-            .as_ref()
-            .is_some_and(|b| b.format == target && b.levels.len() == found.texture.levels.len());
-        if !fits {
-            match self.blocks(&found.texture, target, found.kind) {
-                Ok(chain) => found.texture.blocks = Some(chain),
-                Err(e) => {
-                    self.notice(format!(
-                        "content: {id} from {}: not block-encoded ({e}); uploaded as RGBA8",
-                        found.source
-                    ));
-                    found.texture.blocks = None;
+    fn with_blocks(
+        &self,
+        id: &ContentId,
+        want: &Want,
+        target: CompressedTarget,
+        mut found: Found,
+    ) -> Result<Found, LoadError> {
+        match target {
+            CompressedTarget::None => found.texture.blocks = None,
+            CompressedTarget::Astc => {
+                // The app has no ASTC encoder (M4): only a prebaked entry is ASTC; anything else stays RGBA8.
+                found.texture.blocks = None;
+            }
+            CompressedTarget::Bc => {
+                if found.layer == Layer::Base || found.texture.shape != Shape::Plane {
+                    return Ok(found);
+                }
+                let target = self.block_target(id, want, &found.texture);
+                let fits =
+                    found.texture.blocks.as_ref().is_some_and(|b| {
+                        b.format == GpuFormat::Bc(target) && b.levels.len() == found.texture.levels.len()
+                    });
+                if !fits {
+                    match self.blocks(&found.texture, target, found.kind) {
+                        Ok(chain) => found.texture.blocks = Some(chain),
+                        Err(e) => {
+                            self.notice(format!(
+                                "content: {id} from {}: not block-encoded ({e}); uploaded as RGBA8",
+                                found.source
+                            ));
+                            found.texture.blocks = None;
+                        }
+                    }
                 }
             }
         }

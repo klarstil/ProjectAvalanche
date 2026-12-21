@@ -124,6 +124,18 @@ pub struct GlobeView {
     pub backdrop_as_is: BackdropAsIs,
 }
 
+/// Releases the loaded globe assets, remembering what they rebuild from (the adapter selected a different compression
+/// target than the pre-render guess). The next globe frame loads them again.
+pub(crate) fn release_loaded_assets(world: &mut bevy::prelude::World) {
+    if let Some(mut view) = world.get_resource_mut::<GlobeView>()
+        && let Some(assets) = view.assets.take()
+    {
+        view.assets_source = Some((assets.big_root.clone(), assets.data.clone()));
+        view.midground = None;
+        view.post = None;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BackdropAsIs {
     pub slot: bool,
@@ -359,7 +371,7 @@ fn texture(big_root: &Path, rel: &str) -> Result<GlobeTexture> {
 fn texture_and_source(big_root: &Path, rel: &str) -> Result<(GlobeTexture, String)> {
     let id = ssx_assets::content::textures::texture_id(rel).with_context(|| format!("{rel:?}: not a texture id"))?;
     let (t, source) = midground::texture_and_source_by_id(big_root, &id, true)?;
-    let rgba = t.levels.into_iter().next().context("no texture level")?;
+    let rgba = t.levels.into_iter().next().unwrap_or_default();
     Ok((GlobeTexture { width: t.width, height: t.height, rgba, blocks: t.blocks }, source))
 }
 

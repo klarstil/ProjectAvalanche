@@ -1,23 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use super::encode::{ENCODER, encode_chain};
-use super::{BlockChain, BlockFormat, BlockLevel, Texture, TextureKind};
+use super::{BlockChain, BlockFormat, BlockLevel, GpuFormat, Texture, TextureKind};
 use crate::hash::ContentHash;
 
 const MAGIC: &[u8; 4] = b"AVTC";
-const VERSION: u32 = 1;
+/// Version 2: the format word is a [`GpuFormat`] code (BC 1-7, ASTC in `0x100`).
+const VERSION: u32 = 2;
 const MAX_LEVELS: usize = 16;
 
-fn format_code(f: BlockFormat) -> u32 {
-    match f {
-        BlockFormat::Bc1 => 1,
-        BlockFormat::Bc2 => 2,
-        BlockFormat::Bc3 => 3,
-        BlockFormat::Bc4 => 4,
-        BlockFormat::Bc5 => 5,
-        BlockFormat::Bc7 => 7,
-    }
-}
+/// The encoder identity for prebaked ASTC entries in the cache key (the Mac-side tvos-bundler encoder).
+pub const ASTC_ENCODER: &str = "ctt-astcenc 0.7.0 astcenc medium";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -40,14 +33,28 @@ impl TextureCache {
         &self.dir
     }
 
+    /// The encoder identity that keys `format`'s entries: the BC encoder for BC, the prebake encoder for ASTC.
+    pub fn encoder_for(format: GpuFormat) -> &'static str {
+        match format {
+            GpuFormat::Bc(_) => ENCODER,
+            GpuFormat::Astc { .. } => ASTC_ENCODER,
+        }
+    }
+
     pub fn key(source: &ContentHash, format: BlockFormat, kind: TextureKind, shapes: &[(u32, u32)]) -> ContentHash {
+        Self::key_gpu(source, format.into(), kind, shapes)
+    }
+
+    /// The cache key of `format`'s entry for `source`: source hash, format (block size and channel included), kind,
+    /// the encoder identity and the level shapes.
+    pub fn key_gpu(source: &ContentHash, format: GpuFormat, kind: TextureKind, shapes: &[(u32, u32)]) -> ContentHash {
         let mut h = blake3::Hasher::new();
         h.update(b"ava-texture-cache\0");
         h.update(&source.0);
-        h.update(&format_code(format).to_le_bytes());
+        h.update(&format.code().to_le_bytes());
         h.update(kind.as_str().as_bytes());
         h.update(b"\0");
-        h.update(ENCODER.as_bytes());
+        h.update(Self::encoder_for(format).as_bytes());
         for (w, ht) in shapes {
             h.update(&w.to_le_bytes());
             h.update(&ht.to_le_bytes());
@@ -59,7 +66,11 @@ impl TextureCache {
         self.dir.join(format!("{key}.bc"))
     }
 
-    fn read(&self, key: &ContentHash, format: BlockFormat, shapes: &[(u32, u32)]) -> Option<BlockChain> {
+    /// Reads a verified entry for `format` and `shapes`; a missing, damaged or stale entry is `None`.
+    pub fn read_entry(&self, key: &ContentHash, format: GpuFormat, shapes: &[(u32, u32)]) -> Option<BlockChain> {
+        if shapes.len() > MAX_LEVELS {
+            return None;
+        }
         let expected: u64 = shapes.iter().map(|&(w, h)| format.level_bytes(w, h)).sum();
         let len = 16 + 16 * shapes.len() as u64 + expected + 32;
         let bytes = read_capped(&self.path(key), len)?;
@@ -68,7 +79,7 @@ impl TextureCache {
             return None;
         }
         let word = |at: usize| body.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-        if word(4)? != VERSION || word(8)? != format_code(format) || word(12)? as usize != shapes.len() {
+        if word(4)? != VERSION || word(8)? != format.code() || word(12)? as usize != shapes.len() {
             return None;
         }
         let mut at = 16 + 16 * shapes.len();
@@ -85,9 +96,10 @@ impl TextureCache {
         (at == body.len()).then_some(BlockChain { format, levels })
     }
 
-    fn write(&self, key: &ContentHash, chain: &BlockChain) -> Result<(), String> {
+    /// Writes an entry (atomically) with its blake3 trailer.
+    pub fn write_entry(&self, key: &ContentHash, chain: &BlockChain) -> Result<(), String> {
         let mut body = MAGIC.to_vec();
-        for v in [VERSION, format_code(chain.format), chain.levels.len() as u32] {
+        for v in [VERSION, chain.format.code(), chain.levels.len() as u32] {
             body.extend(v.to_le_bytes());
         }
         for l in &chain.levels {
@@ -124,18 +136,19 @@ pub fn blocks_for(
     if shapes.len() > MAX_LEVELS {
         return Err(format!("{} levels", shapes.len()));
     }
+    let gpu = GpuFormat::Bc(format);
     let key = match (cache, &texture.source) {
-        (Some(c), Some(source)) => Some((c, TextureCache::key(source, format, kind, &shapes))),
+        (Some(c), Some(source)) => Some((c, TextureCache::key_gpu(source, gpu, kind, &shapes))),
         _ => None,
     };
     if let Some((c, key)) = &key
-        && let Some(chain) = c.read(key, format, &shapes)
+        && let Some(chain) = c.read_entry(key, gpu, &shapes)
     {
         return Ok((chain, Outcome::Hit, None));
     }
     let chain = encode_chain(texture, format, kind)?;
     match key {
-        Some((c, key)) => match c.write(&key, &chain) {
+        Some((c, key)) => match c.write_entry(&key, &chain) {
             Ok(()) => Ok((chain, Outcome::Stored, None)),
             Err(e) => Ok((chain, Outcome::Encoded, Some(e))),
         },
@@ -147,7 +160,7 @@ pub fn blocks_for(
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-    use crate::texture::{Level, Shape, mips};
+    use crate::texture::{AstcBlock, AstcChannel, Level, Shape, mips};
 
     fn texture(seed: u8) -> Texture {
         let image: Vec<u8> = (0..32u32 * 32).flat_map(|i| [(i as u8).wrapping_mul(seed), seed, 9, 255]).collect();
@@ -177,5 +190,59 @@ mod tests {
         std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
         assert_eq!(blocks_for(Some(&cache), &t, BlockFormat::Bc1, TextureKind::Color).unwrap().1, Outcome::Stored);
         assert_eq!(blocks_for(None, &t, BlockFormat::Bc1, TextureKind::Color).unwrap().1, Outcome::Encoded);
+    }
+
+    #[test]
+    fn astc_entries_round_trip_with_their_block_and_channel() {
+        let dir = TestDir::new("texcache-astc");
+        let cache = TextureCache::new(&dir.0.join("Cache"));
+        let format = GpuFormat::Astc { block: AstcBlock::B6x6, channel: AstcChannel::UnormSrgb };
+        let shapes = [(64, 64), (32, 32), (16, 16)];
+        let levels: Vec<BlockLevel> = shapes
+            .iter()
+            .enumerate()
+            .map(|(i, &(w, h))| BlockLevel {
+                width: w,
+                height: h,
+                data: vec![i as u8; format.level_bytes(w, h) as usize],
+            })
+            .collect();
+        let chain = BlockChain { format, levels };
+        let source = ContentHash::of(b"source");
+        let key = TextureCache::key_gpu(&source, format, TextureKind::Color, &shapes);
+        cache.write_entry(&key, &chain).unwrap();
+        assert_eq!(cache.read_entry(&key, format, &shapes), Some(chain.clone()));
+
+        let other_channel = GpuFormat::Astc { block: AstcBlock::B6x6, channel: AstcChannel::Unorm };
+        assert_ne!(TextureCache::key_gpu(&source, other_channel, TextureKind::Color, &shapes), key);
+        let other_block = GpuFormat::Astc { block: AstcBlock::B5x5, channel: AstcChannel::UnormSrgb };
+        assert_ne!(TextureCache::key_gpu(&source, other_block, TextureKind::Color, &shapes), key);
+        assert_eq!(cache.read_entry(&key, other_channel, &shapes), None);
+
+        for format in [
+            GpuFormat::Bc(BlockFormat::Bc1),
+            GpuFormat::Bc(BlockFormat::Bc7),
+            GpuFormat::Astc { block: AstcBlock::B4x4, channel: AstcChannel::Unorm },
+            GpuFormat::Astc { block: AstcBlock::B8x8, channel: AstcChannel::UnormSrgb },
+        ] {
+            assert_eq!(GpuFormat::from_code(format.code()), Some(format), "{format:?}");
+        }
+        assert_eq!(GpuFormat::from_code(0), None);
+        assert_eq!(GpuFormat::from_code(6), None);
+        assert_eq!(GpuFormat::from_code(0x100 | (9 << 4)), None);
+    }
+
+    #[test]
+    fn astc_level_sizes_use_ceil_blocks() {
+        let format = GpuFormat::Astc { block: AstcBlock::B6x6, channel: AstcChannel::Unorm };
+        assert_eq!(format.block_dims(), (6, 6));
+        assert_eq!(format.bytes_per_block(), 16);
+        assert_eq!(format.level_bytes(6, 6), 16);
+        assert_eq!(format.level_bytes(7, 5), 32);
+        assert_eq!(format.level_bytes(12, 12), 64);
+        assert_eq!(format.level_bytes(2048, 2048), 342 * 342 * 16);
+        let bc = GpuFormat::Bc(BlockFormat::Bc1);
+        assert_eq!(bc.level_bytes(8, 8), 32);
+        assert_eq!(bc.block_dims(), (4, 4));
     }
 }

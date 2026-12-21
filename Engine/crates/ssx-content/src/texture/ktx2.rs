@@ -196,7 +196,9 @@ pub(super) fn decode(bytes: &[u8], file: &str, limits: &Limits) -> Result<Parts,
         Texels::Bytes { .. } => None,
     };
     let chain = match texels {
-        Texels::Blocks { format, .. } if !cube && !opaque_bc1 => Some(BlockChain { format, levels: blocks }),
+        Texels::Blocks { format, .. } if !cube && !opaque_bc1 => {
+            Some(BlockChain { format: format.into(), levels: blocks })
+        }
         _ => None,
     };
     Ok(Parts { shape: if cube { Shape::Cube } else { Shape::Plane }, levels, blocks: chain, stored })

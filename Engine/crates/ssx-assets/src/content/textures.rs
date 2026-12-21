@@ -272,7 +272,7 @@ pub fn decode_xpr(data: &[u8], name: &str) -> Result<Texture> {
             let format = block_format(format)?;
             let levels =
                 levels.into_iter().map(|l| BlockLevel { width: l.width, height: l.height, data: l.blocks }).collect();
-            Some(BlockChain { format, levels })
+            Some(BlockChain { format: format.into(), levels })
         });
     Ok(Texture { shape, levels, blocks, kind: None, source: None })
 }

@@ -111,9 +111,13 @@ impl LevelPackages {
 
     pub fn texture(&self, content: &GameContent, id: &ContentId, want: &Want) -> Result<TextureFound, LoadError> {
         match self.textures.get(id) {
-            Some(TextureChoice::Package { source, layer, canonical }) => {
-                content.texture_for_gpu_from(canonical, source, *layer, want, false)
-            }
+            Some(TextureChoice::Package { source, layer, canonical }) => content.texture_for_gpu_from(
+                canonical,
+                source,
+                *layer,
+                want,
+                ssx_content::texture::CompressedTarget::None,
+            ),
             Some(TextureChoice::Disc) => content.base_texture(id, want),
             Some(TextureChoice::Unavailable(why)) => Err(LoadError::Failed { id: id.clone(), message: why.clone() }),
             None => content.texture(id, want),

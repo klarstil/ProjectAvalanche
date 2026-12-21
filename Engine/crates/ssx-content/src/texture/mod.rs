@@ -71,6 +71,160 @@ impl BlockFormat {
     }
 }
 
+/// ASTC LDR block footprint, matching wgpu's ASTC block list (the prebaked cache's first set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AstcBlock {
+    B4x4,
+    B5x5,
+    B6x6,
+    B8x8,
+}
+
+impl AstcBlock {
+    pub const ALL: [AstcBlock; 4] = [AstcBlock::B4x4, AstcBlock::B5x5, AstcBlock::B6x6, AstcBlock::B8x8];
+
+    pub const fn dims(self) -> (u32, u32) {
+        match self {
+            AstcBlock::B4x4 => (4, 4),
+            AstcBlock::B5x5 => (5, 5),
+            AstcBlock::B6x6 => (6, 6),
+            AstcBlock::B8x8 => (8, 8),
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            AstcBlock::B4x4 => "4x4",
+            AstcBlock::B5x5 => "5x5",
+            AstcBlock::B6x6 => "6x6",
+            AstcBlock::B8x8 => "8x8",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let raw = raw.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|b| b.name() == raw)
+    }
+}
+
+/// ASTC LDR channel encoding: sRGB colour or linear data/normals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AstcChannel {
+    Unorm,
+    UnormSrgb,
+}
+
+impl AstcChannel {
+    pub const fn name(self) -> &'static str {
+        match self {
+            AstcChannel::Unorm => "unorm",
+            AstcChannel::UnormSrgb => "srgb",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "unorm" | "linear" => Some(AstcChannel::Unorm),
+            "srgb" | "unormsrgb" => Some(AstcChannel::UnormSrgb),
+            _ => None,
+        }
+    }
+}
+
+/// The compressed format of a [`BlockChain`]: BC for the disc and mod encoders, ASTC LDR for the prebaked tvOS cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GpuFormat {
+    Bc(BlockFormat),
+    Astc { block: AstcBlock, channel: AstcChannel },
+}
+
+impl GpuFormat {
+    pub const fn block_dims(self) -> (u32, u32) {
+        match self {
+            GpuFormat::Bc(_) => (4, 4),
+            GpuFormat::Astc { block, .. } => block.dims(),
+        }
+    }
+
+    pub const fn bytes_per_block(self) -> usize {
+        match self {
+            GpuFormat::Bc(f) => f.bytes_per_block(),
+            GpuFormat::Astc { .. } => 16,
+        }
+    }
+
+    pub const fn level_bytes(self, width: u32, height: u32) -> u64 {
+        let (bw, bh) = self.block_dims();
+        width.div_ceil(bw) as u64 * height.div_ceil(bh) as u64 * self.bytes_per_block() as u64
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            GpuFormat::Bc(f) => f.name().to_string(),
+            GpuFormat::Astc { block, channel } => format!("ASTC {} {}", block.name(), channel.name()),
+        }
+    }
+
+    pub const fn code(self) -> u32 {
+        match self {
+            GpuFormat::Bc(f) => match f {
+                BlockFormat::Bc1 => 1,
+                BlockFormat::Bc2 => 2,
+                BlockFormat::Bc3 => 3,
+                BlockFormat::Bc4 => 4,
+                BlockFormat::Bc5 => 5,
+                BlockFormat::Bc7 => 7,
+            },
+            GpuFormat::Astc { block, channel } => {
+                let b = match block {
+                    AstcBlock::B4x4 => 0,
+                    AstcBlock::B5x5 => 1,
+                    AstcBlock::B6x6 => 2,
+                    AstcBlock::B8x8 => 3,
+                };
+                let c = match channel {
+                    AstcChannel::Unorm => 0,
+                    AstcChannel::UnormSrgb => 1,
+                };
+                0x100 | (b << 4) | c
+            }
+        }
+    }
+
+    pub fn from_code(code: u32) -> Option<Self> {
+        match code {
+            1 => Some(GpuFormat::Bc(BlockFormat::Bc1)),
+            2 => Some(GpuFormat::Bc(BlockFormat::Bc2)),
+            3 => Some(GpuFormat::Bc(BlockFormat::Bc3)),
+            4 => Some(GpuFormat::Bc(BlockFormat::Bc4)),
+            5 => Some(GpuFormat::Bc(BlockFormat::Bc5)),
+            7 => Some(GpuFormat::Bc(BlockFormat::Bc7)),
+            c if c & !0x1ff == 0 && c & 0x100 != 0 => {
+                let block = match (c >> 4) & 0xf {
+                    0 => AstcBlock::B4x4,
+                    1 => AstcBlock::B5x5,
+                    2 => AstcBlock::B6x6,
+                    3 => AstcBlock::B8x8,
+                    _ => return None,
+                };
+                let channel = match c & 0xf {
+                    0 => AstcChannel::Unorm,
+                    1 => AstcChannel::UnormSrgb,
+                    _ => return None,
+                };
+                Some(GpuFormat::Astc { block, channel })
+            }
+            _ => None,
+        }
+    }
+}
+
+impl From<BlockFormat> for GpuFormat {
+    fn from(format: BlockFormat) -> Self {
+        GpuFormat::Bc(format)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockLevel {
     pub width: u32,
@@ -80,7 +234,7 @@ pub struct BlockLevel {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockChain {
-    pub format: BlockFormat,
+    pub format: GpuFormat,
     pub levels: Vec<BlockLevel>,
 }
 
@@ -129,12 +283,22 @@ impl Texture {
         Ok(Texture { shape: Shape::Plane, levels, blocks: None, kind: None, source: None })
     }
 
+    /// The base width from the decoded levels, or from the compressed levels when only blocks are held.
     pub fn width(&self) -> u32 {
-        self.levels.first().map_or(0, |l| l.width)
+        self.levels
+            .first()
+            .map(|l| l.width)
+            .or_else(|| self.blocks.as_ref().and_then(|b| b.levels.first()).map(|l| l.width))
+            .unwrap_or(0)
     }
 
+    /// The base height from the decoded levels, or from the compressed levels when only blocks are held.
     pub fn height(&self) -> u32 {
-        self.levels.first().map_or(0, |l| l.height)
+        self.levels
+            .first()
+            .map(|l| l.height)
+            .or_else(|| self.blocks.as_ref().and_then(|b| b.levels.first()).map(|l| l.height))
+            .unwrap_or(0)
     }
 
     pub fn has_alpha(&self) -> bool {
@@ -143,6 +307,21 @@ impl Texture {
 
     pub fn decoded_bytes(&self) -> u64 {
         self.levels.iter().flat_map(|l| &l.images).map(|i| i.len() as u64).sum()
+    }
+}
+
+/// The compressed GPU format the caller's device can take (decision M6): BC where the adapter supports it, ASTC LDR
+/// where the runtime was built for it, else the RGBA8 fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CompressedTarget {
+    None,
+    Bc,
+    Astc,
+}
+
+impl CompressedTarget {
+    pub const fn is_compressed(self) -> bool {
+        !matches!(self, CompressedTarget::None)
     }
 }
 

@@ -28,7 +28,7 @@ fn blocked(format: BlockFormat) -> Texture {
     Texture {
         shape: Shape::Plane,
         levels: rgba.collect(),
-        blocks: Some(BlockChain { format, levels }),
+        blocks: Some(BlockChain { format: format.into(), levels }),
         kind: None,
         source: None,
     }

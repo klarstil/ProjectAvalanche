@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use ssx_content::texture::{BlockChain, BlockFormat, Shape, Texture};
+use ssx_content::texture::{BlockChain, BlockFormat, GpuFormat, Shape, Texture};
 use ssx_content::{ContentHash, ContentId, Kind};
 
 use super::textures::{DiscTextures, decode_path};
@@ -75,10 +75,10 @@ pub fn record_exports(app_dir: &Path, rows: &[ExportRow]) -> Result<PathBuf> {
 
 fn dds_blocks(chain: &BlockChain) -> Result<Vec<u8>> {
     let fourcc: &[u8; 4] = match chain.format {
-        BlockFormat::Bc1 => b"DXT1",
-        BlockFormat::Bc2 => b"DXT3",
-        BlockFormat::Bc3 => b"DXT5",
-        BlockFormat::Bc5 => b"ATI2",
+        GpuFormat::Bc(BlockFormat::Bc1) => b"DXT1",
+        GpuFormat::Bc(BlockFormat::Bc2) => b"DXT3",
+        GpuFormat::Bc(BlockFormat::Bc3) => b"DXT5",
+        GpuFormat::Bc(BlockFormat::Bc5) => b"ATI2",
         f => bail!("{} blocks are not exported", f.name()),
     };
     let first = chain.levels.first().context("no levels")?;
@@ -127,7 +127,7 @@ fn png_rgba(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub fn export_files(t: &Texture, name: &str, blocks: bool) -> Result<Vec<(String, Vec<u8>)>> {
-    let normal = t.blocks.as_ref().is_some_and(|b| b.format == BlockFormat::Bc5);
+    let normal = t.blocks.as_ref().is_some_and(|b| b.format == GpuFormat::Bc(BlockFormat::Bc5));
     match t.shape {
         Shape::Volume => bail!("a volume texture (the post-FX colour cube's data) is not exported"),
         Shape::Cube => Ok(vec![(format!("{name}.dds"), dds_cube(t)?)]),

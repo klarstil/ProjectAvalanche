@@ -39,6 +39,10 @@ pub struct Stage {
     pub dlc: Option<PathBuf>,
     /// Leave the DLC out and remove one a previous stage installed.
     pub no_dlc: bool,
+    /// Prebake ASTC entries up to this side (`--astc-max-side`, default 1024).
+    pub astc_max_side: u32,
+    /// Leave ASTC out (`--no-astc`): the app decodes textures on the device.
+    pub no_astc: bool,
 }
 
 impl Stage {
@@ -97,6 +101,8 @@ impl Stage {
         } else if let Some(source) = &self.dlc {
             install_dlc(source, &self.data.join("big"), &dlc_root, &self.out)?;
         }
+
+        crate::textures::prebake(&game, self.astc_max_side, self.no_astc)?;
 
         println!(
             "staged {} files ({}) into {}; {} font files, launch.json (--lang {})",
@@ -339,7 +345,16 @@ mod tests {
         fs::create_dir_all(&fonts).unwrap();
         fs::write(fonts.join("fonts.toml"), b"manifest").unwrap();
         fs::write(fonts.join("NotoSans-Regular.ttf"), b"font").unwrap();
-        Stage { data, out: root.join("Stage"), lang: "eng_us".into(), fonts, dlc: None, no_dlc: false }
+        Stage {
+            data,
+            out: root.join("Stage"),
+            lang: "eng_us".into(),
+            fonts,
+            dlc: None,
+            no_dlc: false,
+            astc_max_side: crate::textures::DEFAULT_ASTC_MAX_SIDE,
+            no_astc: false,
+        }
     }
 
     #[test]
@@ -420,6 +435,8 @@ mod tests {
             fonts: root.join("fonts"),
             dlc: None,
             no_dlc: false,
+            astc_max_side: crate::textures::DEFAULT_ASTC_MAX_SIDE,
+            no_astc: false,
         };
         let err = stage.run().unwrap_err().to_string();
         assert!(err.contains("tvos-bundler extract --iso"), "{err}");

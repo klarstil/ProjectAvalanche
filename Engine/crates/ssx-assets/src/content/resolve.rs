@@ -322,7 +322,7 @@ impl GameContent {
         image: usize,
         kind: TextureKind,
         want: &Want,
-        device_bc: bool,
+        target: texture::CompressedTarget,
     ) -> Result<texture::Found, LoadError> {
         let failed = |message: String| LoadError::Failed { id: model.clone(), message };
         let m = if super::characters::RIDER_KINDS.contains(&model.kind()) {
@@ -340,19 +340,22 @@ impl GameContent {
         let mut tex = texture::decode_file(&img.file_name, &img.bytes, &settings, &texture::Limits::default())
             .map_err(|e| failed(e.to_string()))?;
         let kind = texture::fit(tex.shape, Some(kind), want).map_err(|e| failed(format!("{}: {e}", img.file_name)))?;
-        if device_bc {
-            let target = match want.sampling {
+        if target == texture::CompressedTarget::Bc {
+            let format = match want.sampling {
                 Sampling::NormalXy => BlockFormat::Bc5,
                 Sampling::Texels if tex.has_alpha() => BlockFormat::Bc3,
                 Sampling::Texels => BlockFormat::Bc1,
             };
-            match self.blocks(&tex, target, kind) {
+            match self.blocks(&tex, format, kind) {
                 Ok(chain) => tex.blocks = Some(chain),
                 Err(e) => {
                     self.notice(format!("content: {model} image {image}: not block-encoded ({e}); uploaded as RGBA8"));
                     tex.blocks = None;
                 }
             }
+        } else {
+            // No runtime ASTC encoder (M4): a decoded model image stays RGBA8 on ASTC targets.
+            tex.blocks = None;
         }
         Ok(texture::Found { texture: tex, kind, layer: m.layer, source: m.source })
     }

@@ -131,6 +131,17 @@ re-signs the last archive without rebuilding it.
 The generated project is a normal Xcode project too: open `Stage/xcode/ProjectAvalanche.xcodeproj`, pick the Apple TV
 as the run destination and press Run.
 
+## Memory and textures
+
+tvOS Metal does not offer BC texture compression, so the disc's DXT blocks arrive as RGBA8 unless prebaked. `tvos-bundler stage` (and `build-sim`/`build-device`) prebakes ASTC LDR entries into `Stage/GameData/Cache/Textures/`:
+
+- Coverage (M2): plane `.xpr`/`.dds` textures whose larger side is over 256 px or whose decoded RGBA mip chain is over 256 KiB. Cubes and volumes stay on the decoded path for now. `--no-astc` skips the prebake, `--astc-max-side` (default 1024) caps the prebaked chain.
+- Encoder (M4): the Mac-side ARM astcenc via the `ctt-astcenc` 0.7.0 crate (`Engine/apps/tvos-bundler` only; the tvOS app links no encoder and only reads the cache). The AVTC container (`ssx-content/src/texture/cache.rs`, v2) stores the block/channel and encoder identity in the key and a blake3 trailer.
+- Block sizes (M3): colour 6x6 `UnormSrgb`, normals 5x5 `Unorm`, data 6x6 `Unorm`; a texture whose base dimensions are not multiples of the desired block (wgpu requires compressed dimensions to be multiple of the block) falls back to 8x8 for colour/data and 4x4 for normals, or 4x4 when 8x8 does not fit, and textures whose dimensions fit no block stay RGBA8. Overrides for A/B during `stage`: `SSX_ASTC_COLOR_BLOCK`, `SSX_ASTC_NORMAL_BLOCK`, `SSX_ASTC_DATA_BLOCK` (`4x4`, `5x5`, `6x6`, `8x8`).
+- Runtime (M6): the target is BC when the adapter supports it, else ASTC LDR, else RGBA8; `SSX_TEXTURE_FORMAT=bc|astc|rgba` overrides it and `SSX_BC_TEXTURES=off|fallback` forces the CPU path. A prebaked entry is read without decoding the source XPR/DDS; anything else falls back to the decoded path.
+- Cap (M7): the texture side cap starts at 512 px on tvOS (`SSX_TEXTURE_CAP` overrides, `off` disables); a memory warning tightens it lock-free to 256 px and lowers the upload budgets (8 MiB/frame → 2 MiB/frame) and decode pool budget (4 MiB in-flight).
+- Warnings (M1/M5/M8): the app shell (`src/main.m`) installs an application delegate and a notification observer; both call `avalanche_tvos_memory_warning()`. `SSX_TEST_MEMORY_WARNING_AT=<seconds>` / `SSX_TEST_MEMORY_WARNING=1` triggers the same path without system pressure. The response releases the UI library's decoded images (re-decoded on demand from the file source), work-ahead caches, the mid-ground/globe assets when off the globe, and the post LUT — never walking assets or entities.
+
 ## Notes
 
 - Deployment target: tvOS 26.0 (the engineer's Apple TV 4K).

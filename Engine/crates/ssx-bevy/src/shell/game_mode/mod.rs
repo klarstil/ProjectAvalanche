@@ -820,7 +820,11 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     app.init_resource::<crate::ride::rumble::RumbleTarget>();
     display::register(&mut app, &a.window, !test_run, !test_run || real_focus, a.resolution_scale);
     app.insert_resource(scene)
-        .insert_resource(ui::globe::GlobeView { assets: globe_assets, ..default() })
+        .insert_resource(ui::globe::GlobeView {
+            assets_source: globe_assets.as_ref().map(|a| (a.big_root.clone(), a.data.clone())),
+            assets: globe_assets,
+            ..default()
+        })
         .insert_resource(pace::FramePace { limit: a.frame_limit, ..default() })
         .insert_resource(pace::FramePace { limit: a.frame_limit, ..default() }.settings())
         .init_resource::<pace::PhaseLock>()
