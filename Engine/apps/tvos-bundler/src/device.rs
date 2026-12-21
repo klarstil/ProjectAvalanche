@@ -5,7 +5,7 @@
 //! detected from the Mac's signing identities when it is not given.
 //!
 //! The save: tvOS keeps the game's writable folder in `Library/Caches/ProjectAvalanche` (D9), which the system may
-//! purge. Every install first copies it to `Game-Data/save-backups/<timestamp>/` (in the app's `appData` domain), and
+//! purge. Every install first copies it to `Game-Data/save-backups/<timestamp>/` (in the app's `appDataContainer` domain), and
 //! `restore-save` puts one back.
 
 use std::ffi::OsString;
@@ -360,7 +360,7 @@ fn backup_save(device: &Device, bundle_id: &str, to: &Path) -> Result<()> {
         os("--device"),
         os(device.udid.clone()),
         os("--domain-type"),
-        os("appData"),
+        os("appDataContainer"),
         os("--domain-identifier"),
         os(bundle_id),
         os("--source"),
@@ -473,7 +473,7 @@ fn copy_perf(device: &Device, bundle_id: &str, out: &Path) -> Result<()> {
         os("--device"),
         os(device.udid.clone()),
         os("--domain-type"),
-        os("appData"),
+        os("appDataContainer"),
         os("--domain-identifier"),
         os(bundle_id),
         os("--source"),
@@ -509,7 +509,7 @@ impl RestoreSave {
             os("--device"),
             os(device.udid),
             os("--domain-type"),
-            os("appData"),
+            os("appDataContainer"),
             os("--domain-identifier"),
             os(self.bundle_id.clone()),
             os("--source"),
