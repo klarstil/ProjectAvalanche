@@ -182,6 +182,10 @@ fn report_gpu(
     }
 }
 
+fn log_startup_memory() {
+    info!("memory: {} starting: {}", crate::shell::level::MEMORY_BUILD, crate::shell::level::footprint());
+}
+
 fn start_failure_hook() {
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
@@ -721,6 +725,8 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     #[cfg(target_os = "tvos")]
     app.add_systems(Update, exit_on_app_exit);
     app.add_systems(Startup, report_gpu);
+    app.add_systems(Startup, log_startup_memory);
+    crate::memory::register(&mut app);
     app.insert_resource(ui::UiHookSource::new(ssx_assets::content::GameContent::of(&a.big_root)));
     app.add_systems(Update, app_lifecycle.before(shell_step));
     app.insert_resource(crate::shell::device_loss::ShellEndsOnRenderStop::default());
@@ -1032,6 +1038,12 @@ impl Shell {
             return;
         }
         self.suspended = true;
+        self.release_view_assets();
+    }
+
+    /// Releases the view-owned assets and session caches while the app is in the background; the UI restores them
+    /// lazily when it is shown again. Called by [`Shell::suspend`].
+    fn release_view_assets(&mut self) {
         self.movie = None;
         self.backdrop.suspend();
     }

@@ -2,6 +2,7 @@ mod audio;
 mod camera;
 mod frame_task;
 mod load_pool;
+pub mod memory;
 mod model_view;
 #[cfg(feature = "net")]
 mod net;

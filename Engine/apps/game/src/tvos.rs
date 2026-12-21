@@ -41,6 +41,16 @@ pub extern "C" fn avalanche_tvos_main() {
     }
 }
 
+/// The app shell's memory-warning hook: both `applicationDidReceiveMemoryWarning:` and the
+/// `UIApplicationDidReceiveMemoryWarningNotification` observer call it on the main thread.
+///
+/// # Safety
+/// Called from the main thread at any time after the app starts; touches only lock-free atomics.
+#[unsafe(no_mangle)]
+pub extern "C" fn avalanche_tvos_memory_warning() {
+    ssx_bevy::memory::note_warning();
+}
+
 fn run_from_bundle() -> Result<()> {
     let resources = resources()?;
     let home = caches()?.join("ProjectAvalanche");

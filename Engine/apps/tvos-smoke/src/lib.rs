@@ -25,6 +25,13 @@ extern "C" fn avalanche_tvos_main() {
         .run();
 }
 
+/// The app shell's memory-warning hook. The smoke app has no caches to release, so it only logs the callback.
+// Project Avalanche patch: the memory-warning export `main.m` calls.
+#[unsafe(no_mangle)]
+extern "C" fn avalanche_tvos_memory_warning() {
+    eprintln!("smoke: memory warning");
+}
+
 /// Report the GPU adapter name and BC texture support.
 fn report_gpu(
     info: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
