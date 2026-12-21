@@ -178,9 +178,9 @@ impl Shell {
                 match received {
                     Ok(Ok(loaded)) => {
                         info!(
-                            "shell: the level's data arrived after {:.2} s; resident {}",
+                            "shell: the level's data arrived after {:.2} s; {}",
                             since.elapsed().as_secs_f32(),
-                            crate::shell::level::resident()
+                            crate::shell::level::footprint()
                         );
                         self.loading = None;
                         self.set_op(WorldOp::Spawn(Box::new(loaded)));

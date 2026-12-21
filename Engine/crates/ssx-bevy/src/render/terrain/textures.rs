@@ -48,11 +48,22 @@ fn kept_blocks(blocks: Option<BlockChain>) -> Option<BlockChain> {
     if block_textures() { blocks } else { None }
 }
 
+fn compression_flags(formats: bevy::image::CompressedImageFormats) -> String {
+    use bevy::image::CompressedImageFormats as F;
+    let parts: Vec<&str> = [(F::ASTC_LDR, "ASTC_LDR"), (F::ASTC_HDR, "ASTC_HDR"), (F::BC, "BC"), (F::ETC2, "ETC2")]
+        .into_iter()
+        .filter(|(flag, _)| formats.contains(*flag))
+        .map(|(_, name)| name)
+        .collect();
+    if parts.is_empty() { "none".into() } else { parts.join(" ") }
+}
+
 pub fn init_block_textures(app: &mut bevy::app::App) {
-    let bc = app
+    let formats = app
         .world()
         .get_resource::<bevy::image::CompressedImageFormatSupport>()
-        .is_some_and(|s| s.0.contains(bevy::image::CompressedImageFormats::BC));
+        .map_or(bevy::image::CompressedImageFormats::NONE, |s| s.0);
+    let bc = formats.contains(bevy::image::CompressedImageFormats::BC);
     let fallback = std::env::var("SSX_BC_TEXTURES").is_ok_and(|v| v == "fallback");
     if !bc || fallback {
         BLOCK_TEXTURES.store(false, Ordering::Relaxed);
@@ -61,9 +72,11 @@ pub fn init_block_textures(app: &mut bevy::app::App) {
     }
     let cap = ssx_content::texture::cap_side();
     bevy::log::info!(
-        "textures: {}{}",
-        if block_textures() { "the disc's BC blocks on the GPU" } else { "decoded to RGBA8" },
-        cap.map_or_else(String::new, |side| format!(", mip-capped to {side} px"))
+        "textures: {} [{}]; {}; cap {}",
+        crate::shell::level::MEMORY_BUILD,
+        compression_flags(formats),
+        if block_textures() { "target BC (the disc's blocks on the GPU)" } else { "target RGBA8 (decoded)" },
+        cap.map_or_else(|| "off".into(), |side| format!("{side} px"))
     );
 }
 

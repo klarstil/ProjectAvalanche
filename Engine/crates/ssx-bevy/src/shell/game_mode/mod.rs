@@ -1064,6 +1064,7 @@ fn app_lifecycle(
                 if let Some(d) = device.as_deref_mut() {
                     d.suspend();
                 }
+                info!("memory: suspended: {}", crate::shell::level::footprint());
             }
             bevy::window::AppLifecycle::WillResume | bevy::window::AppLifecycle::Running => {
                 if time.is_paused() {
@@ -1074,6 +1075,7 @@ fn app_lifecycle(
                 if let Some(d) = device.as_deref_mut() {
                     d.resume();
                 }
+                info!("memory: resumed: {}", crate::shell::level::footprint());
             }
             bevy::window::AppLifecycle::Idle => {}
         }
@@ -1086,6 +1088,7 @@ fn app_lifecycle(
 #[cfg(target_os = "tvos")]
 fn exit_on_app_exit(mut exits: MessageReader<AppExit>) {
     if let Some(code) = app_exit_code(exits.read()) {
+        info!("memory: exiting: {}", crate::shell::level::footprint());
         ssx_core::output::flush();
         std::process::exit(code);
     }

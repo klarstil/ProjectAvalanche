@@ -1045,8 +1045,35 @@ pub fn stats(world: &mut World) -> String {
         len::<crate::render::objects::foreground::ForegroundMaterial>(w),
         len::<crate::rider::material::CharacterMaterial>(w),
         len::<bevy::render::storage::ShaderBuffer>(w),
-        resident()
+        footprint()
     )
+}
+
+/// The memory build marker, logged at startup so a device or Simulator log proves which binary is installed.
+pub(crate) const MEMORY_BUILD: &str = "tvos-memory 2026-12-21";
+
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
+unsafe extern "C" {
+    fn os_proc_available_memory() -> usize;
+}
+
+/// The memory the system says this process may still allocate (`os_proc_available_memory`); `-` where no such call
+/// exists or the system reports no limit.
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
+pub(crate) fn available() -> String {
+    // SAFETY: the call takes no arguments and only reads the process's memory limit.
+    let bytes = unsafe { os_proc_available_memory() };
+    if bytes == 0 { "-".into() } else { format!("{:.0} MiB available", bytes as f64 / (1024.0 * 1024.0)) }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
+pub(crate) fn available() -> String {
+    "-".into()
+}
+
+/// The process's footprint and the system's remaining budget, for the memory logs.
+pub(crate) fn footprint() -> String {
+    format!("resident {}, {}", resident(), available())
 }
 
 #[cfg(target_os = "linux")]
@@ -1224,5 +1251,9 @@ mod tests {
     fn resident_reads_the_apple_footprint() {
         let r = super::resident();
         assert!(r.ends_with(" MiB") || r.contains(" MiB ("), "{r}");
+        let a = super::available();
+        assert!(a == "-" || a.ends_with(" MiB available"), "{a}");
+        let f = super::footprint();
+        assert!(f.starts_with("resident "), "{f}");
     }
 }
