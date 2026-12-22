@@ -10,6 +10,7 @@ pub mod geotags;
 pub mod hooks;
 pub mod lighting;
 pub mod objects;
+pub mod optimize;
 pub mod post;
 pub mod reload;
 pub mod ribbons;

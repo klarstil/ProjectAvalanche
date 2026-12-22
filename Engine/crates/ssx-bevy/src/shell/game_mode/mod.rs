@@ -703,6 +703,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
         ui::globe::GlobePlugin,
         crate::render::uploads::LevelUploadsPlugin,
     ));
+    app.add_plugins(crate::render::optimize::MetalOptimizePlugin);
     // Project Avalanche tvOS patch: frame pacing against the display's refresh rate (the Apple TV reports 60, newer
     // ones 120 through `UIScreen.maximumFramesPerSecond`), so the frames are spread evenly instead of bursting under
     // vsync. `Limiter::Auto` is the plugin's default.
