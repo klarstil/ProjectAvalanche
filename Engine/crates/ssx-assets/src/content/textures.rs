@@ -169,7 +169,7 @@ impl DiscTextures {
         if path.extension().and_then(|e| e.to_str()) != Some("xpr") {
             return None;
         }
-        let data = std::fs::read(path).ok()?;
+        let data = ssx_files::paged::MappedFile::open(path).ok()?;
         let xpr = XprFile::parse(&data).ok()?;
         let fetch = &xpr.resources.first()?.fetch;
         let identity = [Swizzle::X, Swizzle::Y, Swizzle::Z, Swizzle::W];
@@ -196,7 +196,7 @@ pub struct DiscHeader {
 }
 
 pub fn header_of(path: &Path) -> Result<DiscHeader> {
-    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let data = ssx_files::paged::MappedFile::open(path).with_context(|| format!("reading {}", path.display()))?;
     match path.extension().and_then(|e| e.to_str()) {
         Some("xpr") => {
             let xpr = XprFile::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
@@ -291,7 +291,7 @@ pub fn decode_dds(data: &[u8], name: &str) -> Result<Texture> {
 }
 
 pub fn decode_path(path: &Path) -> Result<Texture> {
-    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let data = ssx_files::paged::MappedFile::open(path).with_context(|| format!("reading {}", path.display()))?;
     let name = path.display().to_string();
     match path.extension().and_then(|e| e.to_str()) {
         Some("xpr") => decode_xpr(&data, &name),

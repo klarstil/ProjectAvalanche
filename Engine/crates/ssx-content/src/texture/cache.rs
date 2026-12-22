@@ -114,16 +114,13 @@ impl TextureCache {
     }
 }
 
-fn read_capped(path: &Path, len: u64) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
+fn read_capped(path: &Path, len: u64) -> Option<ssx_files::paged::MappedFile> {
+    let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() != len {
         return None;
     }
-    let mut out = Vec::with_capacity(len as usize);
-    file.take(len + 1).read_to_end(&mut out).ok()?;
-    (out.len() as u64 == len).then_some(out)
+    let map = ssx_files::paged::MappedFile::open(path).ok()?;
+    (map.len() as u64 == len).then_some(map)
 }
 
 pub fn blocks_for(
