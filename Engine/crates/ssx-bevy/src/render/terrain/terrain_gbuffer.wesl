@@ -107,13 +107,24 @@ fn base_diffuse(k: u32, s: Surface, w: vec3<f32>) -> vec4<f32> {
 }
 
 fn deformation(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
-    let tile_uv = p.xz * tracks.tile.x + tracks.tile.yz;
     let size = vec2<i32>(tracks.size.xy);
-    let idx = textureLoad(track_lookup, clamp(vec2<i32>(floor(tile_uv)), vec2(0), size - 1), 0).x;
+    let view = normalize(view_bindings::view.world_position - p);
+    var tile_uv = p.xz * tracks.tile.x + tracks.tile.yz;
+    var idx = textureLoad(track_lookup, clamp(vec2<i32>(floor(tile_uv)), vec2(0), size - 1), 0).x;
     if idx >= 65535u {
         return vec3(0.0, 0.0, 1.0);
     }
-    let d = textureSampleLevel(track_tiles, track_sampler, fract(tile_uv), i32(idx), 0.0);
+    var d = textureSampleLevel(track_tiles, track_sampler, fract(tile_uv), i32(idx), 0.0);
+    for (var step = 0u; step < 3u; step++) {
+        let mask = saturate((d.w - 0.15) * 4.0);
+        let next_uv = tile_uv + view.xz * (mask * 0.025);
+        let next_idx = textureLoad(track_lookup, clamp(vec2<i32>(floor(next_uv)), vec2(0), size - 1), 0).x;
+        if mask > 0.0 && next_idx < 65535u {
+            tile_uv = next_uv;
+            idx = next_idx;
+            d = textureSampleLevel(track_tiles, track_sampler, fract(tile_uv), i32(idx), 0.0);
+        }
+    }
     let f = saturate(4.0 * n.y - 0.6);
     return vec3(2.0 * (d.xy - 0.5) * f, saturate(1.0 - 100.0 * abs((d.w - 0.75) * f)));
 }

@@ -168,7 +168,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let s = t * t * (3.0 - 2.0 * t);
             albedo = mix(albedo, vec3(0.5), s);
             spec = mix(spec, params.snow.w, s);
-            glint = s * gl::snow_glint(light, sparkle * 2.0 - 1.0, n, v, lit.rgb);
+            glint = s * gl::snow_glint(light, sparkle * 2.0 - 1.0, n, v, lit.rgb, length(dpdx(p.xz)) + length(dpdy(p.xz)));
         }
         col = lit.rgb * ao_tint * albedo + spec_light * spec + glint;
         col += params.shading.w * glow_mask * albedo / max(light.misc.y, 1e-6);

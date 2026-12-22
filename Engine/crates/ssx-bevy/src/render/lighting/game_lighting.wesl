@@ -340,15 +340,24 @@ fn forward_ramp(l: GameLight, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     return ramp_diffuse(l, n, v, 1.0);
 }
 
-fn snow_glint(l: GameLight, sp_view: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse_light: vec3<f32>) -> f32 {
+fn snow_glint(l: GameLight, sp_view: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse_light: vec3<f32>, footprint: f32) -> f32 {
     let sp = (view_bindings::view.world_from_view * vec4(sp_view, 0.0)).xyz;
     let ns = normalize(n + sp);
     let lr = reflect(l.light_dir.xyz, ns);
     let gate = select(0.0, 1.0, dot(sp_view, sp_view) > 0.01);
-    let glint = saturate(gate * l.sparkle.z * pow(saturate(dot(-v, lr)), l.sparkle.y));
+    let atten = 1.0 / (1.0 + 6.0 * max(footprint, 0.0));
+    let glint = saturate(gate * l.sparkle.z * pow(max(saturate(dot(-v, lr)), 0.0), max(l.sparkle.y, 1e-4))) * atten;
     let range = l.misc.x - l.sparkle.w;
     let ramp = saturate((dot(diffuse_light, LUMA) - l.sparkle.w) / select(range, 1e-6, abs(range) < 1e-6));
     return glint * ramp;
+}
+
+fn snow_backscatter(l: GameLight, n: vec3<f32>, v: vec3<f32>, cvg: f32) -> vec3<f32> {
+    let wrap = saturate((dot(n, l.light_dir.xyz) + 0.35) / 1.35);
+    let back = saturate(dot(-n, l.light_dir.xyz));
+    let rim = saturate(1.0 - abs(dot(n, v)));
+    let tint = vec3<f32>(0.55, 0.85, 1.0);
+    return tint * l.ramp_lit.rgb * (0.18 * wrap * back + 0.10 * rim) * max(cvg, 0.0);
 }
 
 fn fog_amount(l: GameLight, world_position: vec3<f32>) -> f32 {

@@ -82,7 +82,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let specular_light = lit.a;
 
     let ao = 1.0 + light.specular.w * (in.uv_b.x - 1.0);
-    let ao_tint = mix(light.ramp_shade.rgb, vec3(1.0), ao);
+    let snow_shade = mix(light.ramp_shade.rgb, light.ramp_shade.rgb * vec3(0.74, 0.88, 1.0), cvg);
+    let ao_tint = mix(snow_shade, vec3(1.0), ao);
     let r_view = (view_bindings::view.view_from_world * vec4(reflect(-v, normal), 0.0)).xyz;
     let cube = textureSampleGrad(reflect_cube, cube_sampler, r_view, dpdx(r_view), dpdy(r_view)).rgb;
     let f0 = terrain.reflect.y;
@@ -95,11 +96,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if group != 2u && group != 3u {
         let tile = light.sparkle.x;
         let sp = textureSampleGrad(sparkle_normal, sparkle_sampler, s.p.xz * tile, s.dx.xz * tile, s.dy.xz * tile);
-        glint = cvg * gl::snow_glint(light, sp.xyz * 2.0 - 1.0, normal, v, diffuse_light);
+        let footprint = max(length(s.dx), length(s.dy));
+        glint = cvg * gl::snow_glint(light, sp.xyz * 2.0 - 1.0, normal, v, diffuse_light, footprint);
     }
     var col = diffuse_light * ao_tint * albedo
-        + specular * (light.specular.rgb * specular_light * ao + env)
-        + glint;
+        + specular * (light.specular.rgb * specular_light + env) * ao
+        + glint
+        + gl::snow_backscatter(light, normal, v, cvg);
 @if(SSX_HOOK_SURFACE)
     col += emission;
 
