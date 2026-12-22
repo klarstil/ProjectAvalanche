@@ -129,7 +129,7 @@ fn load_image(content: &ssx_assets::content::GameContent, id: &ContentId) -> Res
     if texels.len() as u64 != u64::from(w) * u64::from(h) * 4 {
         return Err(format!("{id}: not decoded to 8-bit RGBA texels"));
     }
-    Ok(ImageData { width: w, height: h, rgba: texels.clone(), source: id.to_string() })
+    Ok(ImageData { width: w, height: h, rgba: texels.clone().into(), source: id.to_string() })
 }
 
 pub(super) fn colour(c: u32) -> [f32; 4] {

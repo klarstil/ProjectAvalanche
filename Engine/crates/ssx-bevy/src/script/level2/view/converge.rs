@@ -83,7 +83,7 @@ pub(super) fn images(v: &mut Views, wanted: &ViewSync, engine: &mut ModelViews) 
             }
             Source::Pixels { size, rgba } => {
                 let source = format!("{}:generated/{}", w.package, w.name);
-                let image = ImageData { width: size[0], height: size[1], rgba: rgba.0.as_ref().clone(), source };
+                let image = ImageData { width: size[0], height: size[1], rgba: rgba.0.as_ref().clone().into(), source };
                 v.done.insert(key.clone(), (w.serial, Ok(*size)));
                 v.pictures.insert(key, (w.serial, Arc::new(image)));
             }

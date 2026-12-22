@@ -279,7 +279,7 @@ impl FileSource for Disc {
             return Ok(ImageData {
                 width: level.width,
                 height: level.height,
-                rgba: level.images.into_iter().next().with_context(|| format!("{path}: no image"))?,
+                rgba: level.images.into_iter().next().with_context(|| format!("{path}: no image"))?.into(),
                 source: path.to_string(),
             });
         }
@@ -288,7 +288,7 @@ impl FileSource for Disc {
             content.texture(&id, &ssx_content::texture::Want::PLANE).with_context(|| format!("decoding {path}"))?;
         let level = found.texture.levels.into_iter().next().with_context(|| format!("{path}: no level"))?;
         let (width, height) = (level.width, level.height);
-        let rgba = level.images.into_iter().next().with_context(|| format!("{path}: no image"))?;
+        let rgba = level.images.into_iter().next().with_context(|| format!("{path}: no image"))?.into();
         Ok(ImageData { width, height, rgba, source: path.to_string() })
     }
 }

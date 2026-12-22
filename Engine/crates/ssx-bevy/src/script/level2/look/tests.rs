@@ -74,7 +74,7 @@ fn a_colour_asks_for_the_familys_look_hook() {
 #[test]
 fn masks_are_capped() {
     let mut looks = Looks::default();
-    let picture = Arc::new(ImageData { width: 1, height: 1, rgba: vec![0; 4], source: "m".into() });
+    let picture = Arc::new(ImageData { width: 1, height: 1, rgba: vec![0; 4].into(), source: "m".into() });
     let held = |package: &str, bytes| LiveMask {
         picture: picture.clone(),
         mask: Some(Mask { handle: Handle::default(), bytes, package: package.into() }),

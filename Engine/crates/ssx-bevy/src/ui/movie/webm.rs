@@ -148,7 +148,7 @@ impl WebmMovie {
         if let Some(f) = self.play.due((t * 1e9) as i64)
             && let Some(mut img) = images.get_mut(&self.image)
         {
-            img.data = Some(f.rgba);
+            img.data = Some(f.rgba.to_vec());
         }
         if self.play.received != received || !self.play.waiting() {
             self.since_picture = 0.0;

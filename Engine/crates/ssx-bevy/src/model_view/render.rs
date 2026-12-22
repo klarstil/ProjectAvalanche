@@ -52,7 +52,12 @@ fn on_readback(
         return;
     }
     let image = unpad(&done.data, size).map(|rgba| {
-        Arc::new(ImageData { width: size.x, height: size.y, rgba, source: format!("model render {}", id.0) })
+        Arc::new(ImageData {
+            width: size.x,
+            height: size.y,
+            rgba: rgba.into(),
+            source: format!("model render {}", id.0),
+        })
     });
     views.finish(id, image);
     if let Some(s) = views.slots[RENDER_SLOT].as_mut().filter(|s| s.render.is_some_and(|r| r.0 == id)) {

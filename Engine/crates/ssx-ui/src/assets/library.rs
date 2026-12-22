@@ -28,7 +28,9 @@ struct ImageSlot {
 
 fn empty_image() -> Arc<ImageData> {
     static EMPTY: OnceLock<Arc<ImageData>> = OnceLock::new();
-    EMPTY.get_or_init(|| Arc::new(ImageData { width: 1, height: 1, rgba: vec![0; 4], source: String::new() })).clone()
+    EMPTY
+        .get_or_init(|| Arc::new(ImageData { width: 1, height: 1, rgba: vec![0; 4].into(), source: String::new() }))
+        .clone()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -483,7 +485,7 @@ impl Library {
         let img = Arc::new(loaded.unwrap_or_else(|| ImageData {
             width: 1,
             height: 1,
-            rgba: vec![0; 4],
+            rgba: vec![0; 4].into(),
             source: slot.source.clone(),
         }));
         *slot.data.lock().unwrap_or_else(PoisonError::into_inner) = Some(img.clone());
@@ -1067,7 +1069,7 @@ mod tests {
         }
         fn image(&self, path: &str) -> Result<ImageData> {
             if path == "a.dds" {
-                Ok(ImageData { width: 2, height: 1, rgba: vec![9; 8], source: path.into() })
+                Ok(ImageData { width: 2, height: 1, rgba: vec![9; 8].into(), source: path.into() })
             } else {
                 Err(anyhow::anyhow!("{path}: no image"))
             }
@@ -1077,12 +1079,13 @@ mod tests {
     #[test]
     fn releasing_images_keeps_ids_and_decodes_them_again_on_demand() {
         let mut lib = Library::new(Box::new(Files));
-        let id = lib.insert_image(ImageData { width: 2, height: 1, rgba: vec![9; 8], source: "a.dds".into() });
-        assert_eq!((lib.images_len(), lib.image(id).rgba.clone()), (1, vec![9; 8]));
+        let id = lib.insert_image(ImageData { width: 2, height: 1, rgba: vec![9; 8].into(), source: "a.dds".into() });
+        assert_eq!((lib.images_len(), lib.image(id).rgba.to_vec()), (1, vec![9; 8]));
         assert_eq!(lib.release_images(), (1, 8));
         assert_eq!(lib.images_len(), 1, "ids stay stable across a release");
         assert_eq!(lib.image(id).rgba, vec![9; 8], "decoded again from the source on demand");
-        let other = lib.insert_image(ImageData { width: 1, height: 1, rgba: vec![1; 4], source: "nope.dds".into() });
+        let other =
+            lib.insert_image(ImageData { width: 1, height: 1, rgba: vec![1; 4].into(), source: "nope.dds".into() });
         assert_eq!(lib.release_images(), (1, 8), "a slot with no source file stays decoded");
         assert_eq!(lib.image(other).rgba, vec![1; 4]);
         assert_eq!(lib.image(999).width, 1, "an out-of-range id is the 1x1 placeholder");

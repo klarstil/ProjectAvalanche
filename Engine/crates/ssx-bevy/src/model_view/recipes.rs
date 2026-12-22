@@ -69,7 +69,7 @@ pub(super) fn follow(mut views: ResMut<ModelViews>, mut state: Local<Recipes>, t
                     let reads = views
                         .take_render_reads(id)
                         .unwrap_or_else(|| ssx_content::reads::Reads { overflow: true, ..Default::default() });
-                    Rendered { rgba: image.rgba.clone(), reads }
+                    Rendered { rgba: image.rgba.to_vec(), reads }
                 });
                 state.peak_held = state.peak_held.max(views.held());
                 match &result {

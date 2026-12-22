@@ -229,7 +229,7 @@ mod tests {
             if path != "b.dds" {
                 bail!("{path}: no image");
             }
-            Ok(ImageData { width: 1, height: 1, rgba: vec![1, 2, 3, 4], source: path.into() })
+            Ok(ImageData { width: 1, height: 1, rgba: vec![1, 2, 3, 4].into(), source: path.into() })
         }
     }
 
@@ -299,7 +299,7 @@ mod tests {
             if path != "data/common/fe/icon.dds" {
                 bail!("{path}: no image");
             }
-            Ok(ImageData { width: 1, height: 1, rgba: vec![9; 4], source: path.into() })
+            Ok(ImageData { width: 1, height: 1, rgba: vec![9; 4].into(), source: path.into() })
         }
     }
 

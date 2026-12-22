@@ -297,7 +297,7 @@ fn make(root: &Path, package: &str, kind: FileKind, name: &str) -> Made {
             (level.width, level.height, rgba)
         }
     };
-    let picture = ImageData { width, height, rgba, source: id };
+    let picture = ImageData { width, height, rgba: rgba.into(), source: id };
     Ok((file, picture))
 }
 
@@ -306,7 +306,7 @@ mod tests {
     use super::*;
 
     fn picture(side: u32) -> ImageData {
-        ImageData { width: side, height: side, rgba: vec![0; (side * side * 4) as usize], source: String::new() }
+        ImageData { width: side, height: side, rgba: vec![0; (side * side * 4) as usize].into(), source: String::new() }
     }
 
     fn held(u: &mut UserImages, package: &str, name: &str, side: u32, asked: u64) {

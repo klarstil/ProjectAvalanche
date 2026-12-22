@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use ssx_files::paged::PagedBytes;
 
 use crate::fs::{FileSource, normalise};
 
@@ -6,7 +7,9 @@ use crate::fs::{FileSource, normalise};
 pub struct ImageData {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    /// The decoded RGBA8 pixels; a file-backed `MAP_SHARED` buffer on tvOS so decoded UI images stay out of the
+    /// process's dirty Jetsam footprint.
+    pub rgba: PagedBytes,
     pub source: String,
 }
 

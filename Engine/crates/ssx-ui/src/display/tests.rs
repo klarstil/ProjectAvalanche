@@ -480,7 +480,7 @@ fn one_packages_text_images_leave_anothers_loading() {
                 p if p.contains("/big") => 4096,
                 _ => anyhow::bail!("{path}: no such image"),
             };
-            Ok(crate::image::ImageData { width: side, height: side, rgba: Vec::new(), source: path.into() })
+            Ok(crate::image::ImageData { width: side, height: side, rgba: Vec::new().into(), source: path.into() })
         }
         fn package_origin(&self, path: &str) -> Option<PackageOrigin> {
             let p = path.strip_prefix("data/common/fe/views/")?.strip_suffix(".gfx")?;

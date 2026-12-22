@@ -195,7 +195,7 @@ fn step(
             let extent = Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 };
             let usage = RenderAssetUsages::MAIN_WORLD;
             let image =
-                Image::new(extent, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8UnormSrgb, usage);
+                Image::new(extent, TextureDimension::D2, img.rgba.to_vec(), TextureFormat::Rgba8UnormSrgb, usage);
             let path = w.get(2).ok_or("no file")?;
             image.try_into_dynamic().map_err(|e| e.to_string())?.save(path).map_err(|e| e.to_string())?;
         }

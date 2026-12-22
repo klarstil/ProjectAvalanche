@@ -72,7 +72,12 @@ impl Generated {
                 rgba.extend([cr, cg, cb, (alpha * 255.0).round() as u8]);
             }
         }
-        let img = Arc::new(ImageData { width: WHEEL, height: WHEEL, rgba, source: "mod menus: colour wheel".into() });
+        let img = Arc::new(ImageData {
+            width: WHEEL,
+            height: WHEEL,
+            rgba: rgba.into(),
+            source: "mod menus: colour wheel".into(),
+        });
         self.wheel = Some((key, img.clone()));
         img
     }
@@ -90,7 +95,12 @@ impl Generated {
             rgba.extend([r, g, b].map(|c| (f32::from(c) * v).round() as u8));
             rgba.push(255);
         }
-        let img = Arc::new(ImageData { width: 1, height: BAR, rgba, source: "mod menus: brightness bar".into() });
+        let img = Arc::new(ImageData {
+            width: 1,
+            height: BAR,
+            rgba: rgba.into(),
+            source: "mod menus: brightness bar".into(),
+        });
         self.bar = Some((rgb, img.clone()));
         img
     }
@@ -212,7 +222,8 @@ mod tests {
             ],
             ..MenuOverlay::default()
         };
-        let live = Arc::new(ImageData { width: 2, height: 2, rgba: vec![255; 16], source: "pkg:generated/a".into() });
+        let live =
+            Arc::new(ImageData { width: 2, height: 2, rgba: vec![255; 16].into(), source: "pkg:generated/a".into() });
         let mut pics = Pictures { base: 7, list: vec![live.clone()] };
         let mut seen = Vec::new();
         let draws = m.drawn(&o, &mut pics, &mut |d, pics| {

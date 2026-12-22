@@ -27,7 +27,12 @@ fn materials() -> Mutex<BTreeMap<BaseLook, Arc<BTreeSet<String>>>> {
 
 fn rgba(side: u32, v: u8) -> Picture {
     let rgba = vec![v; (side * side * 4) as usize];
-    Picture::Rgba(Arc::new(ImageData { width: side, height: side, rgba, source: "pkg:generated/x".into() }))
+    Picture::Rgba(Arc::new(ImageData {
+        width: side,
+        height: side,
+        rgba: rgba.into(),
+        source: "pkg:generated/x".into(),
+    }))
 }
 
 fn job(dir: &Dir, asked: Vec<Asked>) -> Job {
