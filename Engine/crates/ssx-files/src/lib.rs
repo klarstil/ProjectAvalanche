@@ -4,6 +4,7 @@ mod commit;
 mod error;
 mod folder;
 mod identity;
+pub mod paged;
 mod slot;
 mod sys;
 #[cfg(test)]
