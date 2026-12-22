@@ -824,8 +824,10 @@ Re-create or resume on foreground.
 
 ### 7.1 No BC textures
 
-**What tvOS does.** tvOS Metal does not expose BC texture compression (`supportsBCTextureCompression` is false).
-The disc/asset pipeline's DXT/BC data must be decoded or transcoded.
+**What tvOS does.** tvOS 26 Metal does not expose BC texture compression (`supportsBCTextureCompression` is false).
+The disc/asset pipeline's DXT/BC data must be decoded or transcoded. On tvOS 27.2 with the A19 (4th-generation
+Apple TV 4K), the adapter reported `BC yes, ASTC yes, ASTC HDR yes, timestamp queries yes` — BC is now a capability
+to probe, not a constant; keep the runtime feature check and select the format you budget for.
 
 **Symptom.**
 - If you upload BC anyway: validation failure or a black/magenta texture.

@@ -103,6 +103,9 @@ Before the first device build:
 - In Xcode: Window > Devices and Simulators shows the TV (pair it there if it does not), and an Apple ID is signed in
   under Settings > Accounts with an Apple Development certificate (Manage Certificates).
 - The signing team is detected from the Mac's first Apple Development identity; pass `--team <ID>` to choose another.
+Personal (free) Apple ID teams cannot sign the Extended Virtual Addressing entitlement: pass `--no-extended-va` to
+`build-device` / `xcode` for those teams (it writes an empty entitlements plist). `logs` accepts `--perf`, repeatable
+`--env K=V` and game arguments after `--` for unattended device demos.
 
 ```sh
 # the paired Apple TVs (name, UDID, model, tvOS version, connection)
