@@ -1,4 +1,4 @@
-# Achievement catalogue for the port (local tracking; Game Center definitions come later).
+# Achievement catalogue for the port.
 #
 # Each [[achievements]] entry needs a unique `id` (the Xbox achievement number, 1-58) and at least one trigger:
 #   `name`    the string passed to DO_AwardAchievement (base game: stats/awards.lua)
@@ -7,6 +7,7 @@
 # Optional display metadata the game shows in its unlock notification:
 #   `title`, `description`, `icon` (a notificationIcons path, e.g. "assets\\notificationIcons\\generic.dds"),
 #   `points` (the achievement's score), `dlc` (true for DLC achievements).
+# `game_center` is the Game Center achievement identifier on tvOS; without it the numeric `id` is used as the string.
 # An empty `title` falls back to the trigger name; an empty `icon` falls back to the generic notification icon.
 format = 1
 

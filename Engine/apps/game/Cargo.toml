@@ -25,6 +25,7 @@ trace_chrome = ["bevy/trace_chrome"]
 ssx-bevy.workspace = true
 ssx-assets.workspace = true
 ssx-core.workspace = true
+ssx-files.workspace = true
 bevy.workspace = true
 anyhow.workspace = true
 clap.workspace = true
@@ -33,14 +34,21 @@ serde_json.workspace = true
 [lints]
 workspace = true
 
-# Project Avalanche tvOS patch S4: the app shell's Caches folder and the bundle's resource path.
+# Project Avalanche tvOS patch S4: the app shell's Caches folder, the bundle's resource path, the local save mirror
+# (`NSUserDefaults`), iCloud key-value sync (`NSUbiquitousKeyValueStore`) and its change notification observer.
 [target.'cfg(target_os = "tvos")'.dependencies]
+block2 = "0.6.2"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
     "NSArray",
     "NSBundle",
     "NSData",
     "NSString",
     "NSPathUtilities",
     "NSUserDefaults",
+    "NSUbiquitousKeyValueStore",
+    "block2",
 ] }

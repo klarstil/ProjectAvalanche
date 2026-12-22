@@ -108,6 +108,12 @@ enum Command {
         /// Omit the Extended Virtual Addressing entitlement (Personal Teams cannot sign it).
         #[arg(long)]
         no_extended_va: bool,
+        /// Omit the Game Center entitlement (Personal Teams cannot sign it).
+        #[arg(long)]
+        no_game_center: bool,
+        /// Omit the iCloud key-value store entitlement (Personal Teams cannot sign it).
+        #[arg(long)]
+        no_icloud: bool,
     },
     /// Install the signed IPA on the Apple TV and launch it (the save is backed up first).
     Install {
@@ -217,6 +223,12 @@ enum Command {
         /// Omit the Extended Virtual Addressing entitlement (Personal Teams cannot sign it).
         #[arg(long)]
         no_extended_va: bool,
+        /// Omit the Game Center entitlement (Personal Teams cannot sign it).
+        #[arg(long)]
+        no_game_center: bool,
+        /// Omit the iCloud key-value store entitlement (Personal Teams cannot sign it).
+        #[arg(long)]
+        no_icloud: bool,
         /// `Engine/platform/tvos` (default this checkout's).
         #[arg(long, value_name = "DIR")]
         platform_dir: Option<PathBuf>,
@@ -358,6 +370,8 @@ fn options(command: Command) -> Options {
             astc_max_side,
             no_astc,
             no_extended_va,
+            no_game_center,
+            no_icloud,
         } => {
             let mut o = Options::new(Action::BuildDevice);
             o.iso = iso;
@@ -378,6 +392,8 @@ fn options(command: Command) -> Options {
             o.astc_max_side = astc_max_side;
             o.no_astc = no_astc;
             o.no_extended_va = no_extended_va;
+            o.no_game_center = no_game_center;
+            o.no_icloud = no_icloud;
             o
         }
         Command::Install { device, ipa, out, bundle_id, resign_only, team } => {
@@ -440,6 +456,8 @@ fn options(command: Command) -> Options {
             project_dir,
             no_build,
             no_extended_va,
+            no_game_center,
+            no_icloud,
             platform_dir,
             staticlib,
         } => {
@@ -456,6 +474,8 @@ fn options(command: Command) -> Options {
             }
             o.build = !no_build;
             o.no_extended_va = no_extended_va;
+            o.no_game_center = no_game_center;
+            o.no_icloud = no_icloud;
             o
         }
         Command::Sim { app, bundle_id, demo, seconds, device, stage, perf, env, args } => {

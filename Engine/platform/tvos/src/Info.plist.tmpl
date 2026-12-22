@@ -20,6 +20,13 @@
 	<string>{{VERSION}}</string>
 	<key>CFBundleVersion</key>
 	<string>{{BUILD}}</string>
+	<!-- Whether the signed app carries the Game Center and iCloud key-value entitlements. The bundler sets these from
+	     its --no-game-center / --no-icloud flags; false keeps the Simulator and Personal Team builds without the
+	     capabilities off GameKit and NSUbiquitousKeyValueStore. -->
+	<key>AvalancheGameCenterEnabled</key>
+	{{GAME_CENTER_BOOL}}
+	<key>AvalancheICloudEnabled</key>
+	{{ICLOUD_BOOL}}
 	<!-- The app is an arm64 tvOS app; the Apple TV 4K (A19) is arm64. -->
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>

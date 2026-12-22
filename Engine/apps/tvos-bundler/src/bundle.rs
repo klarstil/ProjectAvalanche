@@ -134,6 +134,10 @@ pub struct Options {
     pub build: bool,
     /// Omit the Extended Virtual Addressing entitlement (`--no-extended-va`; Personal Teams cannot sign it).
     pub no_extended_va: bool,
+    /// Omit the Game Center entitlement (`--no-game-center`; Personal Teams cannot sign it).
+    pub no_game_center: bool,
+    /// Omit the iCloud key-value store entitlement (`--no-icloud`; Personal Teams cannot sign it).
+    pub no_icloud: bool,
 }
 
 impl Options {
@@ -173,6 +177,8 @@ impl Options {
             from: None,
             build: true,
             no_extended_va: false,
+            no_game_center: false,
+            no_icloud: false,
         }
     }
 
@@ -353,6 +359,8 @@ impl Bundle {
                     // The archive builds the app; a separate `xcodebuild build` would build it twice.
                     build: false,
                     extended_va: !o.no_extended_va,
+                    game_center: !o.no_game_center,
+                    icloud: !o.no_icloud,
                 }));
                 steps.push(Step::Archive(device::Archive {
                     project_dir: o.project_folder(),
@@ -469,6 +477,8 @@ impl Bundle {
             staticlib: o.staticlib.clone(),
             build: o.build,
             extended_va: !o.no_extended_va,
+            game_center: !o.no_game_center,
+            icloud: !o.no_icloud,
         })
     }
 

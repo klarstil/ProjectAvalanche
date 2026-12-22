@@ -14,11 +14,216 @@
 // (it uses notifications, not delegate methods), so this shell installs its own application delegate from the scene
 // delegate's earliest callback and also observes `UIApplicationDidReceiveMemoryWarningNotification`. UIKit may send
 // both for one warning; Rust coalesces them.
+//
+// Project Avalanche tvOS patch (Game Center): the Rust side (`apps/game/src/tvos.rs`) hands the profile's unlocked
+// achievement identifiers (the catalogue's `game_center` identifiers, or the numeric ids) to
+// `avalanche_tvos_game_center_report()`. This shell authenticates `GKLocalPlayer`, presents the sign-in view
+// controller when Game Center asks for one, and reports each id once per process. The Info.plist flag
+// `AvalancheGameCenterEnabled` (written by the bundler from the signed app's entitlement) keeps Simulator and
+// Personal Team builds without the entitlement off GameKit.
+//
+// Project Avalanche tvOS patch (iCloud): `avalanche_tvos_icloud_enabled()` exposes the bundler's
+// `AvalancheICloudEnabled` Info.plist flag so the Rust key-value sync skips `NSUbiquitousKeyValueStore` when the app
+// has no iCloud entitlement.
 
+#import <GameKit/GameKit.h>
 #import <UIKit/UIKit.h>
 
 extern void avalanche_tvos_main(void);
 extern void avalanche_tvos_memory_warning(void);
+
+// MARK: - Capability flags from the generated Info.plist
+
+static BOOL AvalancheInfoFlag(NSString *key) {
+    id value = [[NSBundle mainBundle] objectForInfoDictionaryKey:key];
+    return [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+}
+
+static BOOL AvalancheEnvOff(NSString *key) {
+    NSString *value = [NSProcessInfo processInfo].environment[key];
+    return [value isKindOfClass:[NSString class]] &&
+           ([value isEqualToString:@"off"] || [value isEqualToString:@"0"] || [value isEqualToString:@"false"]);
+}
+
+/// Whether the Rust iCloud key-value sync may touch `NSUbiquitousKeyValueStore`: the app must carry the iCloud
+/// entitlement (the bundler writes the Info.plist flag when it includes `com.apple.developer.ubiquity-kvstore-identifier`).
+int avalanche_tvos_icloud_enabled(void) {
+    static BOOL enabled = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        enabled = AvalancheInfoFlag(@"AvalancheICloudEnabled");
+    });
+    return enabled ? 1 : 0;
+}
+
+// MARK: - Game Center
+
+static BOOL AvalancheGameCenterEnabled(void) {
+    static BOOL enabled = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        enabled = AvalancheInfoFlag(@"AvalancheGameCenterEnabled") && !AvalancheEnvOff(@"SSX_GAME_CENTER");
+        if (!enabled) {
+            NSLog(@"[Project Avalanche] Game Center: off (no Game Center entitlement or SSX_GAME_CENTER=off)");
+        }
+    });
+    return enabled;
+}
+
+static dispatch_queue_t AvalancheGameCenterQueue(void) {
+    static dispatch_queue_t queue = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("org.projavalanche.tvos.game-center", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+// Touched only on AvalancheGameCenterQueue().
+static BOOL gGameCenterAuthenticated = NO;
+static NSMutableSet<NSString *> *gGameCenterPending = nil;
+static NSMutableSet<NSString *> *gGameCenterAttempted = nil;
+
+static void AvalancheGameCenterEnsureState(void) {
+    if (gGameCenterPending == nil) {
+        gGameCenterPending = [NSMutableSet set];
+        gGameCenterAttempted = [NSMutableSet set];
+    }
+}
+
+/// Reports the pending ids that have not been attempted yet. Must run on AvalancheGameCenterQueue().
+static void AvalancheFlushGameCenterAchievements(void) {
+    AvalancheGameCenterEnsureState();
+    if (!gGameCenterAuthenticated || gGameCenterPending.count == 0) {
+        return;
+    }
+    NSMutableArray<GKAchievement *> *batch = [NSMutableArray array];
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    for (NSString *identifier in gGameCenterPending) {
+        if ([gGameCenterAttempted containsObject:identifier]) {
+            continue;
+        }
+        GKAchievement *achievement = [[GKAchievement alloc] initWithIdentifier:identifier];
+        if (achievement == nil) {
+            continue;
+        }
+        achievement.percentComplete = 100.0;
+        achievement.showsCompletionBanner = YES;
+        [batch addObject:achievement];
+        [ids addObject:identifier];
+    }
+    [gGameCenterAttempted addObjectsFromArray:ids];
+    [gGameCenterPending minusSet:[NSSet setWithArray:ids]];
+    if (batch.count == 0) {
+        return;
+    }
+    NSLog(@"[Project Avalanche] Game Center: reporting %lu achievement(s)", (unsigned long)batch.count);
+    [GKAchievement reportAchievements:batch
+                withCompletionHandler:^(NSError *error) {
+                    dispatch_async(AvalancheGameCenterQueue(), ^{
+                        if (error != nil) {
+                            NSLog(@"[Project Avalanche] Game Center: %lu achievement report(s) failed: %@",
+                                  (unsigned long)batch.count, error.localizedDescription);
+                        } else {
+                            NSLog(@"[Project Avalanche] Game Center: %lu achievement(s) reported",
+                                  (unsigned long)batch.count);
+                        }
+                    });
+                }];
+}
+
+/// Called by Rust (`apps/game/src/tvos.rs`) with the unlocked achievement identifiers (the catalogue's `game_center`
+/// identifiers, or the numeric ids); safe from any thread.
+void avalanche_tvos_game_center_report(const char *const *identifiers, size_t count) {
+    if (identifiers == NULL || count == 0 || !AvalancheGameCenterEnabled()) {
+        return;
+    }
+    NSMutableArray<NSString *> *pending = [NSMutableArray arrayWithCapacity:count];
+    for (size_t i = 0; i < count; i++) {
+        if (identifiers[i] == NULL) {
+            continue;
+        }
+        NSString *identifier = [NSString stringWithUTF8String:identifiers[i]];
+        if (identifier.length > 0) {
+            [pending addObject:identifier];
+        }
+    }
+    if (pending.count == 0) {
+        return;
+    }
+    dispatch_async(AvalancheGameCenterQueue(), ^{
+        AvalancheGameCenterEnsureState();
+        [gGameCenterPending addObjectsFromArray:pending];
+        AvalancheFlushGameCenterAchievements();
+    });
+}
+
+static UIViewController *AvalancheTopViewControllerFrom(UIViewController *controller) {
+    UIViewController *top = controller;
+    while (top.presentedViewController != nil) {
+        top = top.presentedViewController;
+    }
+    return top;
+}
+
+/// The view controller of the key window (winit's), for presenting Game Center's sign-in controller.
+static UIViewController *AvalancheTopViewController(void) {
+    UIWindow *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow) {
+                return AvalancheTopViewControllerFrom(window.rootViewController);
+            }
+            if (fallback == nil) {
+                fallback = window;
+            }
+        }
+    }
+    return AvalancheTopViewControllerFrom(fallback.rootViewController);
+}
+
+/// Starts Game Center authentication once the scene's window exists.
+static void AvalancheStartGameCenter(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (!AvalancheGameCenterEnabled()) {
+            return;
+        }
+        GKLocalPlayer *player = [GKLocalPlayer localPlayer];
+        player.authenticateHandler = ^(UIViewController *viewController, NSError *error) {
+          if (viewController != nil) {
+              dispatch_async(dispatch_get_main_queue(), ^{
+                UIViewController *top = AvalancheTopViewController();
+                if (top != nil) {
+                    [top presentViewController:viewController animated:YES completion:nil];
+                } else {
+                    NSLog(@"[Project Avalanche] Game Center: no view controller for the sign-in screen");
+                }
+              });
+              return;
+          }
+          BOOL authenticated = [GKLocalPlayer localPlayer].isAuthenticated;
+          dispatch_async(AvalancheGameCenterQueue(), ^{
+            AvalancheGameCenterEnsureState();
+            gGameCenterAuthenticated = authenticated;
+            if (authenticated) {
+                NSLog(@"[Project Avalanche] Game Center: signed in (%lu achievement(s) pending)",
+                      (unsigned long)gGameCenterPending.count);
+                AvalancheFlushGameCenterAchievements();
+            } else if (error != nil) {
+                NSLog(@"[Project Avalanche] Game Center: not signed in: %@", error.localizedDescription);
+            } else {
+                NSLog(@"[Project Avalanche] Game Center: not signed in");
+            }
+          });
+        };
+    });
+}
+
+// MARK: - App and scene delegates
 
 @interface AvalancheAppDelegate : UIResponder <UIApplicationDelegate>
 + (instancetype)shared;
@@ -67,6 +272,7 @@ extern void avalanche_tvos_memory_warning(void);
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     [self attachWindowsToScene:scene];
+    AvalancheStartGameCenter();
 }
 
 @end

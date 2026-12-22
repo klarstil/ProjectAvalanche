@@ -24,6 +24,28 @@ pub const SCHEME: &str = "ProjectAvalanche";
 /// The plan's decision D8: the engineer's Apple TV 4K runs tvOS 26.
 pub const DEPLOYMENT_TARGET: &str = "26.0";
 
+const EXTENDED_VA_ENTITLEMENT: &str =
+    "\t<!-- Extended virtual addressing: lets the process map multi-gigabyte backing files (mmap) alongside
+\t     the GPU heaps. It does not raise the ~2 GiB per-process dirty-memory limit on tvOS; the
+\t     `com.apple.developer.kernel.increased-memory-limit` entitlement is ignored there and is deliberately not
+\t     requested (docs/tvos-porting.md). -->
+\t<key>com.apple.developer.kernel.extended-virtual-addressing</key>
+\t<true/>
+";
+const GAME_CENTER_ENTITLEMENT: &str =
+    "\t<!-- Game Center: the app shell authenticates GKLocalPlayer and reports the profile's unlocked achievements
+\t     (the catalogue's `game_center` identifiers, or the numeric ids when unset). Personal Teams cannot sign it:
+\t     `--no-game-center` omits it. -->
+\t<key>com.apple.developer.game-center</key>
+\t<true/>
+";
+const ICLOUD_ENTITLEMENT: &str =
+    "\t<!-- iCloud key-value store: the profile, ghosts and achievements sync across the player's Apple TVs.
+\t     Personal Teams cannot sign it: `--no-icloud` omits it. -->
+\t<key>com.apple.developer.ubiquity-kvstore-identifier</key>
+\t<string>$(TeamIdentifierPrefix)$(CFBundleIdentifier)</string>
+";
+
 pub struct Xcode {
     pub stage: PathBuf,
     pub config: Config,
@@ -39,6 +61,10 @@ pub struct Xcode {
     pub build: bool,
     /// Include the Extended Virtual Addressing entitlement (off for Personal Teams, which cannot sign it).
     pub extended_va: bool,
+    /// Include the Game Center entitlement (off with `--no-game-center` for teams that cannot sign it).
+    pub game_center: bool,
+    /// Include the iCloud key-value store entitlement (off with `--no-icloud` for teams that cannot sign it).
+    pub icloud: bool,
 }
 
 impl Xcode {
@@ -152,19 +178,20 @@ impl Xcode {
             ("ENTITLEMENTS", entitlements.clone()),
             ("VERSION", env!("CARGO_PKG_VERSION").to_string()),
             ("BUILD", "1".to_string()),
+            // The Simulator app is unsigned (`CODE_SIGNING_ALLOWED=NO`), so its entitlements never reach the app:
+            // tell the app shell those capabilities are off instead of letting it ask GameKit or iCloud for nothing.
+            ("GAME_CENTER_BOOL", plist_bool(self.game_center && self.config == Config::Device).to_string()),
+            ("ICLOUD_BOOL", plist_bool(self.icloud && self.config == Config::Device).to_string()),
         ];
         let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let rendered = crate::template::render(&project, &values)?;
         let rendered_plist = crate::template::render(&plist, &values)?;
-        let rendered_entitlements = if self.extended_va {
-            crate::template::render(&entitlement_template, &values)?
-        } else {
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
-             \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-             <plist version=\"1.0\">\n<dict/>\n</plist>\n"
-                .to_string()
-        };
+        let entitlement_values = [
+            ("EXTENDED_VA", if self.extended_va { EXTENDED_VA_ENTITLEMENT } else { "" }),
+            ("GAME_CENTER", if self.game_center { GAME_CENTER_ENTITLEMENT } else { "" }),
+            ("ICLOUD", if self.icloud { ICLOUD_ENTITLEMENT } else { "" }),
+        ];
+        let rendered_entitlements = crate::template::render(&entitlement_template, &entitlement_values)?;
         fs::write(self.project_dir.join("project.yml"), rendered)
             .with_context(|| format!("writing {}", self.project_dir.join("project.yml").display()))?;
         fs::write(&info_plist, rendered_plist).with_context(|| format!("writing {info_plist}"))?;
@@ -246,6 +273,11 @@ fn bundle_prefix(bundle_id: &str) -> String {
     bundle_id.rsplit_once('.').map_or_else(|| bundle_id.to_string(), |(head, _)| head.to_string())
 }
 
+/// The Info.plist boolean the app shell reads: `<true/>` or `<false/>`.
+fn plist_bool(on: bool) -> &'static str {
+    if on { "<true/>" } else { "<false/>" }
+}
+
 /// The workspace's `Engine/` folder (the one whose `Cargo.toml` is the workspace).
 pub fn engine_root() -> Result<PathBuf> {
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -325,28 +357,60 @@ mod tests {
         assert!(out.contains("PRODUCT_BUNDLE_IDENTIFIER: org.projavalanche.tvos.ab12"));
         assert!(out.contains("-force_load"));
         assert!(out.contains("/tmp/libavalanche_game.a"));
+        assert!(out.contains("GameKit.framework"));
         assert!(out.contains("deploymentTarget:"));
     }
 
     #[test]
     fn the_real_info_plist_template_renders() {
         let text = fs::read_to_string(platform().join("src/Info.plist.tmpl")).unwrap();
-        let values = [("APP_NAME", APP_NAME), ("VERSION", "0.4.1"), ("BUILD", "1")];
+        let values = [
+            ("APP_NAME", APP_NAME),
+            ("VERSION", "0.4.1"),
+            ("BUILD", "1"),
+            ("GAME_CENTER_BOOL", plist_bool(true)),
+            ("ICLOUD_BOOL", plist_bool(false)),
+        ];
         let out = crate::template::render(&text, &values).unwrap();
         assert!(out.contains("<string>ProjectAvalanche</string>"));
         assert!(out.contains("ExtendedGamepad"));
         assert!(out.contains("MicroGamepad"));
+        assert!(out.contains("<key>AvalancheGameCenterEnabled</key>\n\t<true/>"));
+        assert!(out.contains("<key>AvalancheICloudEnabled</key>\n\t<false/>"));
     }
 
     #[test]
-    fn the_entitlements_request_extended_virtual_addressing_only() {
+    fn the_project_links_game_kit() {
+        let text = fs::read_to_string(platform().join("xcodegen/project.yml.tmpl")).unwrap();
+        assert!(text.contains("sdk: GameKit.framework"));
+    }
+
+    #[test]
+    fn the_entitlements_include_only_the_capabilities_asked_for() {
         let text = fs::read_to_string(platform().join("src/ProjectAvalanche.entitlements.tmpl")).unwrap();
-        let out = crate::template::render(&text, &[]).unwrap();
-        assert!(out.contains("com.apple.developer.kernel.extended-virtual-addressing"));
+        let render = |extended_va, game_center, icloud| {
+            crate::template::render(
+                &text,
+                &[
+                    ("EXTENDED_VA", if extended_va { EXTENDED_VA_ENTITLEMENT } else { "" }),
+                    ("GAME_CENTER", if game_center { GAME_CENTER_ENTITLEMENT } else { "" }),
+                    ("ICLOUD", if icloud { ICLOUD_ENTITLEMENT } else { "" }),
+                ],
+            )
+            .unwrap()
+        };
+        let all = render(true, true, true);
+        assert!(all.contains("com.apple.developer.kernel.extended-virtual-addressing"));
+        assert!(all.contains("com.apple.developer.game-center"));
+        assert!(all.contains("com.apple.developer.ubiquity-kvstore-identifier"));
+        assert!(all.contains("$(TeamIdentifierPrefix)$(CFBundleIdentifier)"));
         assert!(
-            !out.contains("<key>com.apple.developer.kernel.increased-memory-limit</key>"),
+            !all.contains("<key>com.apple.developer.kernel.increased-memory-limit</key>"),
             "tvOS ignores the increased memory limit entitlement"
         );
+        let none = render(false, false, false);
+        assert!(!none.contains("com.apple.developer."));
+        assert!(none.contains("<dict>") && none.contains("</dict>"));
     }
 
     #[test]

@@ -2,11 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Extended virtual addressing: lets the process map multi-gigabyte backing files (mmap) alongside the GPU
-	     heaps. It does not raise the ~2 GiB per-process dirty-memory limit on tvOS; the
-	     `com.apple.developer.kernel.increased-memory-limit` entitlement is ignored there and is deliberately not
-	     requested (docs/tvos-porting.md). -->
-	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
-	<true/>
+{{EXTENDED_VA}}
+{{GAME_CENTER}}
+{{ICLOUD}}
 </dict>
 </plist>

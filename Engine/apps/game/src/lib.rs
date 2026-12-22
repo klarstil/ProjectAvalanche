@@ -11,6 +11,8 @@ use ssx_bevy::{RenderArgs, game_mode, terrain_look};
 // Project Avalanche tvOS patch S4: the app shell's entry point (a `staticlib` symbol).
 #[cfg(target_os = "tvos")]
 pub mod tvos;
+// The platform-free rules of the tvOS iCloud key-value sync, shared with `tvos.rs` and tested on the host.
+pub mod tvos_cloud;
 
 /// The game: the front end from the boot movie to a drop and back in one window, the profile loaded and saved. The
 /// data come from --big-root (or the default search). Keys: Enter START,

@@ -20,6 +20,14 @@ pub struct AchievementText {
     pub icon: Option<String>,
     pub points: u16,
     pub dlc: bool,
+    /// The Game Center achievement identifier (`game_center` in the catalogue); none means the numeric id.
+    pub game_center: Option<String>,
+}
+
+impl AchievementText {
+    pub fn game_center_identifier(&self) -> String {
+        self.game_center.clone().unwrap_or_else(|| self.id.to_string())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -56,6 +64,8 @@ struct EntryFile {
     points: u16,
     #[serde(default)]
     dlc: bool,
+    #[serde(default)]
+    game_center: Option<String>,
 }
 
 impl Catalogue {
@@ -100,6 +110,7 @@ impl Catalogue {
                 icon: e.icon.filter(|i| !i.is_empty()),
                 points: e.points,
                 dlc: e.dlc,
+                game_center: e.game_center.filter(|g| !g.is_empty()),
             });
         }
         Ok(c)
@@ -236,6 +247,7 @@ mod tests {
         let c = Catalogue::parse(EMBEDDED).expect("the embedded catalogue");
         assert_eq!(c.entries().len(), 56, "50 base and 6 DLC achievements");
         assert_eq!(c.by_id(1).map(|a| a.name.as_str()), Some("ThisGearIsBronze"));
+        assert_eq!(c.by_id(1).map(AchievementText::game_center_identifier), Some("1".to_string()));
         assert_eq!(c.by_name("ThisGearIsBronze").map(|a| a.id), Some(1));
         assert_eq!(c.by_name("INeedABoost").map(|a| a.id), Some(50));
         assert_eq!(c.by_name("NoSuchAchievement"), None);
