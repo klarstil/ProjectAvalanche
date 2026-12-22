@@ -402,7 +402,9 @@ impl Logs {
             device.describe(),
             log_path.display()
         );
-        let perf_exit = self.perf.then(|| budget.saturating_sub(2).max(5));
+        // The device launch takes a few seconds before the app's perf clock starts, so leave more margin than the
+        // Simulator's `budget - 2` for the app's own `SSX_PERF_EXIT` to end the process before the bridge is cut.
+        let perf_exit = self.perf.then(|| budget.saturating_sub(8).max(5));
         let mut command = std::process::Command::new("xcrun");
         for pair in &self.env {
             let (key, value) = pair.split_once('=').with_context(|| format!("--env {pair}: K=V"))?;
