@@ -120,6 +120,113 @@ the launcher offers to copy your files in from the system's folder, which it lea
 RecompLauncher, the game keeps them in RecompLauncher's data folder for it. `PROJECT_AVALANCHE_HOME` names a folder
 over both. **Extras, Files** says which folder is in use and why.
 
+## Play SSX 2012 on tvOS
+
+The tvOS build is made from source on a Mac; it is not one of the downloads. **The app and any IPA made from it
+contain your own disc's data: never share them.**
+
+You need a Mac with **Xcode** and its tvOS platform (Xcode > Settings > Platforms > tvOS) and the command line
+tools (`xcode-select --install`), **XcodeGen** (`brew install xcodegen`), a Rust toolchain with the tvOS targets
+(`rustup target add aarch64-apple-tvos aarch64-apple-tvos-sim`), your own SSX (2012) Xbox 360 ISO, and an Apple TV
+with **Developer Mode** on (Settings > System > Developer), paired in Xcode > Window > Devices and Simulators,
+with an Apple ID signed in under Xcode > Settings > Accounts.
+
+1. Build the bundler (`Engine/apps/tvos-bundler`), the Mac-side tool that turns your ISO into a tvOS app:
+   ```sh
+   cd Engine && cargo build -p tvos-bundler --release && cd ..
+   ```
+2. Build the app. `build-device` extracts the disc the first time, stages the data lower-cased for the Apple TV's
+   case-sensitive volume (with the shipped fonts and the prebaked ASTC texture cache), generates the Xcode
+   project, archives it and exports the signed IPA to `<game data>/Device/ProjectAvalanche.ipa`:
+   ```sh
+   Engine/target/release/tvos-bundler build-device --iso "$AVALANCHE_GAME_DATA/ssx.iso"
+   ```
+   The app is signed with the Extended Virtual Addressing, Game Center and iCloud key-value store entitlements
+   (see below). A free (Personal Team) Apple ID cannot sign them: pass `--team <TEAM ID> --no-extended-va
+   --no-game-center --no-icloud` (or leave out only the capabilities your team cannot sign). The app's bundle
+   id is then `org.projavalanche.tvos.<team>`, lower-cased. `--no-sign` exports an unsigned IPA instead. The
+   folders live under `$AVALANCHE_GAME_DATA` (default `Game-Data` in the main checkout); a re-stage reuses the
+   prebaked texture cache.
+3. Install and launch on the Apple TV. `install` backs up the save already on the TV
+   (`Game-Data/save-backups/<timestamp>/`), installs the IPA and launches the app; it is on the Home screen
+   afterwards:
+   ```sh
+   Engine/target/release/tvos-bundler devices
+   Engine/target/release/tvos-bundler install --device "Living Room" \
+     --bundle-id org.projavalanche.tvos.<team>
+   ```
+   The generated project (`Game-Data/Stage/xcode/ProjectAvalanche.xcodeproj`) opens in Xcode too: pick the
+   Apple TV as the run destination and press Run.
+4. DLC (optional): a `Game-Data/dlc.zip` is installed into the app bundle by `stage` (and `build-device`)
+   automatically; pass `--dlc <file|folder>` for another dump or `--no-dlc` to leave it out. The app mounts it at
+   startup, and `SSX_DLC=off` (or `SSX_TU=off`) skips it for an A/B run. See
+   [SSX 2012 DLC, title update and level 15](#ssx-2012-dlc-title-update-and-level-15).
+5. Watch the console and measure. `logs` starts the app, prints its console for the given time, then pulls the
+   system's crash logs (a `JetsamEvent` is a memory kill). `--perf` collects the perf tables (`perf.tsv`,
+   `hitches.tsv`, `pipelines.tsv`) beside `console.log` and ends the run on wall-clock time; `--env K=V` passes
+   a switch (`docs/tvos-flags.md`); arguments after `--` go to the game:
+   ```sh
+   Engine/target/release/tvos-bundler logs --device "Living Room" \
+     --bundle-id org.projavalanche.tvos.<team> --seconds 120 --perf \
+     --env SSX_MEMORY_LOG=10 \
+     -- --boot-movie skip --launch exp_alps_grandgolliat_drop_1_race@12 --autoplay
+   ```
+6. Keep your save and renew the install. Progress is mirrored into the TV app's `NSUserDefaults`, so a cache
+   purge does not lose it; `restore-save --from <backup folder>` puts a backed-up save back. A free Apple ID's
+   install expires after **7 days**: `install --resign-only --team <TEAM ID>` re-exports and re-signs the last
+   archive without rebuilding it.
+
+**Achievements, Game Center and iCloud.** The port's 56 in-game achievements (50 base and 6 Mount Eddie DLC,
+stored beside the profile as `ssxvprofile.achievements.toml` and shown with the game's own unlock notifications)
+are reported to **Game Center** when a player is signed in: the app authenticates `GKLocalPlayer` (presenting
+Game Center's sign-in screen when it asks for one) and reports each unlocked achievement as completed using its
+`game_center` identifier in `Engine/assets/achievements.toml` (the numeric id when unset). On code-signed builds
+with the iCloud key-value store entitlement, the profile, its ghost file and the achievements are also **synced
+across the player's Apple TVs through iCloud**: the profile and ghost copies are last-writer-wins by their
+saved-at time (a newer save from another TV replaces an older local one at the next launch or change
+notification), and achievements merge as a union. Both services are on by default for device builds; omit the
+entitlements with `--no-game-center` / `--no-icloud`, or skip them at launch with `SSX_GAME_CENTER=off` /
+`SSX_ICLOUD=off`. Every save is also mirrored into `NSUserDefaults` on the TV, so a cache purge keeps the
+profile, ghosts and achievements even without iCloud.
+
+The platform notes, the app shell and the full device checklist are in `Engine/platform/tvos/README.md` and
+`docs/tvos-porting.md`.
+
+### Measured on the Apple TV
+
+Numbers from a physical **Apple TV 4K (4th generation, Apple A19 GPU, 8 GB unified memory, tvOS 27.2.1 24K157)**
+on 2026-12-22. The game renders at 1920×1080 and presents at 3840×2160 with a 60 fps cap and the 512 px texture
+cap. The signed IPA was 4.1 GB (Personal Team, `--no-extended-va`); the staged data carried 3051 prebaked ASTC
+entries (527.7 MiB), and reusing an unchanged prebake cache took 8.4 s. The device reported `BC yes, ASTC yes,
+ASTC HDR yes` and selected **BC** as the texture target (the prebaked ASTC cache is bypassed unless
+`SSX_TEXTURE_FORMAT=astc`). Startup reported 1976–1981 MiB available (the ~2 GiB dirty `phys_footprint` cap
+applies), a 117–135 MiB initial footprint and 433–447 MiB at the front end (graphics 203 MiB). Boot to the front
+end took about 2.0–2.6 s.
+
+- **Siberia drop (helicopter ride, `exp_siberia_boris_drop_4_trick@12`, 100 s):** **55.4 fps** average in the
+  perf table, 18.72 ms average frame (17.53 ms median, 26.48 ms p95, 31.19 ms p99); the 5-second fps log read
+  57–60 with two 30 fps dips. Peak footprint **1056 MiB** (graphics 580 MiB), 1042 MiB headroom. The simulated
+  memory warning released 17.8 MiB UI, 66.3 MiB globe and 271.5 MiB RAM sounds, settling at 1016 MiB with
+  1082 MiB headroom. No Jetsam.
+- **Mount Eddie DLC drop (`exp_dlc_mnt_eddie_drop_2_trick@12`, 100 s):** **50.0 fps** average, 20.82 ms average
+  frame (17.96 ms median, 31.45 ms p95, 32.42 ms p99), with four 29.7–29.9 fps log samples. Peak footprint
+  **1173 MiB** (graphics 708 MiB), 925 MiB headroom; the warning's reclaim took it to 1119 MiB with 979 MiB
+  headroom. No panic or Jetsam.
+- **Himeast death zone (`exp_himeast_lhotse_drop_1_survive@12`, 100 s):** **56.1 fps** average, 18.58 ms average
+  frame (18.07 ms median, 25.30 ms p95, 31.80 ms p99). Peak footprint 1013 MiB in the periodic log (986 MiB at
+  the warning); graphics 552 MiB, 1112 MiB headroom; reclaim took it to 920 MiB with 1178 MiB headroom. No
+  Jetsam.
+- **Clean 100 s Mount Eddie run (no forced warning):** peak footprint **1198 MiB** (dirty 384 MiB, clean 415 MiB,
+  graphics 724 MiB), 900 MiB headroom; **49.1 fps** average, 21.13 ms average frame (18.14 ms median, 32.18 ms
+  p95, 32.84 ms p99). With the 60 fps limiter off it stayed vsync-bound at 56–60 fps and peaked at **1216 MiB**
+  footprint (graphics 741 MiB), 882 MiB headroom.
+- **Forced ASTC run (`SSX_TEXTURE_FORMAT=astc`, Siberia helicopter, 80 s):** the prebaked path was used (cube
+  reflection `ASTC 8x8 srgb`, 256 px, 9 mips, prebaked ASTC); footprint 904–1120 MiB, graphics 508–706 MiB,
+  **53.6 fps** average, exit code 0. No Jetsam.
+
+Across all runs `devicectl` found no `JetsamEvent` for the app. The perf tables carry no GPU times because Metal
+reported no timestamp queries inside encoders.
+
 ## SSX 2012 DLC, title update and level 15
 
 The port plays the DLC, the title update and the level-15 update from **your own** copies of them. Nothing is
@@ -269,7 +376,9 @@ Project Avalanche covers SSX (2012) only.
 
 ### Which systems does it run on?
 
-Windows x64 and Linux x86-64, plus a headless dedicated server for both. There is no macOS build at the moment.
+Windows x64 and Linux x86-64, plus a headless dedicated server for both. The Apple TV (tvOS) build is made from
+source on a Mac (see [Play SSX 2012 on tvOS](#play-ssx-2012-on-tvos)). There is no macOS desktop build at the
+moment.
 
 ### Is Project Avalanche affiliated with EA?
 

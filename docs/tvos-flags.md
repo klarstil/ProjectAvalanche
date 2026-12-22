@@ -18,6 +18,8 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 | `SSX_GPU_OPTIMIZED_CONTENTS` | `0`, `false`, `off`, `no` (case-insensitive) | unset (allow) | Bridges to `WGPU_METAL_ALLOW_GPU_OPTIMIZED_CONTENTS=0`; Metal sets `allowGPUOptimizedContents = false` on textures (patched `wgpu-hal` T53). |
 | `SSX_OPTIMIZE_GPU_TEXTURES` | `0`, `false`, `off`, `no` (case-insensitive) | unset (on) | Registers the render-world system (`MetalOptimizePlugin`) that encodes a one-shot `MTLBlitCommandEncoder.optimizeContentsForGPUAccess:` for each newly prepared `GpuImage` (patched `wgpu-hal` T54). |
 | `SSX_ODR` | `off`, `0`, `false` (case-sensitive) | unset (auto) | Skips passing `--odr-index` to the game on tvOS, so a staged `GameData/Odr/index.tsv` is not requested. |
+| `SSX_GAME_CENTER` | `off`, `0`, `false` (case-sensitive) | unset (on when the app carries the Game Center entitlement) | Skips `GKLocalPlayer` authentication and achievement reporting in the app shell (`src/main.m`). |
+| `SSX_ICLOUD` | `off`, `0`, `false` (case-sensitive) | unset (on when the app carries the iCloud key-value entitlement) | Skips the `NSUbiquitousKeyValueStore` merge/push; the local `NSUserDefaults` save mirror stays on. |
 | `SSX_MEMORY_LOG` | positive number (seconds), or `1`/`on`/`true`/`yes` (10 s) | unset (off) | Logs the `task_vm_info` footprint breakdown (dirty internal + compressed, clean external, graphics ledger, limit headroom) on that interval. |
 | `SSX_MEMORY_WATERMARK_MB` | positive MiB, e.g. `128` | `128` | Headroom (`limit_bytes_remaining`) that triggers the proactive reclaim/tighten path once per crossing (re-arms after recovery). |
 | `SSX_GPU_WATERMARK_MB` | positive MiB, e.g. `1200` | `1200` | Graphics ledger footprint (`ledger_tag_graphics_footprint`) that triggers the same proactive reclaim. |
@@ -85,6 +87,16 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 - **Bundler staging:** `tvos-bundler stage` copies an optional `data/odr/` tree
   (the index plus pack folders) to `GameData/Odr/` beside `big`/`disc`. Without
   a `data/odr/` tree, ODR stays off.
+
+### `SSX_GAME_CENTER` and `SSX_ICLOUD`
+
+- **Where:** `Engine/platform/tvos/src/main.m` (`AvalancheGameCenterEnabled`) and
+  `Engine/apps/game/src/tvos.rs` (`icloud_enabled`).
+- **What they do:** `SSX_GAME_CENTER` set to `off`/`0`/`false` skips `GKLocalPlayer` authentication and
+  `GKAchievement` reporting; `SSX_ICLOUD` set the same way skips the `NSUbiquitousKeyValueStore` reads, merges
+  and pushes (the `NSUserDefaults` save mirror stays on). Both features are gated first on the bundler-written
+  Info.plist flags (`AvalancheGameCenterEnabled`, `AvalancheICloudEnabled`), which match the entitlements the
+  signed app carries: `--no-game-center` / `--no-icloud` clear them and the Simulator app has both false.
 
 ### `SSX_MEMORY_LOG`, `SSX_MEMORY_WATERMARK_MB`, `SSX_GPU_WATERMARK_MB`
 

@@ -103,9 +103,11 @@ Before the first device build:
 - In Xcode: Window > Devices and Simulators shows the TV (pair it there if it does not), and an Apple ID is signed in
   under Settings > Accounts with an Apple Development certificate (Manage Certificates).
 - The signing team is detected from the Mac's first Apple Development identity; pass `--team <ID>` to choose another.
-Personal (free) Apple ID teams cannot sign the Extended Virtual Addressing entitlement: pass `--no-extended-va` to
-`build-device` / `xcode` for those teams (it writes an empty entitlements plist). `logs` accepts `--perf`, repeatable
-`--env K=V` and game arguments after `--` for unattended device demos.
+Personal (free) Apple ID teams cannot sign the Extended Virtual Addressing or iCloud entitlement: pass
+`--no-extended-va --no-icloud` to `build-device` / `xcode` for those teams (and `--no-game-center` if the team
+cannot sign Game Center); each flag omits its entitlement and writes the matching `Avalanche*Enabled` Info.plist
+flag false. `logs` accepts `--perf`, repeatable `--env K=V` and game arguments after `--` for unattended device
+demos.
 
 ```sh
 # the paired Apple TVs (name, UDID, model, tvOS version, connection)
@@ -133,6 +135,28 @@ re-signs the last archive without rebuilding it.
 
 The generated project is a normal Xcode project too: open `Stage/xcode/ProjectAvalanche.xcodeproj`, pick the Apple TV
 as the run destination and press Run.
+
+## Game Center achievements and iCloud sync
+
+The game's 56 achievements (50 base, 6 Mount Eddie DLC; `Engine/assets/achievements.toml`, stored as
+`ssxvprofile.achievements.toml` beside the profile) are reported to **Game Center** when the signed app carries
+`com.apple.developer.game-center`: the app shell (`src/main.m`) authenticates `GKLocalPlayer`, presents Game
+Center's sign-in controller if Game Center asks for one, and reports each unlocked achievement as 100% complete
+once per launch. The identifier is the entry's `game_center` string, or its numeric id as a string when unset;
+`SSX_GAME_CENTER=off` disables the reporting for an A/B run.
+
+With `com.apple.developer.ubiquity-kvstore-identifier`, the profile, its ghost file and the achievements are
+**synced across the player's Apple TVs through iCloud key-value storage** (`NSUbiquitousKeyValueStore`,
+`Engine/apps/game/src/tvos.rs` + `src/tvos_cloud.rs`): keys `ProjectAvalanche.Cloud.Save.v1`,
+`ProjectAvalanche.Cloud.Ghosts.v1` and `ProjectAvalanche.Cloud.Achievements.v1` hold sealed values (an 8-byte
+saved-at time in milliseconds, then the length-prefixed LZFSE mirror body; each value capped at 900 KiB of the
+store's 1 MB quota). The profile and ghosts are last-writer-wins by that saved-at time; achievements merge as a
+union. External-change notifications pull changes while the app runs, and `SSX_ICLOUD=off` skips the sync while
+keeping the local `NSUserDefaults` mirror.
+
+`--no-game-center` / `--no-icloud` omit the entitlements and set the matching Info.plist flag false (the
+Simulator app is unsigned, so both flags are false there). The Extended Virtual Addressing entitlement
+(`--no-extended-va`) is independent of both.
 
 ## Memory and textures
 
@@ -169,5 +193,6 @@ Status: the code and simulator-facing hooks above are implemented; the Living Ro
   `Engine/platform/tvos/src/Assets.xcassets/App Icon & Top Shelf Image.brandassets` (a layered `App Icon.imagestack`, plus
   `Top Shelf Image` 1920x720 and `Top Shelf Image Wide` 2320x720 at 1x/2x). App Store distribution is out of scope.
 - `GameData/` is a folder reference in the Xcode project, so the app bundle holds the data as one folder. It is read-only.
-- The save and settings live in the app's `Library/Caches/ProjectAvalanche`; slice S8 mirrors the save into
-  `NSUserDefaults` so a cache purge does not lose it.
+- The save and settings live in the app's `Library/Caches/ProjectAvalanche`; slice S8 mirrors the save, ghosts and
+  achievements into `NSUserDefaults` so a cache purge does not lose them, and the iCloud entitlement adds the
+  cross-Apple-TV key-value sync.
