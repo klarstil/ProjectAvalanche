@@ -73,6 +73,10 @@ targets:
       - sdk: CoreAudio.framework
       - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework
+      # EDR display mode switching: AVDisplayManager and AVDisplayCriteria in hdr.m (PR-1).
+      - sdk: AVKit.framework
+      # CoreMedia format descriptions for the HEVC PQ display criteria (hdr.m).
+      - sdk: CoreMedia.framework
       - sdk: GameController.framework
       # Game Center achievements: GKLocalPlayer and GKAchievement in the app shell (src/main.m).
       - sdk: GameKit.framework

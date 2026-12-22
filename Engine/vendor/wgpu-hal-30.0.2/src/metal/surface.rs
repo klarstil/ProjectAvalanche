@@ -175,10 +175,31 @@ impl super::Surface {
             };
             Some(info)
         }
-        #[cfg(not(target_os = "macos"))]
+        // Project Avalanche patch T56: tvOS reports EDR headroom from a cached atomic set by the main-thread host
+        // bridge (`UIScreen.currentEDRHeadroom`), so the render thread never touches UIKit.
+        #[cfg(target_os = "tvos")]
         {
-            // TODO: iOS/tvOS/visionOS could report EDR headroom via
-            // `UIScreen.currentEDRHeadroom`.
+            let headroom = super::edr_headroom();
+            if !headroom.is_finite() || headroom <= 0.0 {
+                return None;
+            }
+            return Some(wgt::DisplayHdrInfo {
+                luminance: None,
+                headroom: Some(wgt::DisplayHeadroom {
+                    current: Some(headroom),
+                    potential: None,
+                    reference: None,
+                }),
+                chromaticity: None,
+                coarse: Some(wgt::DisplayCoarseRange {
+                    high_dynamic_range: Some(headroom > 1.0),
+                    gamut: None,
+                }),
+                bits_per_color: None,
+            });
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "tvos")))]
+        {
             None
         }
     }
@@ -211,7 +232,9 @@ unsafe impl Send for ColorSpaces {}
 unsafe impl Sync for ColorSpaces {}
 
 struct ColorSpaces {
-    extended_display_p3: &'static CFString,
+    // Project Avalanche patch T56: `ExtendedDisplayP3` is linear Display P3 (`kCGColorSpaceExtendedLinearDisplayP3`),
+    // not the nonlinear `kCGColorSpaceExtendedDisplayP3`, so the app's linear sRGB→P3 matrix is valid.
+    extended_linear_display_p3: &'static CFString,
     itur_bt2100_pq: &'static CFString,
     itur_bt2100_hlg: &'static CFString,
 }
@@ -234,11 +257,11 @@ static COLOR_SPACES: LazyLock<Result<ColorSpaces, crate::SurfaceError>> = LazyLo
             .map_err(|_| crate::SurfaceError::Other("error resolving symbol in CoreGraphics"))?;
         Ok(unsafe { **sym })
     }
-    let extended_display_p3 = lookup(&lib, b"kCGColorSpaceExtendedDisplayP3\0")?;
+    let extended_linear_display_p3 = lookup(&lib, b"kCGColorSpaceExtendedLinearDisplayP3\0")?;
     let itur_bt2100_pq = lookup(&lib, b"kCGColorSpaceITUR_2100_PQ\0")?;
     let itur_bt2100_hlg = lookup(&lib, b"kCGColorSpaceITUR_2100_HLG\0")?;
     Ok(ColorSpaces {
-        extended_display_p3,
+        extended_linear_display_p3,
         itur_bt2100_pq,
         itur_bt2100_hlg,
     })
@@ -284,6 +307,22 @@ impl crate::Surface for super::Surface {
         if wants_edr != render_layer.wantsExtendedDynamicRangeContent() {
             render_layer.setWantsExtendedDynamicRangeContent(wants_edr);
         }
+        // Project Avalanche patch T56: on tvOS 26+ opt into high dynamic range with `preferredDynamicRange` as well
+        // (`CADynamicRangeHigh` is "High", `CADynamicRangeStandard` is "Standard").
+        #[cfg(target_os = "tvos")]
+        {
+            if available!(tvos = 26.0) {
+                use objc2_foundation::NSString;
+                let range = if wants_edr {
+                    NSString::from_str("High")
+                } else {
+                    NSString::from_str("Standard")
+                };
+                // SAFETY: `CALayer.preferredDynamicRange` is a `CADynamicRange` (an NSString) on tvOS 26+.
+                let layer: &CAMetalLayer = &render_layer;
+                let _: () = unsafe { objc2::msg_send![layer, setPreferredDynamicRange: &*range] };
+            }
+        }
 
         let colorspace_name: Option<&'static CFString> = match config.color_space {
             wgt::SurfaceColorSpace::Auto => {
@@ -298,11 +337,12 @@ impl crate::Surface for super::Surface {
             }
             wgt::SurfaceColorSpace::ExtendedDisplayP3 => {
                 // TODO: This needs protection in `surface_capabilities` like the BT.2100 cases.
+                // Project Avalanche patch T56: linear Display P3.
                 Some(
                     COLOR_SPACES
                         .as_ref()
                         .map_err(|e| e.clone())?
-                        .extended_display_p3,
+                        .extended_linear_display_p3,
                 )
             }
             wgt::SurfaceColorSpace::DisplayP3 => {
@@ -350,6 +390,14 @@ impl crate::Surface for super::Surface {
         _timeout: Option<core::time::Duration>, // TODO
         _fence: &super::Fence,
     ) -> Result<crate::AcquiredSurfaceTexture<super::Api>, crate::SurfaceError> {
+        // Project Avalanche patch T56: while the Apple TV switches display mode, wait briefly for it to settle
+        // instead of failing acquisition and tearing the swapchain down.
+        if super::display_switch_paused() {
+            let start = std::time::Instant::now();
+            while super::display_switch_paused() && start.elapsed() < std::time::Duration::from_millis(250) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
         let render_layer = self.render_layer.lock();
 
         #[cfg(target_os = "macos")]

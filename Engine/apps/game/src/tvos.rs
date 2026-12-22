@@ -104,9 +104,34 @@ impl CloudWrites {
 unsafe extern "C" {
     fn avalanche_tvos_game_center_report(identifiers: *const *const c_char, count: usize);
     fn avalanche_tvos_icloud_enabled() -> i32;
+    fn avalanche_tvos_request_hdr_display();
+}
+
+/// Project Avalanche patch T56: the tvOS shell's main-thread headroom poller (`hdr.m`) forwards
+/// `UIScreen.currentEDRHeadroom` here; `ssx_bevy::edr` stores it for the display mapper and wgpu-hal.
+///
+/// # Safety
+/// Called from the main thread at any time; writes only atomics.
+#[unsafe(no_mangle)]
+pub extern "C" fn avalanche_tvos_set_edr_headroom(headroom: f32) {
+    ssx_bevy::edr::set_edr_headroom(headroom);
+}
+
+/// Project Avalanche patch T56: `AVDisplayManager.isDisplayModeSwitchInProgress` from `hdr.m`.
+///
+/// # Safety
+/// Called from the main thread at any time; writes only an atomic.
+#[unsafe(no_mangle)]
+pub extern "C" fn avalanche_tvos_set_display_switching(switching: i32) {
+    ssx_bevy::edr::set_display_switching(switching != 0);
 }
 
 fn run_from_bundle() -> Result<()> {
+    // Project Avalanche tvOS patch (HDR/EDR): ask the Apple TV for an HDR display mode (`SSX_EDR=0` keeps the SDR
+    // 8-bit path).
+    if ssx_bevy::edr::enabled() {
+        unsafe { avalanche_tvos_request_hdr_display() };
+    }
     let resources = resources()?;
     let home = caches()?.join("ProjectAvalanche");
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;

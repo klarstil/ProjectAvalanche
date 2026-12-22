@@ -69,14 +69,24 @@ pub(super) fn register(app: &mut App, shared: Arc<GpuShared>) {
             map.in_set(RenderGraphSystems::Finish).after(RenderGraphSystems::Submit),
         ),
     );
+    render.add_systems(
+        bevy::render::Render,
+        completion_gpu_time.after(bevy::render::renderer::render_system),
+    );
 }
 
 fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueue>, shared: Res<Shared>) {
     let needed = WgpuFeatures::TIMESTAMP_QUERY | WgpuFeatures::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-    let supported = device.features().contains(needed);
+    let timestamps = device.features().contains(needed);
+    let completion = completion_timing_available();
+    let supported = timestamps || completion;
     let _ = shared.0.supported.set(supported);
     if !supported {
         info!("performance overlay: the adapter has no timestamp queries inside encoders: no GPU time");
+        return;
+    }
+    if !timestamps {
+        info!("performance overlay: GPU time from the Metal completion handler (whole-frame)");
         return;
     }
     let buffer = |label, usage| {
@@ -181,6 +191,36 @@ fn map(timer: Option<ResMut<Timer>>) {
         .slice(..)
         .map_async(MapMode::Read, move |r| mapped.store(if r.is_ok() { MAPPED } else { FAILED }, Ordering::Release));
 }
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+fn completion_timing_available() -> bool {
+    std::env::var("WGPU_METAL_GPU_TIMING").map_or(true, |v| {
+        !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
+fn completion_timing_available() -> bool {
+    false
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+fn completion_gpu_time(shared: Res<Shared>, queue: Res<RenderQueue>, timer: Option<Res<Timer>>) {
+    if timer.is_some() || !shared.0.on.load(Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: `as_hal` is None unless the active backend is Metal.
+    let ns = unsafe { queue.as_hal::<wgpu::hal::api::Metal>().and_then(|q| q.take_gpu_time_ns()) };
+    if let Some(ns) = ns {
+        let ns = ns as f64;
+        if ns.is_finite() && ns < MAX_FRAME_NS {
+            shared.0.add(ns as u64);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
+fn completion_gpu_time() {}
 
 #[cfg(test)]
 mod tests {

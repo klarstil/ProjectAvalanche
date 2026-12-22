@@ -72,14 +72,33 @@ impl FramePace {
     }
 }
 
+/// On tvOS the display paces the presents while the window's present mode waits for refresh (FIFO): the winit cap
+/// wait is dropped (`FrameLimit::Off` equivalent), so the display is the sole pacer.
+fn presenting_with(pace: FramePace, waits: bool, display_paces: bool) -> FramePace {
+    if waits && display_paces { FramePace { limit: FrameLimit::Off, ..pace } } else { pace }
+}
+
+fn presenting(pace: FramePace, waits: bool) -> FramePace {
+    presenting_with(pace, waits, cfg!(target_os = "tvos"))
+}
+
 pub fn apply_pace(
     pace: Res<FramePace>,
+    windows: Query<&Window>,
     mut hidden: ResMut<WindowHidden>,
     mut settings: ResMut<WinitSettings>,
     mut applied: Local<Option<(FrameLimit, Option<Duration>, Unfocused)>>,
+    mut noted: Local<bool>,
 ) {
     if !pace.is_changed() {
         return;
+    }
+    let raw = *pace;
+    let waits = windows.iter().any(|w| waits_for_refresh(w.present_mode));
+    let pace = presenting(raw, waits);
+    if !*noted && raw.limit != FrameLimit::Off && pace.limit == FrameLimit::Off {
+        *noted = true;
+        info!("shell: the tvOS display paces the presents (FIFO); the frame cap's wait is dropped");
     }
     let now = (pace.limit, pace.period(), pace.unfocused);
     if applied.replace(now) == Some(now) {
@@ -154,6 +173,8 @@ pub fn lock_phase(
     mut lock: ResMut<PhaseLock>,
     mut settings: ResMut<WinitSettings>,
 ) {
+    let vsync = windows.iter().any(|w| waits_for_refresh(w.present_mode));
+    let pace = presenting(*pace, vsync);
     if lock.moved {
         lock.moved = false;
         restore(&pace, &mut hidden, &mut settings);
@@ -199,7 +220,6 @@ pub fn lock_phase(
     // FIFO, and a driver can force VSync, which the main world does not see (Bevy 0.20 keeps the configured mode in
     // the render world's `SurfaceData`, a private field): there the lock reads as before. The steps and the ride's
     // clock are not touched. The console had no cap.
-    let vsync = windows.iter().any(|w| waits_for_refresh(w.present_mode));
     let reading = wait.filter(|&w| {
         !settling
             && !hidden.hidden
@@ -482,6 +502,26 @@ mod tests {
             w.run_system_once(apply_pace).expect("the pace applies");
             assert_eq!(modes(&w) != before, moves, "{limit:?}");
         }
+    }
+
+    #[test]
+    fn on_tvos_fifo_is_the_only_pacer() {
+        use PresentMode::*;
+        let capped = FramePace { limit: fps(30), unfocused: Unfocused::Game, refresh_mhz: Some(60_000) };
+        let off = FramePace { limit: FrameLimit::Off, ..capped };
+        for mode in [Fifo, FifoRelaxed, AutoVsync, Mailbox, Immediate, AutoNoVsync] {
+            let waits = waits_for_refresh(mode);
+            assert_eq!(presenting_with(capped, waits, true), if waits { off } else { capped }, "{mode:?}");
+            assert_eq!(presenting_with(capped, waits, false), capped, "{mode:?}");
+        }
+    }
+
+    #[cfg(target_os = "tvos")]
+    #[test]
+    fn a_fifo_window_drops_the_tv_os_cap() {
+        let capped = FramePace { limit: fps(30), unfocused: Unfocused::Game, refresh_mhz: None };
+        assert_eq!(presenting(capped, true).limit, FrameLimit::Off);
+        assert_eq!(presenting(capped, false).limit, fps(30));
     }
 
     #[test]

@@ -136,6 +136,65 @@ impl OsFeatures {
     }
 }
 
+// Project Avalanche patch T55: completion-handler GPU timing gauge. Every submitted command buffer sums its
+// `GPUEndTime - GPUStartTime` (ns) into these atomics. `take_gpu_time_ns` drains them like `GpuShared::take`.
+static GPU_TIME_SUM_NS: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+static GPU_TIME_COUNT: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+
+/// Project Avalanche patch T55: the mean GPU duration (ns) of the command buffers that completed since the last
+/// call, or `None` when none completed.
+pub fn take_gpu_time_ns() -> Option<u64> {
+    let count = GPU_TIME_COUNT.swap(0, atomic::Ordering::AcqRel);
+    let sum = GPU_TIME_SUM_NS.swap(0, atomic::Ordering::AcqRel);
+    (count > 0).then(|| sum / count)
+}
+
+fn note_gpu_time(start: f64, end: f64) {
+    if start.is_finite() && end.is_finite() && start > 0.0 && end >= start {
+        let ns = ((end - start) * 1e9) as u64;
+        GPU_TIME_SUM_NS.fetch_add(ns, atomic::Ordering::Relaxed);
+        GPU_TIME_COUNT.fetch_add(1, atomic::Ordering::Relaxed);
+    }
+}
+
+fn gpu_timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("WGPU_METAL_GPU_TIMING").map_or(true, |v| {
+            !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
+        })
+    })
+}
+
+// Project Avalanche patch T56: tvOS EDR headroom and display-mode-switch pause, written by the main-thread host
+// bridge and read without locks by the render thread and `display_hdr_info`.
+static EDR_HEADROOM_MILLI: atomic::AtomicU32 = atomic::AtomicU32::new(1000);
+static DISPLAY_SWITCH_PAUSED: atomic::AtomicBool = atomic::AtomicBool::new(false);
+
+/// Project Avalanche patch T56: set the tvOS EDR headroom (relative to SDR white; 1.0 = SDR). Safe from any thread.
+pub fn set_edr_headroom(headroom: f32) {
+    if headroom.is_finite() && headroom > 0.0 {
+        let milli = (headroom * 1000.0).round().clamp(1.0, 100_000.0);
+        EDR_HEADROOM_MILLI.store(milli as u32, atomic::Ordering::Relaxed);
+    }
+}
+
+/// Project Avalanche patch T56: the cached EDR headroom (×1000, default 1.0).
+#[cfg_attr(not(target_os = "tvos"), allow(dead_code))]
+pub(crate) fn edr_headroom() -> f32 {
+    EDR_HEADROOM_MILLI.load(atomic::Ordering::Relaxed) as f32 / 1000.0
+}
+
+/// Project Avalanche patch T56: pause surface acquisition while the Apple TV switches display mode, so the surface
+/// guard does not tear the swapchain down mid-switch.
+pub fn set_display_switch_paused(paused: bool) {
+    DISPLAY_SWITCH_PAUSED.store(paused, atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn display_switch_paused() -> bool {
+    DISPLAY_SWITCH_PAUSED.load(atomic::Ordering::Relaxed)
+}
+
 #[derive(Debug)]
 pub struct Instance {
     flags: wgt::InstanceFlags,
@@ -493,6 +552,18 @@ impl Queue {
         &self.shared.raw
     }
 
+    /// Project Avalanche patch T56: the raw `MTLCommandQueue`, so an app can commit MetalFX work in queue order
+    /// after wgpu's submission (the tvOS frame interpolation path).
+    pub fn raw_command_queue(&self) -> &ProtocolObject<dyn MTLCommandQueue> {
+        &self.shared.raw
+    }
+
+    /// Project Avalanche patch T55: the mean GPU duration (ns) of the command buffers completed since the last
+    /// call; `None` when none completed.
+    pub fn take_gpu_time_ns(&self) -> Option<u64> {
+        take_gpu_time_ns()
+    }
+
     /// Enable strict GPU-side ordering for [`Self::add_wait_event`].
     ///
     /// By default, `add_wait_event` encodes the wait on a separate
@@ -782,6 +853,19 @@ impl crate::Queue for Queue {
             };
 
             for cmd_buffer in command_buffers {
+                // Project Avalanche patch T55: record this command buffer's GPU start/end in the completion-handler
+                // gauge. `WGPU_METAL_GPU_TIMING=0` turns it off.
+                if gpu_timing_enabled() {
+                    let block = block2::RcBlock::new(
+                        |buf: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                            // SAFETY: Metal hands the completion handler a live command buffer.
+                            let raw = unsafe { buf.as_ref() };
+                            note_gpu_time(raw.GPUStartTime(), raw.GPUEndTime());
+                        },
+                    );
+                    // SAFETY: `block` is a live block pointer for the call; Metal copies the block.
+                    unsafe { cmd_buffer.raw.addCompletedHandler(block2::RcBlock::as_ptr(&block)) };
+                }
                 cmd_buffer.raw.commit();
                 // One command buffer per `end_encoding` call moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -907,6 +991,11 @@ pub struct Texture {
 impl Texture {
     pub fn raw_handle(&self) -> &ProtocolObject<dyn MTLTexture> {
         &self.raw
+    }
+
+    /// Project Avalanche patch T56: the raw `MTLTexture` object pointer for the tvOS MetalFX bridge.
+    pub fn raw_texture_ptr(&self) -> *mut core::ffi::c_void {
+        Retained::as_ptr(&self.raw) as *mut core::ffi::c_void
     }
 }
 

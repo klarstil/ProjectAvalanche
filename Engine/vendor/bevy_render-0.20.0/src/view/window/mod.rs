@@ -25,6 +25,20 @@ use screenshot::ScreenshotPlugin;
 
 pub struct WindowRenderPlugin;
 
+/// Project Avalanche patch T57: whether the tvOS surface opts into the HDR/EDR path (`Rgba16Float` swapchain with
+/// `ExtendedDisplayP3`, falling back to `ExtendedSrgbLinear`). Defaults on; `SSX_EDR=0` forces the SDR/8-bit path.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfacePreference {
+    pub hdr: bool,
+}
+
+impl Default for SurfacePreference {
+    fn default() -> Self {
+        let off = std::env::var("SSX_EDR").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false"));
+        SurfacePreference { hdr: !off }
+    }
+}
+
 impl Plugin for WindowRenderPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ScreenshotPlugin);
@@ -50,7 +64,9 @@ impl Plugin for WindowRenderPlugin {
         }
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            // Project Avalanche patch T57: the HDR surface preference lives in the render world.
             render_app
+                .init_resource::<SurfacePreference>()
                 .add_systems(ExtractSchedule, extract_windows.before(extract_cameras))
                 .add_systems(
                     Render,
@@ -380,6 +396,8 @@ pub fn create_surfaces(
     render_instance: Res<RenderInstance>,
     render_adapter: Res<RenderAdapter>,
     render_device: Res<RenderDevice>,
+    // Project Avalanche patch T57: HDR/EDR surface selection (tvOS).
+    surface_preference: Res<SurfacePreference>,
 ) {
     for (entity, mut window, handle, mut maybe_surface_data) in &mut windows {
         let Some(data) = maybe_surface_data.as_mut() else {
@@ -397,26 +415,50 @@ pub fn create_surfaces(
             };
             let caps = surface.get_capabilities(&render_adapter);
             let present_mode = present_mode(&window, &caps);
-            let formats = caps.formats;
-            // For future HDR output support, we'll need to request a format that supports HDR,
-            // but as of wgpu 0.15 that is not yet supported.
-            // Prefer sRGB formats for surfaces, but fall back to first available format if no sRGB formats are available.
-            let mut format = *formats.first().expect("No supported formats for surface");
-            for available_format in formats {
-                // Rgba8UnormSrgb and Bgra8UnormSrgb and the only sRGB formats wgpu exposes that we can use for surfaces.
-                if available_format == TextureFormat::Rgba8UnormSrgb
-                    || available_format == TextureFormat::Bgra8UnormSrgb
-                {
-                    format = available_format;
-                    break;
+            // Project Avalanche patch T57: on tvOS with EDR enabled, prefer the `Rgba16Float` surface and an
+            // extended-linear Display P3 color space (falling back to extended-linear sRGB); otherwise prefer sRGB.
+            let hdr = cfg!(target_os = "tvos") && surface_preference.hdr;
+            let hdr_format = hdr
+                .then(|| caps.formats.iter().copied().find(|f| *f == TextureFormat::Rgba16Float))
+                .flatten();
+            let format = hdr_format.unwrap_or_else(|| {
+                // Prefer sRGB formats for surfaces, but fall back to first available format if no sRGB formats are
+                // available.
+                let mut chosen = *caps.formats.first().expect("No supported formats for surface");
+                for available_format in &caps.formats {
+                    // Rgba8UnormSrgb and Bgra8UnormSrgb are the only sRGB formats wgpu exposes for surfaces.
+                    if *available_format == TextureFormat::Rgba8UnormSrgb
+                        || *available_format == TextureFormat::Bgra8UnormSrgb
+                    {
+                        chosen = *available_format;
+                        break;
+                    }
                 }
+                chosen
+            });
+            let color_space = match hdr_format {
+                Some(_) => {
+                    let spaces = caps.color_spaces(format);
+                    if spaces.contains(wgpu::SurfaceColorSpaces::EXTENDED_DISPLAY_P3) {
+                        wgpu::SurfaceColorSpace::ExtendedDisplayP3
+                    } else if spaces.contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB_LINEAR) {
+                        wgpu::SurfaceColorSpace::ExtendedSrgbLinear
+                    } else {
+                        wgpu::SurfaceColorSpace::Auto
+                    }
+                }
+                None => wgpu::SurfaceColorSpace::Auto,
+            };
+            if cfg!(target_os = "tvos") {
+                info!("surface: format {format:?}, color space {color_space:?}, present mode {present_mode:?}");
             }
 
-            let texture_view_format = if !format.is_srgb() {
-                Some(format.add_srgb_suffix())
-            } else {
-                None
-            };
+            let texture_view_format =
+                if format.is_srgb() || matches!(format, TextureFormat::Rgba16Float) {
+                    None
+                } else {
+                    Some(format.add_srgb_suffix())
+                };
             let configuration = SurfaceConfiguration {
                 format,
                 width: window.physical_width,
@@ -438,7 +480,7 @@ pub fn create_surfaces(
                     Some(format) => vec![format],
                     None => vec![],
                 },
-                color_space: wgpu::SurfaceColorSpace::Auto,
+                color_space,
             };
 
             render_device.configure_surface(&surface, &configuration);

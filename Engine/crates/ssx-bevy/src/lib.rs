@@ -23,7 +23,7 @@ pub use camera::schedules::CameraSchedulesPlugin;
 pub use render::surface_guard::SurfaceGuardPlugin;
 pub use render::swap_chain::SwapChainPlugin;
 pub use render::terrain::look as terrain_look;
-pub use render::{debug_views, hooks, lighting};
+pub use render::{debug_views, edr, hooks, lighting};
 pub use rider::anim as rider_anim;
 #[cfg(feature = "scripts")]
 pub use script::ModSettings;

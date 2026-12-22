@@ -112,6 +112,7 @@ pub(crate) fn embed_shaders(app: &mut App) {
     // found" and was re-queued (it compiled the next frame). The console compiles its effects offline (the `.fxo`
     // files).
     load_shader_library!(app, "post_common.wesl");
+    load_shader_library!(app, "edr.wesl");
     embedded_asset!(app, "post_downsample.wesl");
     embedded_asset!(app, "post_adapt.wesl");
     embedded_asset!(app, "post_bloom.wesl");
@@ -122,7 +123,12 @@ pub(crate) fn embed_shaders(app: &mut App) {
 impl Plugin for PostPlugin {
     fn build(&self, app: &mut App) {
         embed_shaders(app);
-        app.init_resource::<PostLevels>().add_systems(Update, (tick.run_if(resource_exists::<PostSettings>), msaa_off));
+        app.init_resource::<crate::render::edr::EdrConfig>()
+            .add_plugins(
+                bevy::render::extract_resource::ExtractResourcePlugin::<crate::render::edr::EdrConfig>::default(),
+            )
+            .init_resource::<PostLevels>()
+            .add_systems(Update, (tick.run_if(resource_exists::<PostSettings>), msaa_off))
         use crate::render::lighting::fade::{LightingFadeSet, faded};
         app.add_systems(Update, follow_lighting.after(LightingFadeSet).run_if(faded));
         layers::build(app);
@@ -278,6 +284,7 @@ fn lighting_constants(l: &GameLighting, u: &mut PostUniform) {
         l.f("dynamicExposureAdaptionRate"),
         u.exposure.w,
     );
+    u.clock.y = white;
     (u.bloom.x, u.bloom.y) = (l.f("bloom_threshold"), l.f("bloom_weight"));
 }
 

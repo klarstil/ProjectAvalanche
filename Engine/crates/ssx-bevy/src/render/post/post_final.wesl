@@ -1,5 +1,6 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::render::post::post_common::{PostUniform, Exposure, hable};
+import package::render::post::edr::{EdrParams, tonemap_ssx_edr};
 @if(SSX_HOOK_SURFACE)
 import super::hook;
 @if(SSX_HOOK_SURFACE)
@@ -39,6 +40,8 @@ struct TopogridUniform {
 @group(0) @binding(12) var grid_sampler: sampler;
 @group(0) @binding(13) var gbuffer_depth: texture_depth_2d;
 @group(0) @binding(14) var gbuffer_normal: texture_2d<f32>;
+@group(0) @binding(15) var<uniform> edr: EdrParams;
+@group(0) @binding(16) var raw_scene: texture_2d<f32>;
 
 fn apply_overlay(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     // TODO(guess): beyond 16:9 the circle's 16:9 size across (k = 0.9 · 16:9 / a): at k = 0.9 a 21:9 frame's sides
@@ -134,4 +137,17 @@ fn composite_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @fragment
 fn composite_codes_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(composite(in), 1.0);
+}
+
+@fragment
+fn composite_edr_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let code = composite(in);
+    if (edr.enabled < 0.5) {
+        return vec4<f32>(srgb_to_linear(code), 1.0);
+    }
+    let p = vec2<i32>(floor(in.position.xy));
+    let raw = max(textureLoad(raw_scene, p, 0).rgb, vec3<f32>(0.0)) * u.exposure.x;
+    let radiance = clamp(raw * exposure.exposure, vec3<f32>(0.0), vec3<f32>(64.0));
+    let white = max(u.clock.y, 1.0e-4);
+    return vec4<f32>(tonemap_ssx_edr(code, radiance, white, edr), 1.0);
 }

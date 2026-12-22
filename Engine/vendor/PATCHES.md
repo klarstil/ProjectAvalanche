@@ -4,7 +4,7 @@ Each directory here is a crate exactly as published on crates.io (the `.crate` c
 `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json`) plus the patches listed below, and nothing else. The
 workspace uses them through `[patch.crates-io]` in `Engine/Cargo.toml`; they are not workspace members (`exclude`), so
 our formatting, lints and tests do not run on them. Every patched place carries a comment that starts with
-`Project Avalanche patch` and names its patch (T1…T51 below).
+`Project Avalanche patch` and names its patch (T1…T58 below; T37 is intentionally unused — the numbering skips it).
 
 **Licenses.** lightyear and bevy_replicon are MIT OR Apache-2.0. lightyear's published crates carry no license file;
 each lightyear directory holds `LICENSE-MIT` and `LICENSE-APACHE` from the lightyear repository at the commit the
@@ -50,7 +50,7 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24, T47 (tests), T48 |
 | `gilrs-core` 0.6.8 | T21, T35, T36, T45, T47, T48 (the Wine check), T49 |
 | `winit` 0.30.13 | T25, T26, T41, T43, T45 |
-| `bevy_render` 0.20.0 | T27 |
+| `bevy_render` 0.20.0 | T27, T57 |
 | `bevy_core_pipeline` 0.20.0 | T28 |
 | `bevy_asset` 0.20.0 | T29 |
 | `bevy_log` 0.20.0 | T30 |
@@ -59,7 +59,7 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `naga` 30.0.1 | T42 |
 | `cpal` 0.17.3 | T32, T33 |
 | `mach2` 0.5.0 | T34 |
-| `wgpu-hal` 30.0.2 | T52, T53, T54 |
+| `wgpu-hal` 30.0.2 | T52, T53, T54, T55, T56 |
 
 ## T1 — fragment reassembly is bounded (`lightyear_transport`)
 
@@ -636,6 +636,50 @@ it; an app can otherwise only reach the `MTLTexture` through `as_hal`.
 **What.** `src/metal/command.rs` `CommandEncoder::optimize_contents_for_gpu_access(&mut self, texture:
 &ProtocolObject<dyn MTLTexture>)`: obtains a blit encoder (`enter_blit`) and encodes
 `optimizeContentsForGPUAccess:` on the texture. Call it via `as_hal_mut::<api::Metal>` off the render path.
+
+## T55 — Metal completion-handler GPU timing (`wgpu-hal`, vendored for it)
+
+**Why.** Metal exposes no `TIMESTAMP_QUERY_INSIDE_ENCODERS` on the Apple TV, so the perf tables printed `0.00` GPU
+times and the overlay showed "unavailable". `MTLCommandBuffer` has `GPUStartTime` / `GPUEndTime` (CFTimeInterval)
+for a whole command buffer.
+
+**What.** `src/metal/mod.rs` `Queue::submit` attaches a completion handler (`addCompletedHandler` via `block2`) to
+each submitted command buffer; the handler reads `GPUStartTime` / `GPUEndTime` and adds the duration (ns) to a
+process-global lock-free gauge (`GPU_TIME_SUM_NS` / `GPU_TIME_COUNT`). `take_gpu_time_ns()` (free and inherent on
+`Queue`) drains the gauge with `GpuShared::take` semantics (mean ns, `None` when none completed).
+`WGPU_METAL_GPU_TIMING=0` turns the handlers off. Per-buffer only: a frame's GPU time sums the buffers submitted in
+it; per-pass splits are not available.
+
+## T56 — Metal tvOS EDR gating, headroom, display-switch pause, linear P3, queue accessor (`wgpu-hal`, vendored for it)
+
+**Why.** The tvOS HDR/EDR output needs: a linear Display P3 `CAMetalLayer` color space (`kCGColorSpaceExtendedDisplayP3`
+is not linear), headroom for the display mapper, a main-thread host bridge (`Engine/platform/tvos/src/hdr.m`) plus
+lock-free atomics readable from the render thread, a pause while the TV switches display modes, and a raw command queue
+for MetalFX frame interpolation committed in queue order.
+
+**What.** `src/metal/surface.rs`: `ColorSpaces` resolves `kCGColorSpaceExtendedLinearDisplayP3` for
+`SurfaceColorSpace::ExtendedDisplayP3`; `display_hdr_info` on tvOS fills headroom/high_dynamic_range from the cached
+`EDR_HEADROOM_MILLI` atomic and leaves `gamut`/`luminance`/`chromaticity`/`bits_per_color` `None`; `configure` sets
+`CALayer.preferredDynamicRange` ("High"/"Standard") on tvOS 26+ beside `wantsExtendedDynamicRangeContent`;
+`acquire_texture` waits briefly (≤250 ms) while `DISPLAY_SWITCH_PAUSED` is set instead of failing the surface.
+`src/metal/mod.rs` exposes `set_edr_headroom(f32)`, `set_display_switch_paused(bool)`, `Queue::raw_command_queue()`,
+and `Texture::raw_texture_ptr()`; `src/metal/device.rs` exposes `Device::raw_device_ptr()` for the tvOS MetalFX bridge.
+
+## T57 — tvOS HDR surface selection (`bevy_render`, vendored for it)
+
+**Why.** `create_surfaces` always chose an 8-bit sRGB surface with `SurfaceColorSpace::Auto`; the tvOS EDR output needs
+`Rgba16Float` and an extended-linear color space (Display P3, falling back to extended sRGB linear).
+
+**What.** `src/view/window/mod.rs`: a render-world `SurfacePreference { hdr }` resource (default on unless `SSX_EDR`
+is `0`/`off`/`false`) and `WindowRenderPlugin` initialises it; `create_surfaces` on tvOS with EDR enabled prefers
+`TextureFormat::Rgba16Float` when `caps.formats` lists it, picks `SurfaceColorSpace::ExtendedDisplayP3` when
+`caps.color_spaces(format)` supports it (else `ExtendedSrgbLinear`, else `Auto`), passes `None` for the float view
+format, and logs the chosen format/color space/present mode. Desktop behavior is unchanged.
+
+## T58 — reserved
+
+Reserved for a `wgpu-hal` drawable/present hook if the 30 Hz render → 60 Hz cached-present design ever needs one (not
+used with the cached-present pacing).
 
 ## Tests of the patched crates
 

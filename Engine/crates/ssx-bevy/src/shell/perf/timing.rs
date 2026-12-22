@@ -142,6 +142,12 @@ impl Plugin for FrameTimingPlugin {
             .insert_resource(gpu)
             .add_systems(RenderStartup, init_marks)
             .add_systems(
+                Render,
+                completion_gpu_time
+                    .after(bevy::render::renderer::render_system)
+                    .in_set(RenderSystems::Render),
+            )
+            .add_systems(
                 RenderGraph,
                 (
                     frame_begin.in_set(RenderGraphSystems::Begin).before(RenderGraphSystems::Render),
@@ -214,6 +220,26 @@ fn present_mark(frame: Option<Res<FrameCount>>, times: Res<FrameTimes>) {
     let now = clock_secs(Instant::now());
     times.lock().presents.push(Tagged { frame: render_frame(frame), value: now });
 }
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+fn completion_gpu_time(
+    queue: Res<RenderQueue>,
+    frame: Option<Res<FrameCount>>,
+    gpu: Res<GpuTimestamps>,
+    times: Res<FrameTimes>,
+) {
+    if gpu.0.get().copied() != Some(false) {
+        return;
+    }
+    // SAFETY: `as_hal` is None unless the active backend is Metal.
+    let ns = unsafe { queue.as_hal::<wgpu::hal::api::Metal>().and_then(|q| q.take_gpu_time_ns()) };
+    let Some(ns) = ns else { return };
+    let value = GpuFrame { frame: ns as f32 * 1e-6, ..Default::default() };
+    times.lock().gpu.push(Tagged { frame: render_frame(frame), value });
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
+fn completion_gpu_time() {}
 
 const RENDER_SETS: [RenderSystems; 12] = [
     RenderSystems::ExtractCommands,

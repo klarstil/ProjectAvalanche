@@ -41,7 +41,7 @@ pub struct Sim {
     pub args: Vec<String>,
     /// Set `SSX_PERF_DIR` and copy `perf.tsv` / `hitches.tsv` / `pipelines.tsv` out of the app's container.
     pub perf: bool,
-    /// `K=V` variables for the app (`SSX_SUN_SHADOW=off`, `SSX_FPS_CAP=off`, …).
+    /// `K=V` variables for the app (`SSX_SUN_SHADOW=off`, `SSX_EDR=0`, …).
     pub env: Vec<String>,
 }
 

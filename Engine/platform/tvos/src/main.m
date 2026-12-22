@@ -31,6 +31,8 @@
 
 extern void avalanche_tvos_main(void);
 extern void avalanche_tvos_memory_warning(void);
+extern void avalanche_tvos_hdr_start(void);
+
 
 // MARK: - Capability flags from the generated Info.plist
 
@@ -290,6 +292,7 @@ int main(int argc, char *argv[]) {
                         (void)note;
                         avalanche_tvos_memory_warning();
                     }];
+        avalanche_tvos_hdr_start();
         avalanche_tvos_main();
     }
     return 0;

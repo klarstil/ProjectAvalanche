@@ -457,6 +457,11 @@ impl super::Device {
     pub fn raw_device(&self) -> &Retained<ProtocolObject<dyn MTLDevice>> {
         &self.shared.device
     }
+
+    /// Project Avalanche patch T56: the raw `MTLDevice` object pointer for the tvOS MetalFX bridge.
+    pub fn raw_device_ptr(&self) -> *mut core::ffi::c_void {
+        Retained::as_ptr(self.raw_device()) as *mut core::ffi::c_void
+    }
 }
 
 impl crate::Device for super::Device {

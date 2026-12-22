@@ -28,6 +28,7 @@ use super::topogrid::{PostTopogrid, TopogridUniform};
 use super::{GamePostCamera, PostLevels, PostSettings, PostUniform};
 use crate::render::bind_cache::BindGroupCache;
 use crate::render::buffers::QueuedUniform;
+use crate::render::edr::{EdrConfig, EdrParams};
 use crate::render::objects::material::{
     LDR_PIPELINE_LABEL, LDR_POST_PARTICLES_LABEL, LDR_TONEMAP_BUFFER, LDR_TONEMAP_EXPOSURE_OFFSET,
 };
@@ -91,6 +92,7 @@ struct PostPipelines {
     composite: CachedRenderPipelineId,
     composite_vertex: VertexState,
     composite_codes: CachedRenderPipelineId,
+    composite_edr: CachedRenderPipelineId,
     adapt: CachedComputePipelineId,
     reduce_levels: [CachedComputePipelineId; 2],
     reduce: CachedComputePipelineId,
@@ -154,6 +156,8 @@ fn init_pipelines(
                 sampler(SamplerBindingType::Filtering),
                 texture_depth_2d(),
                 texture_2d(float),
+                uniform_buffer::<EdrParams>(false),
+                texture_2d(float),
             ),
         ),
     );
@@ -210,6 +214,7 @@ fn init_pipelines(
             "composite_codes_pass",
             HDR_FORMAT,
         ),
+        composite_edr: render("ssx_post_composite_edr", &final_layout, "post_final", "composite_edr_pass", HDR_FORMAT),
         adapt: compute("ssx_post_adapt", "adapt"),
         reduce_levels: [
             compute("ssx_post_reduce_level1", "reduce_level1"),
@@ -228,7 +233,7 @@ fn init_pipelines(
 #[derive(Resource, Default)]
 struct PostHooked {
     key: Option<(Handle<Shader>, Vec<bevy::shader::ShaderDefVal>)>,
-    composite: Option<(CachedRenderPipelineId, CachedRenderPipelineId)>,
+    composite: Option<(CachedRenderPipelineId, CachedRenderPipelineId, CachedRenderPipelineId)>,
 }
 
 fn prepare_hooked(
@@ -265,6 +270,7 @@ fn prepare_hooked(
         (
             queue("ssx_post_composite_hooked", "composite_pass"),
             queue("ssx_post_composite_codes_hooked", "composite_codes_pass"),
+            queue("ssx_post_composite_edr_hooked", "composite_edr_pass"),
         )
     });
     hooked.key = key;
@@ -280,6 +286,7 @@ struct ViewTargets {
     adapted: Buffer,
     exposure: Buffer,
     uniform: QueuedUniform<PostUniform>,
+    edr: QueuedUniform<EdrParams>,
     overlay: QueuedUniform<OverlayUniform>,
     topogrid: QueuedUniform<TopogridUniform>,
     fresh: bool,
@@ -337,6 +344,7 @@ fn create_targets(device: &RenderDevice, size: UVec2) -> ViewTargets {
         adapted: buffer("ssx_post_adapted", (u64::from(q.x * q.y) * 2 + 64) * 4),
         exposure: buffer("ssx_post_exposure", EXPOSURE_BYTES),
         uniform: QueuedUniform::default(),
+        edr: QueuedUniform::default(),
         overlay: QueuedUniform::default(),
         topogrid: QueuedUniform::default(),
         fresh: true,
@@ -357,10 +365,12 @@ fn prepare_targets(
     mut targets: ResMut<PostTargets>,
     mut adapt: ResMut<HdrAdaptation>,
     levels: Option<Res<PostLevels>>,
+    edr: Option<Res<EdrConfig>>,
 ) {
     let Some(settings) = settings else {
         return;
     };
+    let edr = edr.as_deref().copied().unwrap_or_default();
     let levels = levels.as_deref().copied().unwrap_or_default();
     if let Some(ldr) = shader_buffers.get(&LDR_TONEMAP_BUFFER) {
         let u = &settings.uniform;
@@ -395,6 +405,8 @@ fn prepare_targets(
         u.bloom.w = mode.code();
         t.fresh = false;
         t.uniform.write(&device, &queue, "ssx_post_uniform", &u);
+        let edr_params = edr.params(crate::render::edr::headroom());
+        t.edr.write(&device, &queue, "ssx_post_edr", &edr_params);
         let o = overlay.as_ref().map_or_else(OverlayUniform::default, |o| o.uniform);
         t.overlay.write(&device, &queue, "ssx_post_overlay", &o);
         let mut topo = topogrid.as_ref().map_or_else(TopogridUniform::default, |g| g.uniform);
@@ -461,7 +473,7 @@ fn post_chain(
     ldr: Res<LdrTranslucents>,
     cache: Res<PipelineCache>,
     session: Res<HdrAdaptation>,
-    levels: Option<Res<PostLevels>>,
+    (levels, edr): (Option<Res<PostLevels>>, Option<Res<EdrConfig>>),
     (handoff, hooked): (Res<PostHandoff>, Res<PostHooked>),
     mut binds: Local<BindGroupCache>,
     mut ctx: RenderContext,
@@ -471,6 +483,7 @@ fn post_chain(
         return;
     };
     let levels = levels.as_deref().copied().unwrap_or_default();
+    let edr_on = edr.as_ref().is_some_and(|c| c.enabled);
     let bloom_on = levels.bloom_drawn() && settings.uniform.bloom.z != 0.0;
     let view_entity = view.entity();
     let Some(t) = targets.0.get(&view_entity) else {
@@ -492,10 +505,13 @@ fn post_chain(
     let composite = if scaled {
         let Some(codes) = render(p.composite_codes) else { return };
         codes
+    } else if edr_on {
+        let Some(edr_pipeline) = render(p.composite_edr) else { return };
+        edr_pipeline
     } else {
         composite
     };
-    let composite = match hooked.composite.and_then(|(c, s)| render(if scaled { s } else { c })) {
+    let composite = match hooked.composite.and_then(|(c, s, e)| render(if scaled { s } else if edr_on { e } else { c })) {
         Some(h) => h,
         None => composite,
     };
@@ -604,6 +620,8 @@ fn post_chain(
                 &p.topogrid_sampler,
                 gbuffer_depth,
                 gbuffer_normal,
+                &t.edr,
+                post.source,
             )),
         )
     };

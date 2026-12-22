@@ -12,8 +12,12 @@ fn downsample(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     for (var j = 0; j < 4; j++) {
         for (var i = 0; i < 4; i++) {
             let p = min(q * 4 + vec2<i32>(i, j), last);
-            let c = max(textureLoad(scene, p, 0).rgb, vec3<f32>(0.0)) * u.exposure.x;
-            sum += sqrt(c);
+            let c = clamp(
+                max(textureLoad(scene, p, 0).rgb, vec3<f32>(0.0)) * u.exposure.x,
+                vec3<f32>(0.0),
+                vec3<f32>(64.0),
+            );
+            sum += sqrt(max(c, vec3<f32>(0.0)));
         }
     }
     return vec4<f32>(sum / 16.0, 1.0);
