@@ -316,7 +316,10 @@ fn block_upload(chains: &[(&MipChain, usize)], mips: usize, texels: Texels) -> O
 }
 
 pub fn load_chain(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipChain> {
-    let target = compression_target();
+    load_chain_target(big_root, id, want, compression_target())
+}
+
+fn load_chain_target(big_root: &Path, id: &ContentId, want: &Want, target: CompressedTarget) -> Result<MipChain> {
     let found = GameContent::of(big_root).texture_for_gpu(id, want, target)?;
     let t = found.texture;
     let levels: Vec<texture::Image> = t
@@ -330,6 +333,12 @@ pub fn load_chain(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipCha
     let blocks = kept_blocks(t.blocks, target);
     ensure!(!levels.is_empty() || blocks.is_some(), "{id}: no levels");
     Ok(MipChain { levels, blocks, origin: Some((id.clone(), found.layer)) })
+}
+
+/// Loads the RGBA chain from the source (no prebaked compressed-only entry), for layers that must mix with CPU-made
+/// layers or other formats in one texture array.
+pub fn load_chain_decoded(big_root: &Path, id: &ContentId, want: &Want) -> Result<MipChain> {
+    load_chain_target(big_root, id, want, CompressedTarget::None)
 }
 
 pub fn model_image_chain(
@@ -378,6 +387,23 @@ pub fn decode_all(
     big_root: &Path,
     items: impl IntoIterator<Item = (ContentId, Want)>,
 ) -> Result<HashMap<(ContentId, Want), MipChain>> {
+    decode_all_target(big_root, items, compression_target())
+}
+
+/// Like [`decode_all`], with the compression target fixed: [`CompressedTarget::None`] loads decoded RGBA chains for
+/// layers that have to mix with CPU-made layers in an array.
+pub fn decode_all_decoded(
+    big_root: &Path,
+    items: impl IntoIterator<Item = (ContentId, Want)>,
+) -> Result<HashMap<(ContentId, Want), MipChain>> {
+    decode_all_target(big_root, items, CompressedTarget::None)
+}
+
+fn decode_all_target(
+    big_root: &Path,
+    items: impl IntoIterator<Item = (ContentId, Want)>,
+    target: CompressedTarget,
+) -> Result<HashMap<(ContentId, Want), MipChain>> {
     let mut unique: Vec<(ContentId, Want)> = items.into_iter().collect();
     unique.sort();
     unique.dedup();
@@ -397,9 +423,10 @@ pub fn decode_all(
                         break;
                     }
                     let (id, want) = &unique[i];
-                    let chain =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_chain(big_root, id, want)))
-                            .unwrap_or_else(|_| Err(anyhow::anyhow!("decoder thread panicked on {id}")));
+                    let chain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        load_chain_target(big_root, id, want, target)
+                    }))
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("decoder thread panicked on {id}")));
                     *slots[i].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chain);
                 }
             });
@@ -536,12 +563,24 @@ pub fn source_chain(
 pub fn array_recipe(big_root: &Path, ids: &[ContentId], want: Want, texels: Texels, sampler: ImageSampler) -> Recipe {
     let (root, all) = (big_root.to_path_buf(), ids.to_vec());
     Recipe::new(ids.to_vec(), move || {
-        let chains = all.iter().map(|id| load_chain(&root, id, &want)).collect::<Result<Vec<_>>>()?;
+        let mut chains = all.iter().map(|id| load_chain(&root, id, &want)).collect::<Result<Vec<_>>>()?;
+        // A compressed-only (prebaked ASTC) chain cannot fall back to RGBA; if the layers do not share one compressed
+        // format, reload all of them decoded so the array has ones format.
+        if chains.iter().any(|c| c.blocks.is_some() && c.levels.is_empty()) && !blocks_compatible(&chains) {
+            chains = all.iter().map(|id| load_chain_decoded(&root, id, &want)).collect::<Result<Vec<_>>>()?;
+        }
         let layers: Vec<&MipChain> = chains.iter().collect();
         let fitted = fit_layers(&root, &layers, &want);
         let layers: Vec<&MipChain> = layers.iter().zip(&fitted).map(|(c, f)| f.as_ref().unwrap_or(c)).collect();
         array_texture(&layers, texels, sampler.clone())
     })
+}
+
+fn blocks_compatible(chains: &[MipChain]) -> bool {
+    let Some(first) = chains.first().and_then(|c| c.blocks.as_ref()) else {
+        return chains.iter().all(|c| c.blocks.is_none());
+    };
+    chains.iter().all(|c| c.blocks.as_ref().is_some_and(|b| b.format == first.format))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -623,15 +662,24 @@ pub fn array_texture(layers: &[&MipChain], texels: Texels, sampler: ImageSampler
         );
     }
 
-    let (format, data) = block_upload(&skips, mips, texels).unwrap_or_else(|| {
-        let mut data = Vec::new();
-        for &(chain, skip) in &skips {
-            for level in &chain.levels[skip..skip + mips] {
-                texels.extend(&mut data, level);
+    let (format, data) = match block_upload(&skips, mips, texels) {
+        Some(pair) => pair,
+        None => {
+            let mut data = Vec::new();
+            for &(chain, skip) in &skips {
+                let levels = chain.levels.get(skip..skip + mips).with_context(|| {
+                    format!(
+                        "texture array layer has no decoded levels for {mips} mips at {skip} (mixed compressed and \
+                         decoded layers)"
+                    )
+                })?;
+                for level in levels {
+                    texels.extend(&mut data, level);
+                }
             }
+            (texels.format(), data)
         }
-        (texels.format(), data)
-    });
+    };
     count_bytes(format, data.len());
     let size = Extent3d { width: expected[0].0, height: expected[0].1, depth_or_array_layers: layers.len() as u32 };
     let mut image = Image::new_uninit(size, TextureDimension::D2, format, RenderAssetUsages::RENDER_WORLD);
@@ -725,5 +773,36 @@ mod tests {
         let array = array_texture(&[&chain], Texels::Linear, ImageSampler::Default).unwrap();
         assert_eq!(array.texture_descriptor.size.depth_or_array_layers, 1);
         assert_eq!(array.texture_descriptor.format, image.texture_descriptor.format);
+    }
+
+    #[test]
+    fn a_compressed_only_layer_mixed_with_a_decoded_one_is_an_error_not_a_panic() {
+        let format = GpuFormat::Astc {
+            block: ssx_content::texture::AstcBlock::B8x8,
+            channel: ssx_content::texture::AstcChannel::UnormSrgb,
+        };
+        let (mut w, mut h) = (64u32, 64u32);
+        let (mut blocks, mut decoded) = (Vec::new(), Vec::new());
+        loop {
+            blocks.push(ssx_content::texture::BlockLevel {
+                width: w,
+                height: h,
+                data: vec![0; format.level_bytes(w, h) as usize],
+            });
+            decoded.push(texture::Image { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] });
+            if (w, h) == (1, 1) {
+                break;
+            }
+            (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        }
+        let compressed =
+            MipChain { levels: Vec::new(), blocks: Some(BlockChain { format, levels: blocks }), origin: None };
+        let rgba = MipChain::from_levels(decoded);
+        assert!(!blocks_compatible(&[
+            MipChain { levels: Vec::new(), blocks: Some(BlockChain { format, levels: Vec::new() }), origin: None },
+            MipChain::from_levels(Vec::new()),
+        ]));
+        let err = array_texture(&[&compressed, &rgba], Texels::Linear, ImageSampler::Default).unwrap_err();
+        assert!(err.to_string().contains("no decoded levels"), "{err}");
     }
 }

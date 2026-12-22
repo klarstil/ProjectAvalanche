@@ -24,7 +24,8 @@ pub(super) fn texture_array(big_root: &std::path::Path, sources: &[Projected]) -
             Projected::Text { .. } => None,
         })
         .collect::<Result<_>>()?;
-    let chains = crate::render::terrain::textures::decode_all(big_root, files.iter().cloned())?;
+    // Projected-light arrays can mix file textures with CPU-rendered text layers, so every layer is loaded decoded.
+    let chains = crate::render::terrain::textures::decode_all_decoded(big_root, files.iter().cloned())?;
     let font = if sources.iter().any(|s| matches!(s, Projected::Text { .. })) {
         Some(text_texture::load_font(big_root)?)
     } else {
