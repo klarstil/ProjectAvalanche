@@ -406,14 +406,15 @@ impl Logs {
         // Simulator's `budget - 2` for the app's own `SSX_PERF_EXIT` to end the process before the bridge is cut.
         let perf_exit = self.perf.then(|| budget.saturating_sub(8).max(5));
         let mut command = std::process::Command::new("xcrun");
-        for pair in &self.env {
-            let (key, value) = pair.split_once('=').with_context(|| format!("--env {pair}: K=V"))?;
-            command.env(format!("DEVICECTL_CHILD_{key}"), value);
-        }
         if let Some(exit) = perf_exit {
             command.env("DEVICECTL_CHILD_SSX_PERF_DIR", "perf");
             command.env("DEVICECTL_CHILD_SSX_PERF_EXIT", exit.to_string());
             command.env("DEVICECTL_CHILD_SSX_PERF_WINDOW", "2");
+        }
+        // After the perf defaults, so an explicit `--env SSX_PERF_WINDOW=1` (or HITCH) overrides them.
+        for pair in &self.env {
+            let (key, value) = pair.split_once('=').with_context(|| format!("--env {pair}: K=V"))?;
+            command.env(format!("DEVICECTL_CHILD_{key}"), value);
         }
         command.args([
             os("devicectl"),
