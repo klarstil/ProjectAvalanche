@@ -41,6 +41,20 @@ sha2.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# On-Demand Resources (`NSBundleResourceRequest`) for tvOS; see `src/odr.rs`.
+[target.'cfg(target_os = "tvos")'.dependencies]
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSBundle",
+    "NSError",
+    "NSSet",
+    "NSString",
+    "NSURL",
+    "block2",
+] }
+block2 = "0.6.2"
+
 [dev-dependencies]
 ssx-core = { workspace = true, features = ["dev-master"] }
 

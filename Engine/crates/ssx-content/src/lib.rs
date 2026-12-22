@@ -23,6 +23,7 @@ pub mod menu;
 pub mod model;
 pub mod movie;
 pub mod object;
+pub mod odr;
 pub mod package;
 pub mod particles;
 pub mod patch;
