@@ -216,6 +216,11 @@ pub struct Cli {
     #[arg(long, value_name = "DIR")]
     dlc_root: Option<PathBuf>,
 
+    /// An On-Demand Resources index (`GameData/Odr/index.tsv`): its packs are requested through
+    /// `NSBundleResourceRequest` (tvOS) and mounted as base content (see `ssx_content::odr`).
+    #[arg(long, value_name = "FILE")]
+    odr_index: Option<PathBuf>,
+
     /// The player's level-15 data: a level-15 save (`ssxvprofile`, the console file or its 0x57800 buffer), a tuner
     /// pack (the chunk-7 EB) or the launcher's folder holding `tuner.bin`. Without it the profile's own chunk 7 is used;
     /// without either the game keeps the disc's 10 levels.
@@ -426,6 +431,7 @@ fn game_args(cli: Cli) -> Result<game_mode::GameArgs> {
         play_movie: cli.play_movie,
         mod_dev: cli.mod_dev,
         dlc_root: cli.dlc_root,
+        odr_index: cli.odr_index,
         tuner: cli.tuner,
         tu_root: cli.tu_root,
         // Project Avalanche tvOS patch S4: online play is out of scope on tvOS (`--no-default-features`), so the

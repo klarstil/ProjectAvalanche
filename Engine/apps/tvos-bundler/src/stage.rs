@@ -68,6 +68,18 @@ impl Stage {
             }
         }
 
+        // Optional On-Demand Resources packs: `data/odr/` (an `index.tsv` + pack folders, see
+        // `ssx_content::odr::OdrIndex`) staged beside `big`/`disc` to `GameData/Odr`. Absent, ODR stays off.
+        let odr_source = self.data.join("odr");
+        if odr_source.is_dir() {
+            let entries = paths::walk(&odr_source)?;
+            println!("staging {} ({} files)", odr_source.display(), util::count(entries.len() as u64));
+            for entry in entries {
+                let dest = game.join("Odr").join(&entry.to);
+                placed.place(&entry.from, &dest)?;
+            }
+        }
+
         // The content index, lower-cased and sorted again; its new BLAKE3 goes into the marker.
         let index_path = self.data.join(ssx_assets::folder::INDEX_FILE);
         let text = fs::read_to_string(&index_path).with_context(|| format!("reading {}", index_path.display()))?;

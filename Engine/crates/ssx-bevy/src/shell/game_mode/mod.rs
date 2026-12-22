@@ -122,6 +122,8 @@ pub struct GameArgs {
     pub fake_servers: Option<usize>,
     pub mod_dev: Option<PathBuf>,
     pub dlc_root: Option<PathBuf>,
+    /// An On-Demand Resources index (`GameData/Odr/index.tsv`) to request and mount (`GameContent::mount_odr`).
+    pub odr_index: Option<PathBuf>,
     pub tuner: Option<PathBuf>,
     pub tu_root: Option<PathBuf>,
     pub benchmark: Option<crate::shell::benchmark::SceneRun>,
@@ -502,6 +504,14 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     boot.mark("mods");
     let dlc = a.dlc_root.as_ref().map(|root| ssx_assets::content::GameContent::of(&a.big_root).mount_dlc(root));
     boot.mark("dlc");
+    if let Some(index) = &a.odr_index {
+        let report = ssx_assets::content::GameContent::of(&a.big_root).mount_odr(index);
+        for line in &report.notes {
+            warn!("odr: {line}");
+        }
+        info!("odr: {} pack(s) mounted from {}", report.mounted, index.display());
+    }
+    boot.mark("odr");
     let id = profile::parse_id(a.profile.as_deref())?;
     let played = profile::resolve(&ssx_assets::setup::app_dir(), a.save.as_deref(), id.as_ref())?;
     let save_path = played.save.clone();

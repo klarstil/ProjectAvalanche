@@ -88,6 +88,11 @@ fn run_from_bundle() -> Result<()> {
             args.push(tu.to_string_lossy().into_owned());
         }
     }
+    let odr = resources.join("GameData/Odr/index.tsv");
+    if odr.is_file() && !env_off("SSX_ODR") {
+        args.push("--odr-index".into());
+        args.push(odr.to_string_lossy().into_owned());
+    }
     let launch = resources.join("launch.json");
     if launch.is_file() {
         let text = std::fs::read_to_string(&launch).with_context(|| format!("reading {}", launch.display()))?;
