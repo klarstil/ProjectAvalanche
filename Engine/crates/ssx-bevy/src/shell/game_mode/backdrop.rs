@@ -197,7 +197,7 @@ fn still(texture: &ssx_content::texture::Texture, images: &mut Assets<Image>) ->
     }
     let size = Extent3d { width: w, height: h, depth_or_array_layers: 1 };
     let image =
-        Image::new(size, TextureDimension::D2, texels.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::default());
+        Image::new(size, TextureDimension::D2, texels.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
     Ok(images.add(image))
 }
 
