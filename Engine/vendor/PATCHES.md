@@ -644,11 +644,12 @@ times and the overlay showed "unavailable". `MTLCommandBuffer` has `GPUStartTime
 for a whole command buffer.
 
 **What.** `src/metal/mod.rs` `Queue::submit` attaches a completion handler (`addCompletedHandler` via `block2`) to
-each submitted command buffer; the handler reads `GPUStartTime` / `GPUEndTime` and adds the duration (ns) to a
-process-global lock-free gauge (`GPU_TIME_SUM_NS` / `GPU_TIME_COUNT`). `take_gpu_time_ns()` (free and inherent on
-`Queue`) drains the gauge with `GpuShared::take` semantics (mean ns, `None` when none completed).
-`WGPU_METAL_GPU_TIMING=0` turns the handlers off. Per-buffer only: a frame's GPU time sums the buffers submitted in
-it; per-pass splits are not available.
+each submitted command buffer; the handler folds `GPUStartTime` / `GPUEndTime` into a process-global lock-free
+earliest-start / latest-end pair (`GPU_TIME_MIN_START_NS` / `GPU_TIME_MAX_END_NS`). `take_gpu_time_ns()` (free and
+inherent on `Queue`) drains the pair and returns their span (`max(GPUEndTime) - min(GPUStartTime)`), Apple's
+recommended whole-frame GPU interval (command buffers on one queue overlap, so summing their durations overcounts);
+`None` when none completed. `WGPU_METAL_GPU_TIMING=0` turns the handlers off. Per-buffer completion only: a frame's GPU
+time is the span of the buffers completed since the last drain; per-pass splits are not available.
 
 ## T56 — Metal tvOS EDR gating, headroom, display-switch pause, linear P3, queue accessor (`wgpu-hal`, vendored for it)
 

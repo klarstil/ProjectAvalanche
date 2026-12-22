@@ -90,7 +90,13 @@ impl Default for EdrConfig {
 impl EdrConfig {
     pub fn params(self, headroom: f32) -> EdrParams {
         if self.enabled {
-            EdrParams { headroom, paper_white: self.paper_white, knee_start: self.knee_start, enabled: 1.0 }
+            let headroom = headroom.max(1.0);
+            EdrParams {
+                headroom,
+                paper_white: self.paper_white.min(headroom),
+                knee_start: self.knee_start,
+                enabled: 1.0,
+            }
         } else {
             EdrParams { headroom: 1.0, paper_white: 1.0, knee_start: self.knee_start, enabled: 0.0 }
         }
@@ -123,5 +129,7 @@ mod tests {
         let off = EdrConfig { enabled: false, ..cfg };
         let p = off.params(2.5);
         assert_eq!((p.headroom, p.paper_white, p.enabled), (1.0, 1.0, 0.0));
+        let sdr = cfg.params(1.0);
+        assert_eq!((sdr.headroom, sdr.paper_white), (1.0, 1.0));
     }
 }

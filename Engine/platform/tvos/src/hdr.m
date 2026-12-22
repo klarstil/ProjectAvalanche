@@ -75,6 +75,12 @@ static void AvalancheReportHeadroom(void) {
     avalanche_tvos_set_edr_headroom((float)current);
 }
 
+static BOOL gHdrWanted = NO;
+static BOOL gHdrDone = NO;
+static BOOL gHdrLoggedMatchingOff = NO;
+
+static void AvalancheTryRequestHdrDisplay(void);
+
 static void AvalanchePollDisplay(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -85,6 +91,7 @@ static void AvalanchePollDisplay(void) {
     AVDisplayManager *manager = AvalancheDisplayManager();
     avalanche_tvos_set_display_switching(AvalancheSwitching(manager) ? 1 : 0);
     AvalancheReportHeadroom();
+    AvalancheTryRequestHdrDisplay();
 }
 
 /// Starts the main-thread observers and the headroom/display-switch poller (called from `main`).
@@ -134,29 +141,23 @@ void avalanche_tvos_hdr_start(void) {
     });
 }
 
-/// One-shot: asks the Apple TV for an HDR display mode (3840x2160 HEVC PQ/BT.2020 at 60 Hz) when criteria matching is
-/// enabled. Called from Rust (`apps/game/src/tvos.rs`) when `SSX_EDR` is on.
-void avalanche_tvos_request_hdr_display(void) {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            avalanche_tvos_request_hdr_display();
-        });
+/// Asks the Apple TV for an HDR display mode (3840x2160 HEVC PQ/BT.2020 at 60 Hz) once the window and its
+/// `AVDisplayManager` exist and criteria matching is enabled. Retried by the main-thread poller: `SSX_EDR` is read
+/// before winit creates the window, so the first attempt has no manager to talk to.
+static void AvalancheTryRequestHdrDisplay(void) {
+    if (!gHdrWanted || gHdrDone) {
         return;
     }
-    static BOOL done = NO;
-    if (done) {
-        return;
-    }
-    done = YES;
-
     AVDisplayManager *manager = AvalancheDisplayManager();
     if (manager == nil) {
-        NSLog(@"[Project Avalanche] EDR: no AVDisplayManager on the window");
         return;
     }
     if ([manager respondsToSelector:@selector(isDisplayCriteriaMatchingEnabled)] &&
         !manager.isDisplayCriteriaMatchingEnabled) {
-        NSLog(@"[Project Avalanche] EDR: display criteria matching is disabled in Settings");
+        if (!gHdrLoggedMatchingOff) {
+            gHdrLoggedMatchingOff = YES;
+            NSLog(@"[Project Avalanche] EDR: display criteria matching is disabled in Settings");
+        }
         return;
     }
     NSDictionary *extensions = @{
@@ -171,6 +172,7 @@ void avalanche_tvos_request_hdr_display(void) {
     OSStatus status = CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCMVideoCodecType_HEVC, 3840, 2160,
                                                      (__bridge CFDictionaryRef)extensions, &description);
     if (status != noErr || description == NULL) {
+        gHdrDone = YES;
         NSLog(@"[Project Avalanche] EDR: CMVideoFormatDescriptionCreate failed (%d)", (int)status);
         return;
     }
@@ -179,8 +181,21 @@ void avalanche_tvos_request_hdr_display(void) {
                                                                       formatDescription:description];
         if (criteria != nil) {
             manager.preferredDisplayCriteria = criteria;
+            gHdrDone = YES;
             NSLog(@"[Project Avalanche] EDR: requested 3840x2160 HEVC PQ/BT.2020 at 60 Hz");
         }
     }
     CFRelease(description);
+}
+
+/// Called from Rust (`apps/game/src/tvos.rs`) when `SSX_EDR` is on.
+void avalanche_tvos_request_hdr_display(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            avalanche_tvos_request_hdr_display();
+        });
+        return;
+    }
+    gHdrWanted = YES;
+    AvalancheTryRequestHdrDisplay();
 }

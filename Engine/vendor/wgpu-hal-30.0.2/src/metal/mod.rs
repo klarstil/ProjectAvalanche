@@ -136,24 +136,28 @@ impl OsFeatures {
     }
 }
 
-// Project Avalanche patch T55: completion-handler GPU timing gauge. Every submitted command buffer sums its
-// `GPUEndTime - GPUStartTime` (ns) into these atomics. `take_gpu_time_ns` drains them like `GpuShared::take`.
-static GPU_TIME_SUM_NS: atomic::AtomicU64 = atomic::AtomicU64::new(0);
-static GPU_TIME_COUNT: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+// Project Avalanche patch T55: completion-handler GPU timing gauge. Every completed command buffer folds its
+// `GPUStartTime` / `GPUEndTime` (ns) into an earliest-start / latest-end pair; `take_gpu_time_ns` drains the pair and
+// returns their span, Apple's recommended whole-frame GPU interval (`MTLDrawable.h`: `GPUStartTime` of the first
+// command buffer to `GPUEndTime` of the last). Command buffers on a Metal queue can overlap, so summing their
+// durations would overcount; the span bounds the frame's GPU interval instead.
+static GPU_TIME_MIN_START_NS: atomic::AtomicU64 = atomic::AtomicU64::new(u64::MAX);
+static GPU_TIME_MAX_END_NS: atomic::AtomicU64 = atomic::AtomicU64::new(0);
 
-/// Project Avalanche patch T55: the mean GPU duration (ns) of the command buffers that completed since the last
-/// call, or `None` when none completed.
+/// Project Avalanche patch T55: the GPU interval (ns) spanned by the command buffers that completed since the last
+/// call (`max(GPUEndTime) - min(GPUStartTime)`), or `None` when none completed.
 pub fn take_gpu_time_ns() -> Option<u64> {
-    let count = GPU_TIME_COUNT.swap(0, atomic::Ordering::AcqRel);
-    let sum = GPU_TIME_SUM_NS.swap(0, atomic::Ordering::AcqRel);
-    (count > 0).then(|| sum / count)
+    let start = GPU_TIME_MIN_START_NS.swap(u64::MAX, atomic::Ordering::AcqRel);
+    let end = GPU_TIME_MAX_END_NS.swap(0, atomic::Ordering::AcqRel);
+    (start != u64::MAX && end > start).then(|| end - start)
 }
 
 fn note_gpu_time(start: f64, end: f64) {
     if start.is_finite() && end.is_finite() && start > 0.0 && end >= start {
-        let ns = ((end - start) * 1e9) as u64;
-        GPU_TIME_SUM_NS.fetch_add(ns, atomic::Ordering::Relaxed);
-        GPU_TIME_COUNT.fetch_add(1, atomic::Ordering::Relaxed);
+        let start_ns = (start * 1e9) as u64;
+        let end_ns = (end * 1e9) as u64;
+        GPU_TIME_MIN_START_NS.fetch_min(start_ns, atomic::Ordering::Relaxed);
+        GPU_TIME_MAX_END_NS.fetch_max(end_ns, atomic::Ordering::Relaxed);
     }
 }
 
@@ -558,8 +562,8 @@ impl Queue {
         &self.shared.raw
     }
 
-    /// Project Avalanche patch T55: the mean GPU duration (ns) of the command buffers completed since the last
-    /// call; `None` when none completed.
+    /// Project Avalanche patch T55: the GPU interval (ns) spanned by the command buffers completed since the last
+    /// call (`max(GPUEndTime) - min(GPUStartTime)`); `None` when none completed.
     pub fn take_gpu_time_ns(&self) -> Option<u64> {
         take_gpu_time_ns()
     }

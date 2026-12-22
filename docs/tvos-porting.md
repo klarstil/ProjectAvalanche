@@ -1106,9 +1106,11 @@ whole-frame GPU time.
   linear Display P3, and writes >1.0 values to the `Rgba16Float` target. `post_downsample`/`post_bloom` clamp radiance
   to 64. The isolated linear `Rgba16Float` UI target (`SSX_HDR_UI`) composites over the scene; the 2-D front end,
   movie and globe cameras run through the `edr_encode` pass before the UI composite.
-- **GPU timing (T55):** `Queue::submit` attaches an `MTLCommandBuffer` completion handler that sums
-  `GPUEndTime - GPUStartTime` into lock-free atomics; `perf.tsv` and the perf overlay read the drained mean (whole
-  frame; per-pass splits stay 0). The benchmark report distinguishes "measured (whole-frame completion)".
+- **GPU timing (T55):** `Queue::submit` attaches an `MTLCommandBuffer` completion handler that folds `GPUStartTime` /
+  `GPUEndTime` into a lock-free earliest-start / latest-end pair; the drained value is their span
+  (`max(GPUEndTime) − min(GPUStartTime)`, Apple's recommended whole-frame GPU interval — command buffers on one queue
+  overlap, so summing their durations overcounts). `perf.tsv` and the perf overlay show that number (per-pass splits
+  stay 0). The benchmark report distinguishes "measured (whole-frame completion)".
 - **MetalFX (PR-3):** `Engine/platform/tvos/src/framegen.m` wraps the descriptors/scaler/interpolator (runtime
   availability + `supportsDevice:`), weak-linked on the device SDK only (`-weak_framework MetalFX`); the Simulator SDK
   has no MetalFX framework, so the bridge compiles as an unsupported no-op there (verified: the simulator startup log
