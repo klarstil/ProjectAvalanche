@@ -155,14 +155,18 @@ fn report_gpu(
     let f = device.features();
     let yes = |on: bool| if on { "yes" } else { "NO" };
     info!(
-        "shell: GPU {:?} — backend {:?}, {:?}, driver {:?} {:?}; BC textures {}, clamp-to-border sampling {}, \
-         timestamp queries {}; largest 2-D texture {}, {} bind groups",
+        "shell: GPU {:?} — backend {:?}, {:?}, driver {:?} {:?}; BC {}, ASTC {}, ASTC HDR {}, \
+         adapter-specific-formats {}, clamp-to-border sampling {}, timestamp queries {}; largest 2-D texture {}, \
+         {} bind groups",
         info.name,
         info.backend,
         info.device_type,
         info.driver,
         info.driver_info,
         yes(f.contains(F::TEXTURE_COMPRESSION_BC)),
+        yes(f.contains(F::TEXTURE_COMPRESSION_ASTC)),
+        yes(f.contains(F::TEXTURE_COMPRESSION_ASTC_HDR)),
+        yes(f.contains(F::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)),
         yes(f.contains(F::ADDRESS_MODE_CLAMP_TO_BORDER)),
         yes(f.contains(F::TIMESTAMP_QUERY)),
         device.limits().max_texture_dimension_2d,
