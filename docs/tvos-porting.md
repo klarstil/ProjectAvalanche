@@ -141,6 +141,7 @@ without pruning.
 - Ship immutable data as one folder reference, not thousands of resources (§2.4).
 - Prune unused languages, speech, and DLC packages.
 - Keep source textures alongside prebaked ones only while needed; measure bundle growth.
+- Move bulk or scene-scoped assets to On-Demand Resources or a CDN (see §4.5); keep the main bundle lean.
 - Do not target the App Store for a data-heavy port.
 
 **Rule.** Decide early whether the target is development installs or distribution; they have different data
@@ -544,6 +545,33 @@ statting every file at launch. Load fonts and the front end before optional data
 
 **Evidence.** Observed in the code path; not separately benchmarked.
 
+### 4.5 On-Demand Resources for bulk assets
+
+**What tvOS does.** The app bundle is immutable and has a practical size ceiling (§1.5). Apple's On-Demand
+Resources (`NSBundleResourceRequest`) let you partition assets into tagged packs the OS downloads and evicts
+independently. `Library/Caches` (the writable home) is purgeable and cannot be relied on.
+
+**Symptom.** A large main bundle is slow to install and hard to keep under limits; assets in Caches vanish
+without warning.
+
+**Workaround.**
+- Keep the main bundle lean (boot UI, shaders, fallback atlases) and put bulk/scene-scoped assets in tagged
+  ODR packs (or a CDN).
+- Partition packs by scene/state, <= 64 MB each (well under the 512 MB cap), with an accurate preservation
+  priority.
+- Bridge ODR to the engine's content registry: a source that requests a pack's tags on
+  `NSBundleResourceRequest` (`beginAccessingResourcesWithCompletionHandler`), resolves the pack's
+  `NSBundle.resourceURL`, reads content from it, and calls `endAccessingResources` on drop (scene exit).
+- Treat ODR requests as latency-bearing: request off the frame loop, and cancel/debounce superseded work when
+  navigation is fast.
+
+**Rule.** Design for volatile storage: the main bundle is small and immutable, ODR packs are the bulk, and
+anything in Caches may be purged at any time.
+
+**Evidence.** Code-proven in this port: an ODR source (`ssx-content::odr`, Foundation `NSBundleResourceRequest`)
+and a staged index (`GameData/Odr/index.tsv`; `data/odr/` at stage time) are wired through `--odr-index`;
+device validation pending (needs asset-catalog/asset-pack tags in the Xcode project). See `docs/tvos-flags.md`.
+
 ---
 
 ## 5. Input
@@ -854,7 +882,8 @@ adapter does not report fails device creation or traps. tvOS notably lacks
 
 **Rule.** Feature negotiation is mandatory; sampler address modes are a capability, not a constant.
 
-**Evidence.** Verified; the port drops the feature and maps mode 6 to clamp-to-edge.
+**Evidence.** Verified; the port drops the feature and maps mode 6 to clamp-to-edge. The startup GPU line also
+reports BC, ASTC, ASTC HDR and adapter-specific-format support, so the compressed-texture path is auditable.
 
 ### 7.5 Bindless slab limit
 
@@ -953,11 +982,14 @@ paces nothing. This port free-ran at 47–71 fps in the Simulator until it was r
 120 on newer hardware, with an override).
 
 **Workaround.** Use an explicit frame cap (or a platform refresh-rate source such as
-`UIScreen.maximumFramesPerSecond`), not a monitor query.
+`UIScreen.maximumFramesPerSecond`), not a monitor query. For deterministic delivery under load, present with a
+minimum frame interval (`presentDrawable:afterMinimumDuration:` — this port exposes it through
+`SSX_PRESENT_MIN_MS`, see `docs/tvos-flags.md`), and keep vsync on (the drawable's display-sync flag is enabled
+for FIFO present modes).
 
 **Rule.** Never derive pacing from a display API that does not exist on the target.
 
-**Evidence.** Verified.
+**Evidence.** Verified (fixed cap); present-interval hook code-proven in this port, device measurement pending.
 
 ### 7.13 The Simulator is a performance trap
 
@@ -989,6 +1021,39 @@ gameplay shows up as hitches; there is no desktop-style disk pipeline cache in a
 **Rule.** Treat pipeline creation as loading work, and budget it.
 
 **Evidence.** Code-proven in this port: shaders compile at runtime and no pipeline cache is written.
+
+### 7.15 Texture storage modes, GPU optimization, and CPU copies
+
+**What Metal does (Apple silicon, unified memory).** There is no `.managed` storage; only `.private`,
+`.shared`, and `.memoryless`. A `.private` texture is twiddled/losslessly compressed for sampling on first use
+(implicit optimization). `allowGPUOptimizedContents = false` opts out; `optimizeContentsForGPUAccess:` requests
+GPU-access optimization explicitly. A drawable used only as a render attachment should stay `framebufferOnly`.
+Transient depth/stencil attachments should be `.memoryless` with `StoreOp::Discard`, so tile data never spills to
+system RAM. On unified memory the CPU copy (`Image.data`) and the `MTLTexture` share the same physical pool, so a
+texture that keeps both is stored twice.
+
+**Symptom.** A texture still counts against the footprint after upload; twiddle/compression overhead on textures
+rewritten every frame; transient attachments spilling tile memory to RAM (bandwidth).
+
+**Workaround.**
+- Mark GPU-only textures render-world-only (`RENDER_WORLD`) so the CPU pixel buffer is released after upload;
+  keep the CPU copy only for textures the CPU mutates every frame (video) or reads back (screenshots).
+- Request only the usage flags a texture needs (render attachment + sampled, no stray copy flags); keep
+  `framebufferOnly` true on the swapchain when the drawable is not sampled or copied.
+- For textures rewritten by the CPU every frame, A/B `allowGPUOptimizedContents = false` (this port:
+  `SSX_GPU_OPTIMIZED_CONTENTS=0`); for CPU-populated `.private` textures read repeatedly by the GPU, an explicit
+  `optimizeContentsForGPUAccess:` blit is available (this port: `SSX_OPTIMIZE_GPU_TEXTURES=1`).
+- Use `.memoryless` + `StoreOp::Discard` for transient depth/stencil attachments (a discarded,
+  render-attachment-only transient is memoryless).
+- Verify with the Metal Debugger attachment inspector and the footprint logs.
+
+**Rule.** On unified memory, store the texture once: pick storage mode and usage per texture, and drop CPU copies
+after upload.
+
+**Evidence.** Code-proven in this port (render-world-only static UI textures; startup GPU log reports ASTC /
+ASTC HDR / adapter-specific-format support; `framebufferOnly` and display-sync already set by the API layer for a
+render-attachment surface); GPU-optimization and optimize-blit toggles pending device measurement. See
+`docs/tvos-flags.md`.
 
 ---
 
@@ -1097,10 +1162,12 @@ memory.
 - Pace uploads into the GPU asset store (8 MiB/frame normal, 2 MiB/frame tight).
 - Avoid transient copies (share one byte-swapped source buffer between block and RGBA extraction; consume
   block vectors instead of re-concatenating).
+- Cancel superseded work-ahead decodes (fast scrolling, rapid view changes): tell a background pre-decode or
+  pre-parse worker to stop when its view is replaced, instead of letting it finish its list.
 
 **Rule.** Peak memory is concurrency × per-job peak; budget it explicitly.
 
-**Evidence.** Implemented.
+**Evidence.** Implemented; the UI work-ahead worker cancels when superseded.
 
 ### 8.8 Do not add `NSPurgeableData` speculatively
 
@@ -1153,6 +1220,22 @@ formats that tvOS never loads; this port's base game has no PNG/JPEG at runtime 
 
 **Evidence.** Guidance; not exercised by this port's shipped tvOS path.
 
+### 8.12 Release CPU texture copies after upload
+
+**What unified memory does.** A decoded `Image`'s CPU buffer and its GPU texture occupy the same physical
+memory; keeping both doubles the texture's footprint.
+
+**Workaround.** Set static GPU-only textures to render-world-only usage so the CPU buffer is dropped after
+upload (`RenderAssetUsages::RENDER_WORLD`); keep the CPU copy only when the CPU mutates the texture every frame
+(video) or reads it back (screenshots). In this port the globe's still backdrop and the render-scale present
+target were switched this way; the GPU-only asset store already keeps `RENDER_WORLD` on terrain/object textures.
+A `RenderTarget::Image` still works with `RENDER_WORLD`: the CPU pixel data is dropped, but the `Image` entry (and
+its size) stays resolvable.
+
+**Rule.** After a texture is uploaded, it should exist once, not twice.
+
+**Evidence.** Code-proven; peak-footprint delta pending the device measurement.
+
 ---
 
 ## 9. Build, packaging, signing, distribution
@@ -1199,6 +1282,8 @@ aarch64-apple-tvos-sim` (or equivalent) in CI. No game data or device is needed 
   (`[patch.crates-io]`, `Cargo.toml` overrides, a local package).
 - Give every patch an ID, a file:line description, and a code comment at each changed site.
 - Prefer additive `cfg` changes (`any(target_os = "ios", target_os = "tvos")`); keep iOS behaviour untouched.
+- When a fix belongs in the renderer's Metal backend (present timing, texture optimization, `framebufferOnly`),
+  vendor that backend crate alone (this port vendored `wgpu-hal` 30.0.2 for T52–T54) instead of forking the engine.
 - Record which hits stay iOS-only and why (gestures, status bar, home indicator, keyboard).
 - Keep licenses with the vendored sources.
 - Do not inherit a desktop platform feature bundle. Enumerate the exact features the tvOS build needs; a
