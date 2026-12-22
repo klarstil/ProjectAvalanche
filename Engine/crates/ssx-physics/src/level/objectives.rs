@@ -634,6 +634,12 @@ impl ObjectiveWorld for SessionWorld<'_> {
             Effect::SetStatsWriteable(b) => self.stats.writeable = *b,
             Effect::AwardTrackBonus { bonus, .. } => self.stats.award(&bonus.text, 0),
             Effect::AwardBadge { badge, .. } => self.stats.award(&badge.text, 2),
+            Effect::AwardAchievement(name) => self.stats.award_achievement(&name.text),
+            Effect::AwardAchievementRaw(id) => {
+                if let Ok(id) = u32::try_from(*id) {
+                    self.stats.award_achievement_raw(id);
+                }
+            }
             Effect::BadgeProgress { badge, progress } => {
                 self.stats.badge_progress.insert(badge.hash, *progress);
             }

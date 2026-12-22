@@ -61,6 +61,8 @@ pub struct StatsStore {
     pub names: BTreeMap<u32, String>,
     ids: Vec<u32>,
     pub awarded: [BTreeSet<u32>; 3],
+    pub achievements: BTreeSet<u32>,
+    pub achievement_ids: BTreeSet<u32>,
     pub badge_progress: BTreeMap<u32, f32>,
     pub tracker: Tracker,
     pub rider: Option<String>,
@@ -75,6 +77,8 @@ impl Default for StatsStore {
             names: BTreeMap::new(),
             ids: Vec::new(),
             awarded: Default::default(),
+            achievements: BTreeSet::new(),
+            achievement_ids: BTreeSet::new(),
             badge_progress: BTreeMap::new(),
             tracker: Tracker::default(),
             rider: None,
@@ -195,6 +199,20 @@ impl StatsStore {
 
     pub fn awarded(&self, hash: u32, kind: usize) -> bool {
         self.awarded.get(kind).is_some_and(|m| m.contains(&hash))
+    }
+
+    pub fn award_achievement(&mut self, name: &str) {
+        if self.writeable {
+            let h = fnv1(name.as_bytes());
+            self.achievements.insert(h);
+            self.names.entry(h).or_insert_with(|| name.to_string());
+        }
+    }
+
+    pub fn award_achievement_raw(&mut self, id: u32) {
+        if self.writeable {
+            self.achievement_ids.insert(id);
+        }
     }
 
     pub fn track_bonuses(&self) -> Vec<String> {

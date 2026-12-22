@@ -245,6 +245,7 @@ impl<W: World> Builder<W> {
             "DO_AwardBadge" => d(Effect::AwardBadge { badge: name(l, a, 1)?, category: l.check_int(a, 2)? }),
             "DO_AwardTrackBonus" => d(Effect::AwardTrackBonus { bonus: name(l, a, 1)?, flag: to_bool(a, 2) }),
             "DO_AwardAchievement" => d(Effect::AwardAchievement(name(l, a, 1)?)),
+            "DO_AwardAchievementRaw" => d(Effect::AwardAchievementRaw(l.check_int(a, 1)?)),
             "DO_SetStatsWriteable" => d(Effect::SetStatsWriteable(to_bool(a, 1))),
             "DO_PlayNis" => d(Effect::PlayNis(nis_request(l, a)?)),
             "DO_FadeIn" | "DO_FadeOut" => {

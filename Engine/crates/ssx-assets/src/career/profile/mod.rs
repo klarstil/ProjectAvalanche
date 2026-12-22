@@ -1,3 +1,4 @@
+pub mod achievements;
 mod campaign;
 pub mod made;
 pub mod mod_events;
@@ -16,6 +17,7 @@ use super::globe::focus::{self, CampaignGlobe};
 use super::world_tour::{self, MovieWhen};
 use super::{CareerDb, UnlockKind};
 
+pub use achievements::{AchievementText, Achievements};
 pub use campaign::*;
 pub use results::*;
 
@@ -331,6 +333,7 @@ pub struct Profile {
     pub stats: PersistentStats,
     pub recent_badges: Vec<u32>,
     pub named_flags: BTreeSet<u32>,
+    pub achievements: Achievements,
     pub mod_state: ssx_content::profile_state::ModState,
     pub mod_keys: BTreeMap<u32, mod_state::ModKey>,
     pub mod_disc_riders: BTreeMap<u32, String>,
@@ -472,6 +475,38 @@ impl Profile {
         } else {
             self.named_flags.remove(&key);
         }
+    }
+
+    pub fn award_achievement_name(&mut self, name: &str) -> Option<AchievementText> {
+        let entry = achievements::catalogue().by_name(name)?.clone();
+        self.award_achievement_entry(entry)
+    }
+
+    pub fn award_achievement_id(&mut self, id: u32) -> Option<AchievementText> {
+        let entry = achievements::catalogue().by_id(id)?.clone();
+        self.award_achievement_entry(entry)
+    }
+
+    pub fn award_achievement_flag(&mut self, flag: &str) -> Option<AchievementText> {
+        let entry = achievements::catalogue().by_flag(flag)?.clone();
+        self.award_achievement_entry(entry)
+    }
+
+    fn award_achievement_entry(&mut self, entry: AchievementText) -> Option<AchievementText> {
+        self.achievements.unlock(entry.id).then_some(entry)
+    }
+
+    // DLC achievements set permanent named flags in place of the game's commented-out DO_AwardAchievementRaw calls;
+    // this awards every catalogue achievement whose flag is set and returns only the newly unlocked entries.
+    pub fn sync_flag_achievements(&mut self) -> Vec<AchievementText> {
+        let mut out = Vec::new();
+        for entry in achievements::catalogue().entries() {
+            let Some(flag) = entry.flag.as_deref() else { continue };
+            if self.named_flags.contains(&fnv1(flag.as_bytes())) && self.achievements.unlock(entry.id) {
+                out.push(entry.clone());
+            }
+        }
+        out
     }
 
     pub fn earned(&self) -> i64 {

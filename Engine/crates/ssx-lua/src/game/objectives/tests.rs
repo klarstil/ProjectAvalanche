@@ -146,6 +146,40 @@ fn flags_overrides_and_completion() {
 }
 
 #[test]
+fn the_disc_achievement_scripts_load_when_the_dump_is_present() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Game-Data/Stage/GameData");
+    let base = root.join("big/memresident/data/common/scripts/stats/awards.lua");
+    let dlc = root.join("DLC/dlc_paid_mnt_eddie/data/common/scripts/stats/eddiesplaygroundachievements.lua");
+    if !base.is_file() || !dlc.is_file() {
+        return;
+    }
+    let sources = vec![
+        ("awards.lua".to_string(), std::fs::read(&base).expect("awards.lua")),
+        ("eddiesplaygroundachievements.lua".to_string(), std::fs::read(&dlc).expect("the DLC script")),
+    ];
+    let (mut r, mut w, rep) = load_batch(Runner::default(), SetId::Game, &sources, TestWorld::default(), None);
+    assert!(rep.scripts.iter().all(|s| s.1.is_none()), "{:?}", rep.scripts);
+    assert!(rep.problems.is_empty(), "{:?}", rep.problems);
+    assert!(rep.not_ported.is_empty(), "{:?}", rep.not_ported);
+    assert!(rep.objectives >= 57, "{} objectives", rep.objectives);
+    r.update(0.1, &mut w);
+}
+
+#[test]
+fn awards_are_emitted_by_name_and_raw_id() {
+    let (mut r, mut w) = load(
+        r#"BeginObjective("Ach")
+            DO_AwardAchievement("TeamSSX")
+            DO_AwardAchievementRaw(51)
+        EndObjective()"#,
+    );
+    r.update(0.1, &mut w);
+    let awards: Vec<&Effect> = w.effects.iter().map(|(_, e)| e).collect();
+    assert!(awards.iter().any(|e| matches!(e, Effect::AwardAchievement(n) if n.is("TeamSSX"))), "{awards:?}");
+    assert!(awards.iter().any(|e| matches!(e, Effect::AwardAchievementRaw(51))), "{awards:?}");
+}
+
+#[test]
 fn comparisons_by_type() {
     assert!(Cmp::LessThanOrEqualTo.f32(f32::NAN, 1.0) && Cmp::NotEqualTo.f32(f32::NAN, f32::NAN));
     assert!(!Cmp::LessThan.f32(f32::NAN, 1.0) && Cmp::GreaterThanOrEqualTo.f32(f32::NAN, 1.0));

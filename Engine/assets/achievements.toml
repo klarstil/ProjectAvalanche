@@ -1,0 +1,263 @@
+# Achievement catalogue for the port (local tracking; Game Center definitions come later).
+#
+# Each [[achievements]] entry needs a unique `id` (the Xbox achievement number, 1-58) and at least one trigger:
+#   `name`    the string passed to DO_AwardAchievement (base game: stats/awards.lua)
+#   `aliases` other award strings that unlock the same achievement
+#   `flag`    a permanent named flag that unlocks it (DLC: eddiesplaygroundachievements.lua sets DLC_* flags)
+# Optional display metadata the game shows in its unlock notification:
+#   `title`, `description`, `icon` (a notificationIcons path, e.g. "assets\\notificationIcons\\generic.dds"),
+#   `points` (the achievement's score), `dlc` (true for DLC achievements).
+# An empty `title` falls back to the trigger name; an empty `icon` falls back to the generic notification icon.
+format = 1
+
+# Base game (DO_AwardAchievement names from big/memresident/data/common/scripts/stats/awards.lua).
+[[achievements]]
+id = 1
+name = "ThisGearIsBronze"
+
+[[achievements]]
+id = 2
+name = "ThisGearIsSilver"
+
+[[achievements]]
+id = 3
+name = "ThisGearIsGolden"
+
+[[achievements]]
+id = 4
+name = "TheBronzeCampaign"
+
+[[achievements]]
+id = 5
+name = "TheSilverCampaign"
+
+[[achievements]]
+id = 6
+name = "TheGoldenCampaign"
+
+[[achievements]]
+id = 7
+name = "TheBronzeMiner"
+
+[[achievements]]
+id = 8
+name = "TheSilverMiner"
+
+[[achievements]]
+id = 9
+name = "TheGoldMiner"
+
+[[achievements]]
+id = 10
+name = "TheBronzeSpender"
+
+[[achievements]]
+id = 11
+name = "TheSilverSpender"
+
+[[achievements]]
+id = 12
+name = "TheGoldSpender"
+
+[[achievements]]
+id = 13
+name = "TheBronzeBadger"
+
+[[achievements]]
+id = 14
+name = "TheSilverBoarder"
+
+[[achievements]]
+id = 15
+name = "TheGoldenTricker"
+
+[[achievements]]
+id = 16
+name = "TheBronzeFinish"
+
+[[achievements]]
+id = 17
+name = "TheSilverFinish"
+
+[[achievements]]
+id = 18
+name = "TheGoldFinish"
+
+[[achievements]]
+id = 19
+name = "TheBronzeSurvivalGuide"
+
+[[achievements]]
+id = 20
+name = "TheSilverSurvivalGuide"
+
+[[achievements]]
+id = 21
+name = "TheGoldenSurvivalGuide"
+
+[[achievements]]
+id = 22
+name = "TeamSSX"
+
+[[achievements]]
+id = 23
+name = "TreeHugger"
+
+[[achievements]]
+id = 24
+name = "TheAppleTheory"
+
+[[achievements]]
+id = 25
+name = "DoYouSeeWhatISee"
+
+[[achievements]]
+id = 26
+name = "IceToSeeYou"
+
+[[achievements]]
+id = 27
+name = "BuriedAlive"
+
+[[achievements]]
+id = 28
+name = "PlayingFavorites"
+
+[[achievements]]
+id = 29
+name = "ItsColdOutHere"
+
+[[achievements]]
+id = 30
+name = "RockyRoad"
+
+[[achievements]]
+id = 31
+name = "CautionLowVisibility"
+
+[[achievements]]
+id = 32
+name = "ThatWasEasy"
+
+[[achievements]]
+id = 33
+name = "IAmAGhost"
+
+[[achievements]]
+id = 34
+name = "Grindage"
+
+[[achievements]]
+id = 35
+name = "AroundTheWorld"
+
+[[achievements]]
+id = 36
+name = "SSXorcist"
+
+[[achievements]]
+id = 37
+name = "TheGoldenTrickIT"
+
+[[achievements]]
+id = 38
+name = "TheGoldStandard"
+
+[[achievements]]
+id = 39
+name = "HeartOfGold"
+
+[[achievements]]
+id = 40
+name = "PeakABoo"
+
+[[achievements]]
+id = 41
+name = "TagTeam"
+
+[[achievements]]
+id = 42
+name = "PassTheBaton"
+
+[[achievements]]
+id = 43
+name = "LeaveNoOneBehind"
+
+[[achievements]]
+id = 44
+name = "Uberlesscious"
+
+[[achievements]]
+id = 45
+name = "WhoNeedsBoost"
+
+[[achievements]]
+id = 46
+name = "ImAlive"
+
+[[achievements]]
+id = 47
+name = "ImFlying"
+
+[[achievements]]
+id = 48
+name = "GearUp"
+
+[[achievements]]
+id = 49
+name = "PassTheBoardWax"
+
+[[achievements]]
+id = 50
+name = "INeedABoost"
+
+# The base awards.lua also awards these names; they are not one of the 50 base objectives. Add them as aliases
+# (or entries) if the official list includes them:
+#   GearPack (with ThisGearIsGolden), TheGoldenCampaignPs3, TheGoldMinerPs3, TheGoldSpenderPs3,
+#   TheTricker (with TheGoldenTricker), TheFinishLine (with TheGoldFinish), SurvivalGuide
+#   (with TheGoldenSurvivalGuide)
+
+# Mount Eddie DLC (IDs 51-58; eddiesplaygroundachievements.lua sets the permanent flag instead of the commented
+# DO_AwardAchievementRaw calls). 55 (Kick The Can) and 57 (Express Yourself) are commented out in the game's script
+# and cannot fire, so they have no entry here.
+[[achievements]]
+id = 51
+flag = "DLC_Feeling_Loopy"
+title = "Feeling Loopy"
+description = "Perform a loop-to-loop on any drop in Eddie's Training Ground."
+dlc = true
+
+[[achievements]]
+id = 52
+flag = "DLC_Open_Wide"
+title = "Open Wide"
+description = "Go through Eddie's mouth in Eddie's Training Ground."
+dlc = true
+
+[[achievements]]
+id = 53
+flag = "DLC_My_House"
+title = "This is My House"
+description = "Score 100,000,000 or higher on any drop in Eddie's Training Ground using Retro Eddie."
+dlc = true
+
+[[achievements]]
+id = 54
+flag = "DLC_Midas_Touch"
+title = "The Midas Touch"
+description = "Earn all gold medals in Eddie's Training Ground."
+dlc = true
+
+[[achievements]]
+id = 56
+flag = "DLC_Feel_The_Payne"
+title = "Feel The Payne"
+description = "Race faster than 7:00 on Eddie's Training Ground using Retro Zoe."
+dlc = true
+
+[[achievements]]
+id = 58
+flag = "DLC_Tricky_Enough"
+title = "Tricky Enough For You?"
+description = "Keep Tricky alive for 4 minutes in Eddie's Playground."
+dlc = true
