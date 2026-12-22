@@ -305,7 +305,15 @@ fn prepare(
                 SAMPLES,
                 attach | TextureUsages::TEXTURE_BINDING,
             )),
-            stencil: view(texture_2d_desc("ssx_ui_stencil", size, STENCIL_FORMAT, SAMPLES, attach)),
+            // Attachment-only and discarded at the end of the pass: transient storage maps to `MTLStorageMode.memoryless`
+            // on Apple GPUs (wgpu-hal Metal), so the 4K/1080p stencil never touches unified RAM.
+            stencil: view(texture_2d_desc(
+                "ssx_ui_stencil",
+                size,
+                STENCIL_FORMAT,
+                SAMPLES,
+                attach | TextureUsages::TRANSIENT_ATTACHMENT,
+            )),
         });
     }
     if let Some(a) = &frame.glyphs
