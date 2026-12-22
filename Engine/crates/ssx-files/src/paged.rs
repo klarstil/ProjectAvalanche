@@ -14,7 +14,7 @@ use std::path::Path;
 pub struct MappedFile {
     #[cfg(target_os = "tvos")]
     map: Option<memmap2::Mmap>,
-    #[cfg(not(target_os = "tvos"))]
+    /// The backing when no mapping exists (always on other targets; also an in-memory constructor).
     bytes: Vec<u8>,
 }
 
@@ -31,11 +31,23 @@ impl MappedFile {
                 // hits), and the mapping is never written through.
                 Some(unsafe { memmap2::Mmap::map(&file)? })
             };
-            Ok(MappedFile { map })
+            Ok(MappedFile { map, bytes: Vec::new() })
         }
         #[cfg(not(target_os = "tvos"))]
         {
             Ok(MappedFile { bytes: std::fs::read(path)? })
+        }
+    }
+
+    /// An in-memory view (tests and synthetic fixtures).
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        #[cfg(target_os = "tvos")]
+        {
+            MappedFile { map: None, bytes }
+        }
+        #[cfg(not(target_os = "tvos"))]
+        {
+            MappedFile { bytes }
         }
     }
 
@@ -50,7 +62,7 @@ impl Deref for MappedFile {
     fn deref(&self) -> &[u8] {
         #[cfg(target_os = "tvos")]
         {
-            self.map.as_deref().unwrap_or(&[])
+            self.map.as_deref().unwrap_or(&self.bytes)
         }
         #[cfg(not(target_os = "tvos"))]
         {

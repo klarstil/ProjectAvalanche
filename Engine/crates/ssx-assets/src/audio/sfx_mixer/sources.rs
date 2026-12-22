@@ -7,7 +7,7 @@ enum Dec {
 }
 
 pub(super) struct Cursor {
-    data: Arc<Vec<u8>>,
+    data: Arc<MappedFile>,
     pub(super) header: SoundHeader,
     blocks: Vec<(usize, usize, u32)>,
     next: usize,
@@ -16,7 +16,7 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
-    pub(super) fn new(data: Arc<Vec<u8>>, header: SoundHeader, body: usize) -> Result<Self> {
+    pub(super) fn new(data: Arc<MappedFile>, header: SoundHeader, body: usize) -> Result<Self> {
         let sb = read_v0_blocks(&header, &data, body)?;
         let blocks = sb
             .sections
@@ -284,7 +284,7 @@ pub fn decode_ram_sounds(bank: &Bank) -> Result<DecodedRam> {
 }
 
 impl RamSound {
-    pub(super) fn decode(data: &Arc<Vec<u8>>, offset: u32, header: &SoundHeader) -> Result<Self> {
+    pub(super) fn decode(data: &Arc<MappedFile>, offset: u32, header: &SoundHeader) -> Result<Self> {
         let mut cursor = Cursor::new(data.clone(), header.clone(), offset as usize + header.size)?;
         let mut sections: Vec<PagedFloats> = Vec::new();
         let mut current: Vec<f32> = Vec::new();

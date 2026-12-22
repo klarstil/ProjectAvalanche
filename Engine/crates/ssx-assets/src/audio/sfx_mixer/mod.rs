@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use ssx_files::paged::MappedFile;
 use ssx_formats::abk::SampleEntry;
 use ssx_formats::eaac::{Block, Codec, SoundHeader, Storage, read_v0_blocks};
 
@@ -74,7 +75,7 @@ pub fn voice_patches(big_root: &std::path::Path) -> Result<VoicePatches> {
 
 struct BankAudio {
     name: String,
-    data: Arc<Vec<u8>>,
+    data: Arc<MappedFile>,
     ast: Option<Arc<sfx_stream::StreamFile>>,
     sounds: Vec<Option<(u32, SoundHeader)>>,
 }
@@ -291,7 +292,7 @@ impl Mixer {
     pub fn decode_ram_all(&mut self, threads: usize) -> Result<()> {
         struct Job {
             key: (usize, usize),
-            data: Arc<Vec<u8>>,
+            data: Arc<MappedFile>,
             offset: u32,
             header: SoundHeader,
         }

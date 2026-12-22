@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use ssx_files::paged::MappedFile;
 use ssx_formats::abk::{AbkFile, RefKind, SampleEntry};
 use ssx_formats::aems::{INSTANCE_HEADER, Node, Op};
 use ssx_formats::csi::{CsiFile, Kind};
@@ -49,7 +50,8 @@ pub trait VoiceHost {
 pub struct Bank {
     pub name: String,
     pub abk: AbkFile,
-    pub data: Arc<Vec<u8>>,
+    /// The `.abk` file's bytes: read-only mapped on tvOS (clean file-backed pages; the bank blob can be large).
+    pub data: Arc<MappedFile>,
     pub ast: Option<Arc<crate::sfx_stream::StreamFile>>,
     links: Vec<ModuleLinks>,
 }
@@ -69,7 +71,7 @@ impl Bank {
     pub fn load(big_root: &Path, name: &str) -> Result<Self> {
         let rel = format!("data/xenon/audio/sfx/{name}.abk");
         let path = crate::music::find_file(big_root, &rel).with_context(|| rel.clone())?;
-        let data = std::fs::read(&path)?;
+        let data = MappedFile::open(&path)?;
         let abk = AbkFile::parse(&data).with_context(|| format!("parsing {rel}"))?;
         let ast = if abk.ast_word != 0 {
             let rel = format!("data/xenon/audio/sfx/{name}.ast");
@@ -523,7 +525,13 @@ mod tests {
             names_end: 0,
         };
         let links = vec![ModuleLinks { function: Some(function), ..Default::default() }];
-        Bank { name: "wind".into(), abk, data: Arc::new(vec![0; (INSTANCE_HEADER + 12) as usize]), ast: None, links }
+        Bank {
+            name: "wind".into(),
+            abk,
+            data: Arc::new(MappedFile::from_vec(vec![0; (INSTANCE_HEADER + 12) as usize])),
+            ast: None,
+            links,
+        }
     }
 
     #[test]
