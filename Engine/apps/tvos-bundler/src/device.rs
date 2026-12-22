@@ -457,10 +457,146 @@ impl Logs {
             os("--destination"),
             crash_dir.as_os_str().to_os_string(),
         ]) {
-            Ok(()) => println!("the system's crash logs are in {}", crash_dir.display()),
+            Ok(()) => {
+                println!("the system's crash logs are in {}", crash_dir.display());
+                print_jetsam_summary(&crash_dir, "ProjectAvalanche");
+            }
             Err(e) => println!("note: the crash logs could not be fetched ({e})"),
         }
         Ok(())
+    }
+}
+
+/// The parts of a JetsamEvent report worth printing after a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct JetsamReport {
+    process: String,
+    pid: Option<u64>,
+    reason: String,
+    rpages: Option<u64>,
+    internal: Option<u64>,
+    external: Option<u64>,
+    compressed: Option<u64>,
+    free_pages: Option<u64>,
+    page_size: u64,
+}
+
+impl JetsamReport {
+    fn mib(&self, pages: u64) -> String {
+        format!("{:.0} MiB", pages.saturating_mul(self.page_size) as f64 / (1024.0 * 1024.0))
+    }
+
+    fn summary(&self) -> String {
+        let mut parts = vec![format!("reason {}", self.reason)];
+        if let Some(pid) = self.pid {
+            parts.push(format!("pid {pid}"));
+        }
+        for (label, field) in [
+            ("rpages", self.rpages),
+            ("internal", self.internal),
+            ("external", self.external),
+            ("compressed", self.compressed),
+        ] {
+            if let Some(pages) = field {
+                parts.push(format!("{label} {pages} ({})", self.mib(pages)));
+            }
+        }
+        if let Some(free) = self.free_pages {
+            parts.push(format!("free system pages {free} ({})", self.mib(free)));
+        }
+        format!("{}: {}", self.process, parts.join(", "))
+    }
+}
+
+fn json_number(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_i64().filter(|n| *n >= 0).map(|n| n as u64))
+}
+
+fn field_u64(value: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|k| value.get(*k).and_then(json_number))
+}
+
+fn field_text(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| value.get(*k).and_then(Value::as_str).map(str::to_string))
+}
+
+/// Parses a `.ips` report (one JSON document, or a header line followed by the payload line) and returns the entry for
+/// `process` (or the largest process when it is the only named one).
+fn parse_jetsam(text: &str, process: &str) -> Option<JetsamReport> {
+    fn documents(text: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        if let Ok(v) = serde_json::from_str::<Value>(text) {
+            out.push(v);
+        }
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('{')
+                && let Ok(v) = serde_json::from_str::<Value>(line)
+                && !out.iter().any(|o| o == &v)
+            {
+                out.push(v);
+            }
+        }
+        if out.is_empty()
+            && let (Some(a), Some(b)) = (text.find('{'), text.rfind('}'))
+            && let Ok(v) = serde_json::from_str::<Value>(&text[a..=b])
+        {
+            out.push(v);
+        }
+        out
+    }
+
+    let docs = documents(text);
+    let payload = docs.iter().find(|v| v.get("processes").is_some()).or_else(|| docs.first())?;
+    let page_size = field_u64(payload, &["pageSize", "page_size"]).unwrap_or(16_384);
+    let free_pages = field_u64(payload, &["freePages", "free_pages", "systemFreePages", "freeSystemPages"]);
+    let top_reason = field_text(payload, &["reason"]).unwrap_or_default();
+    let processes = payload.get("processes").and_then(Value::as_array);
+    let entry = processes
+        .and_then(|list| {
+            list.iter().find(|p| field_text(p, &["name", "procName", "process"]).is_some_and(|n| n == process))
+        })
+        .or_else(|| {
+            let largest = field_text(payload, &["largestProcess"])?;
+            processes.and_then(|list| {
+                list.iter().find(|p| field_text(p, &["name", "procName", "process"]).as_deref() == Some(&largest))
+            })
+        })?;
+    let name = field_text(entry, &["name", "procName", "process"]).unwrap_or_else(|| process.to_string());
+    if name != process {
+        return None;
+    }
+    let reason = field_text(entry, &["reason"]).filter(|r| !r.is_empty()).unwrap_or(top_reason);
+    Some(JetsamReport {
+        process: name,
+        pid: field_u64(entry, &["pid"]),
+        reason: if reason.is_empty() { "unknown".into() } else { reason },
+        rpages: field_u64(entry, &["rpages", "residentPages"]),
+        internal: field_u64(entry, &["internal", "internalPages"]),
+        external: field_u64(entry, &["external", "externalPages"]),
+        compressed: field_u64(entry, &["compressed", "compressedPages"]),
+        free_pages,
+        page_size: field_u64(entry, &["pageSize", "page_size"]).unwrap_or(page_size),
+    })
+}
+
+/// Prints the newest matching JetsamEvent in `dir` (a memory kill), or says there was none.
+fn print_jetsam_summary(dir: &Path, process: &str) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    files.retain(|p| {
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("JetsamEvent") && n.ends_with(".ips"))
+    });
+    files.sort();
+    let mut matched = 0;
+    for path in &files {
+        let Ok(text) = fs::read_to_string(path) else { continue };
+        let Some(report) = parse_jetsam(&text, process) else { continue };
+        println!("jetsam: {}: {}", path.file_name().and_then(|n| n.to_str()).unwrap_or("?"), report.summary());
+        matched += 1;
+    }
+    if matched == 0 {
+        println!("jetsam: no JetsamEvent for {process} in {}", dir.display());
     }
 }
 
@@ -611,5 +747,30 @@ mod tests {
         zip_unsigned_ipa(&staging, &payload, &ipa).unwrap();
         assert!(ipa.is_file());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_a_jetsam_event_for_the_app() {
+        let text = r#"{"bug_type":"298","timestamp":"2026-12-20 13:35:31.00 +0100","os_version":"AppleTVOS 27.2 (24K150)","pageSize":16384,"reason":"highwater","freePages":4427,"processes":[{"name":"Other","pid":1,"rpages":10},{"name":"ProjectAvalanche","pid":4242,"reason":"per-process-limit","rpages":167121,"internal":124919,"external":22100,"compressed":3000}]}"#;
+        let report = parse_jetsam(text, "ProjectAvalanche").unwrap();
+        assert_eq!(report.reason, "per-process-limit");
+        assert_eq!(report.pid, Some(4242));
+        assert_eq!(report.rpages, Some(167121));
+        assert_eq!(report.internal, Some(124919));
+        assert_eq!(report.free_pages, Some(4427));
+        assert_eq!(report.mib(124919), "1952 MiB");
+        let line = report.summary();
+        assert!(line.contains("reason per-process-limit"), "{line}");
+        assert!(line.contains("internal 124919 (1952 MiB)"), "{line}");
+        assert!(line.contains("free system pages 4427 (69 MiB)"), "{line}");
+        assert!(parse_jetsam(text, "NotRunning").is_none(), "another app's report is not ours");
+    }
+
+    #[test]
+    fn parses_the_header_and_payload_line_ips_shape() {
+        let text = "{\"bug_type\":\"298\"}\n{\"pageSize\":16384,\"reason\":\"highwater\",\"largestProcess\":\"ProjectAvalanche\",\"processes\":[{\"name\":\"ProjectAvalanche\",\"rpages\":100}]}\n";
+        let report = parse_jetsam(text, "ProjectAvalanche").unwrap();
+        assert_eq!(report.rpages, Some(100));
+        assert_eq!(report.reason, "highwater");
     }
 }
