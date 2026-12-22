@@ -461,8 +461,6 @@ impl Logs {
             os(device.udid),
             os("--domain-type"),
             os("systemCrashLogs"),
-            os("--username"),
-            os("mobile"),
             os("--source"),
             os("."),
             os("--destination"),
