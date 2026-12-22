@@ -383,7 +383,7 @@ fn read_texture(content: &GameContent, order: &ReadOrder) -> Result<Pixels, Stri
 
 fn picture_mask(p: &ImageData) -> Result<Image, String> {
     checked_texels(&p.source, p.width, p.height, &p.rgba)?;
-    Ok(mask_image(p.width, p.height, p.rgba.clone()))
+    Ok(mask_image(p.width, p.height, p.rgba.to_vec()))
 }
 
 #[cfg(test)]

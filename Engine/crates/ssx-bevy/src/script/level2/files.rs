@@ -235,7 +235,7 @@ impl Made {
             let texture = match kept.remove(&name) {
                 Some((s, t)) if s == serial => t,
                 _ => Arc::new(
-                    Texture::from_rgba8(image.width, image.height, image.rgba.clone())
+                    Texture::from_rgba8(image.width, image.height, image.rgba.to_vec())
                         .map_err(|e| format!("{package}:generated/{name}: {e}"))?,
                 ),
             };

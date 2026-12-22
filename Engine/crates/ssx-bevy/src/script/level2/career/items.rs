@@ -246,7 +246,7 @@ fn picture(content: &GameContent, p: &Picture) -> Result<(u32, u32, Vec<u8>), St
     match p {
         Picture::Rgba(image) => {
             side(image.width, image.height, &image.source)?;
-            Ok((image.width, image.height, image.rgba.clone()))
+            Ok((image.width, image.height, image.rgba.to_vec()))
         }
         Picture::Content(id) => {
             if id.kind() != Kind::Texture {

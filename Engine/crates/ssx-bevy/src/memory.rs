@@ -208,7 +208,7 @@ fn test_watermark() -> bool {
 /// `SSX_GPU_WATERMARK_MB` (default 1200 MiB graphics footprint) trigger the reclaim before Jetsam does.
 fn env_mb(name: &str, default_mb: u64) -> u64 {
     match std::env::var(name) {
-        Ok(raw) => raw.trim().parse::<u64>().ok().filter(|mb| *mb > 0).map_or(default_mb, |mb| mb),
+        Ok(raw) => raw.trim().parse::<u64>().ok().filter(|mb| *mb > 0).unwrap_or(default_mb),
         Err(_) => default_mb,
     }
 }

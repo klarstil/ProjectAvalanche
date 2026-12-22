@@ -61,7 +61,8 @@ impl Icons {
         let Some(hash) = hash_of(entry) else { return String::new() };
         let Some(Slot::Ready(icon)) = self.slots.get(&hash) else { return String::new() };
         let path = format!("{ICON_DIR}{}.png", ssx_net_proto::keys::to_hex(&hash));
-        let image = ImageData { width: ICON_SIDE, height: ICON_SIDE, rgba: icon.rgba.clone(), source: path.clone() };
+        let image =
+            ImageData { width: ICON_SIDE, height: ICON_SIDE, rgba: icon.rgba.clone().into(), source: path.clone() };
         match cx.lib.add_image_movie(&path, image) {
             Ok(_) => path,
             Err(_) => String::new(),
