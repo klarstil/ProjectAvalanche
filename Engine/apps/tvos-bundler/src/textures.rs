@@ -19,7 +19,9 @@ use ssx_assets::content::textures::{self, DiscTextures};
 use ssx_content::hash::{ContentHash, ContentIndex};
 use ssx_content::texture::cache::TextureCache;
 use ssx_content::texture::mips;
-use ssx_content::texture::{AstcBlock, AstcChannel, BlockChain, BlockLevel, GpuFormat, TextureKind, chain_bytes};
+use ssx_content::texture::{
+    AstcBlock, AstcChannel, BlockChain, BlockLevel, GpuFormat, Shape, TextureKind, chain_bytes,
+};
 use ssx_formats::dds::{DdsFile, DdsFormat};
 use ssx_formats::xenos::TextureFormat;
 use ssx_formats::xpr::XprFile;
@@ -37,6 +39,7 @@ struct Info {
     kind: TextureKind,
     /// UI/front-end DDS textures are alpha-sensitive (text and icons): prefer the crisp 4x4 block (plan M3/phase 4).
     ui: bool,
+    shape: Shape,
 }
 
 #[derive(Default, Debug)]
@@ -138,10 +141,16 @@ pub fn prebake(game: &Path, max_side: u32, no_astc: bool) -> Result<()> {
                 continue;
             }
         };
-        let shapes: Vec<(u32, u32)> = texture.levels.iter().map(|l| (l.width, l.height)).collect();
+        if texture.shape != info.shape {
+            stats.failed += 1;
+            eprintln!("astc: {id}: header shape {:?} but decoded {:?}; kept decoded", info.shape, texture.shape);
+            continue;
+        }
+        let shapes = flat_shapes(&texture.levels, info.shape);
         let key = TextureCache::key_gpu(&hash, format, info.kind, &shapes);
+        let entry = Entry { key, kind: info.kind, block, channel, shape: info.shape, shapes: shapes.clone() };
         if let Some(prev) = previous.get(id)
-            && prev == &(Entry { key, kind: info.kind, block, channel, shapes: shapes.clone() })
+            && prev == &entry
             && cache.read_entry(&key, format, &shapes).is_some()
         {
             entries.insert(id.clone(), prev.clone());
@@ -152,7 +161,7 @@ pub fn prebake(game: &Path, max_side: u32, no_astc: bool) -> Result<()> {
             stats.failed += 1;
             continue;
         }
-        let encoded = encode_chain(&texture.levels, info.kind, format);
+        let encoded = encode_chain(&texture.levels, info.kind, format, info.shape);
         match encoded {
             Ok(chain) => {
                 let bytes: u64 = chain.levels.iter().map(|l| l.data.len() as u64).sum();
@@ -161,7 +170,7 @@ pub fn prebake(game: &Path, max_side: u32, no_astc: bool) -> Result<()> {
                     eprintln!("astc: {id}: entry not written ({e}); kept decoded");
                     continue;
                 }
-                entries.insert(id.clone(), Entry { key, kind: info.kind, block, channel, shapes });
+                entries.insert(id.clone(), entry);
                 stats.encoded += 1;
                 stats.encoded_bytes += bytes;
                 stats.encoded_levels += chain.levels.len();
@@ -232,29 +241,38 @@ fn header_info(ext: &str, bytes: &[u8]) -> Result<Option<Info>> {
             let xpr = XprFile::parse(bytes).context("parsing XPR2")?;
             let Some(res) = xpr.resources.first() else { return Ok(None) };
             let f = &res.fetch;
+            // Volumes have no runtime consumer in this port yet; planes and cubes do.
             if f.linear_volume().is_some() {
                 return Ok(None);
             }
             let Some(surface) = f.surface_2d() else { return Ok(None) };
-            if surface.array_size != 1 {
-                return Ok(None);
-            }
+            let shape = match surface.array_size {
+                1 => Shape::Plane,
+                6 => Shape::Cube,
+                _ => return Ok(None),
+            };
             let kind = match f.format {
                 TextureFormat::Dxn => TextureKind::Normal,
                 TextureFormat::Dxt1 | TextureFormat::Dxt23 | TextureFormat::Dxt45 => TextureKind::Color,
                 _ => TextureKind::Data,
             };
-            Ok(Some(Info { width: f.width, height: f.height, kind, ui: false }))
+            Ok(Some(Info { width: f.width, height: f.height, kind, ui: false, shape }))
         }
         "dds" => {
             let dds = DdsFile::parse(bytes).context("parsing DDS")?;
             let kind = match dds.format {
                 DdsFormat::Dxt1 | DdsFormat::Dxt3 | DdsFormat::Dxt5 => TextureKind::Color,
             };
-            Ok(Some(Info { width: dds.width, height: dds.height, kind, ui: true }))
+            Ok(Some(Info { width: dds.width, height: dds.height, kind, ui: true, shape: Shape::Plane }))
         }
         _ => Ok(None),
     }
+}
+
+/// The flattened, face-major level shapes a prebaked entry stores: a plane's mips, or a cube's faces with their mips.
+fn flat_shapes(levels: &[ssx_content::texture::Level], shape: Shape) -> Vec<(u32, u32)> {
+    let layers = if shape == Shape::Cube { 6 } else { 1 };
+    (0..layers).flat_map(|_| levels.iter().map(|l| (l.width, l.height))).collect()
 }
 
 fn covered(info: &Info) -> bool {
@@ -323,7 +341,12 @@ fn choose_block(
     candidates.into_iter().find(|b| fits(*b))
 }
 
-fn encode_chain(levels: &[ssx_content::texture::Level], kind: TextureKind, format: GpuFormat) -> Result<BlockChain> {
+fn encode_chain(
+    levels: &[ssx_content::texture::Level],
+    kind: TextureKind,
+    format: GpuFormat,
+    shape: Shape,
+) -> Result<BlockChain> {
     let GpuFormat::Astc { block, channel } = format else {
         bail!("not an ASTC format");
     };
@@ -334,55 +357,58 @@ fn encode_chain(levels: &[ssx_content::texture::Level], kind: TextureKind, forma
     let (bw, bh) = block.dims();
     let config = config_init(profile, bw, bh, 1, Preset::Medium, Flags::USE_DECODE_UNORM8)?;
     let mut context = AstcContext::new(&config).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut out_levels = Vec::with_capacity(levels.len());
-    for level in levels {
-        let rgba = level.images.first().context("a level without an image")?;
-        let (w, h) = (level.width, level.height);
-        if rgba.len() as u64 != u64::from(w) * u64::from(h) * 4 {
-            bail!("a {w}×{h} level of {} bytes", rgba.len());
-        }
-        let (pw, ph) = (w.div_ceil(bw) * bw, h.div_ceil(bh) * bh);
-        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
-        if kind == TextureKind::Normal {
-            for y in 0..ph {
-                let sy = y.min(h - 1);
-                for x in 0..pw {
-                    let sx = x.min(w - 1);
-                    let s = ((sy * w + sx) * 4) as usize;
-                    let d = ((y * pw + x) * 4) as usize;
-                    pixels[d] = rgba[s];
-                    pixels[d + 1] = rgba[s + 1];
-                    pixels[d + 2] = 0;
-                    pixels[d + 3] = 255;
+    let layers = if shape == Shape::Cube { 6 } else { 1 };
+    let mut out_levels = Vec::with_capacity(levels.len() * layers);
+    for face in 0..layers {
+        for level in levels {
+            let rgba = level.images.get(face).with_context(|| format!("a level without image {face}"))?;
+            let (w, h) = (level.width, level.height);
+            if rgba.len() as u64 != u64::from(w) * u64::from(h) * 4 {
+                bail!("a {w}×{h} level of {} bytes", rgba.len());
+            }
+            let (pw, ph) = (w.div_ceil(bw) * bw, h.div_ceil(bh) * bh);
+            let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+            if kind == TextureKind::Normal {
+                for y in 0..ph {
+                    let sy = y.min(h - 1);
+                    for x in 0..pw {
+                        let sx = x.min(w - 1);
+                        let s = ((sy * w + sx) * 4) as usize;
+                        let d = ((y * pw + x) * 4) as usize;
+                        pixels[d] = rgba[s];
+                        pixels[d + 1] = rgba[s + 1];
+                        pixels[d + 2] = 0;
+                        pixels[d + 3] = 255;
+                    }
+                }
+            } else {
+                for y in 0..ph {
+                    let sy = y.min(h - 1);
+                    let src = (sy * w * 4) as usize;
+                    let dst = (y * pw * 4) as usize;
+                    let row = (w * 4) as usize;
+                    pixels[dst..dst + row].copy_from_slice(&rgba[src..src + row]);
+                    let last = pixels[dst + row - 4..dst + row].to_vec();
+                    for x in w..pw {
+                        let d = dst + (x * 4) as usize;
+                        pixels[d..d + 4].copy_from_slice(&last);
+                    }
                 }
             }
-        } else {
-            for y in 0..ph {
-                let sy = y.min(h - 1);
-                let src = (sy * w * 4) as usize;
-                let dst = (y * pw * 4) as usize;
-                let row = (w * 4) as usize;
-                pixels[dst..dst + row].copy_from_slice(&rgba[src..src + row]);
-                let last = pixels[dst + row - 4..dst + row].to_vec();
-                for x in w..pw {
-                    let d = dst + (x * 4) as usize;
-                    pixels[d..d + 4].copy_from_slice(&last);
-                }
-            }
+            let mut planes: [*mut std::ffi::c_void; 1] = [pixels.as_mut_ptr().cast()];
+            let mut image = bindings::astcenc_image {
+                dim_x: pw,
+                dim_y: ph,
+                dim_z: 1,
+                data_type: bindings::astcenc_type_ASTCENC_TYPE_U8,
+                data: planes.as_mut_ptr(),
+            };
+            let blocks = (pw.div_ceil(bw) * ph.div_ceil(bh)) as usize;
+            let mut data = vec![0u8; blocks * 16];
+            context.compress(&mut image, Swizzle::IDENTITY, &mut data).map_err(|e| anyhow::anyhow!("{e}"))?;
+            context.compress_reset().map_err(|e| anyhow::anyhow!("{e}"))?;
+            out_levels.push(BlockLevel { width: w, height: h, data });
         }
-        let mut planes: [*mut std::ffi::c_void; 1] = [pixels.as_mut_ptr().cast()];
-        let mut image = bindings::astcenc_image {
-            dim_x: pw,
-            dim_y: ph,
-            dim_z: 1,
-            data_type: bindings::astcenc_type_ASTCENC_TYPE_U8,
-            data: planes.as_mut_ptr(),
-        };
-        let blocks = (pw.div_ceil(bw) * ph.div_ceil(bh)) as usize;
-        let mut data = vec![0u8; blocks * 16];
-        context.compress(&mut image, Swizzle::IDENTITY, &mut data).map_err(|e| anyhow::anyhow!("{e}"))?;
-        context.compress_reset().map_err(|e| anyhow::anyhow!("{e}"))?;
-        out_levels.push(BlockLevel { width: w, height: h, data });
     }
     Ok(BlockChain { format, levels: out_levels })
 }
@@ -393,10 +419,11 @@ mod tests {
 
     #[test]
     fn coverage_is_the_threshold_or_a_large_decoded_chain() {
-        assert!(!covered(&Info { width: 84, height: 48, kind: TextureKind::Color, ui: false }));
-        assert!(covered(&Info { width: 257, height: 48, kind: TextureKind::Color, ui: false }));
-        assert!(covered(&Info { width: 256, height: 256, kind: TextureKind::Color, ui: true }), "chain over 256 KiB");
-        assert!(!covered(&Info { width: 128, height: 128, kind: TextureKind::Normal, ui: false }));
+        let info = |width, height, kind, ui| Info { width, height, kind, ui, shape: Shape::Plane };
+        assert!(!covered(&info(84, 48, TextureKind::Color, false)));
+        assert!(covered(&info(257, 48, TextureKind::Color, false)));
+        assert!(covered(&info(256, 256, TextureKind::Color, true)), "chain over 256 KiB");
+        assert!(!covered(&info(128, 128, TextureKind::Normal, false)));
     }
 
     #[test]
@@ -420,7 +447,7 @@ mod tests {
         let rgba: Vec<u8> = (0..48u32 * 48).flat_map(|i| [(i % 48 * 5) as u8, (i / 48 * 5) as u8, 90, 255]).collect();
         let levels = mips::build_chain(ssx_content::texture::Level { width: 48, height: 48, images: vec![rgba] });
         let format = GpuFormat::Astc { block: AstcBlock::B6x6, channel: AstcChannel::UnormSrgb };
-        let chain = encode_chain(&levels, TextureKind::Color, format).unwrap();
+        let chain = encode_chain(&levels, TextureKind::Color, format, Shape::Plane).unwrap();
         assert_eq!(chain.format, format);
         assert_eq!(chain.levels.len(), levels.len());
         for (level, out) in levels.iter().zip(&chain.levels) {

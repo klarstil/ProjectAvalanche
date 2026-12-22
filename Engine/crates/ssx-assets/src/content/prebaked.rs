@@ -14,17 +14,35 @@ use ssx_content::texture::cache::TextureCache;
 use ssx_content::texture::{AstcBlock, AstcChannel, BlockChain, GpuFormat, Shape, TextureKind, Want, fit};
 
 pub const INDEX_FILE: &str = "index.tsv";
-pub const INDEX_HEADER: &str = "id\tkind\tblock\tchannel\tshapes\tkey";
-const MAX_LEVELS: usize = 16;
+pub const INDEX_HEADER: &str = "id\tkind\tblock\tchannel\tshape\tshapes\tkey";
+const MAX_LEVELS: usize = 96;
 
-/// One prebaked texture: the cache key, kind, ASTC block/channel and the level shapes.
+/// One prebaked texture: the cache key, kind, ASTC block/channel, shape and the (possibly face-flattened) level shapes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub key: ContentHash,
     pub kind: TextureKind,
     pub block: AstcBlock,
     pub channel: AstcChannel,
+    pub shape: Shape,
     pub shapes: Vec<(u32, u32)>,
+}
+
+fn shape_name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Plane => "plane",
+        Shape::Cube => "cube",
+        Shape::Volume => "volume",
+    }
+}
+
+fn parse_shape(text: &str) -> Option<Shape> {
+    match text {
+        "plane" => Some(Shape::Plane),
+        "cube" => Some(Shape::Cube),
+        "volume" => Some(Shape::Volume),
+        _ => None,
+    }
 }
 
 impl Entry {
@@ -35,10 +53,11 @@ impl Entry {
     pub fn line(&self, id: &ContentId) -> String {
         let shapes: Vec<String> = self.shapes.iter().map(|(w, h)| format!("{w}x{h}")).collect();
         format!(
-            "{id}\t{}\t{}\t{}\t{}\t{}",
+            "{id}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.kind.as_str(),
             self.block.name(),
             self.channel.name(),
+            shape_name(self.shape),
             shapes.join(","),
             self.key
         )
@@ -69,13 +88,14 @@ pub fn parse_index(text: &str) -> Option<BTreeMap<ContentId, Entry>> {
     let mut entries = BTreeMap::new();
     for line in lines.filter(|l| !l.trim().is_empty()) {
         let cols: Vec<&str> = line.split('\t').collect();
-        let [id, kind, block, channel, shapes, key] = cols[..] else { return None };
+        let [id, kind, block, channel, shape, shapes, key] = cols[..] else { return None };
         let id = ContentId::from_str(id).ok()?;
         let entry = Entry {
             key: key.parse().ok()?,
             kind: parse_kind(kind)?,
             block: AstcBlock::parse(block)?,
             channel: AstcChannel::parse(channel)?,
+            shape: parse_shape(shape)?,
             shapes: parse_shapes(shapes)?,
         };
         if entries.insert(id, entry).is_some() {
@@ -122,14 +142,14 @@ impl Prebaked {
         self.entries.get(id)
     }
 
-    /// The verified compressed chain for `id`, when the id's entry exists, is a plane, fits `want` and the entry file
-    /// is intact.
+    /// The verified compressed chain for `id`, when the id's entry exists, has the shape `want` asks for, fits
+    /// `want` and the entry file is intact. A cube's chain is face-major (face 0's mips, then face 1's…).
     pub fn chain(&self, id: &ContentId, want: &Want) -> Option<(BlockChain, TextureKind)> {
-        if want.shape != Shape::Plane {
+        let entry = self.entries.get(id)?;
+        if entry.shape != want.shape {
             return None;
         }
-        let entry = self.entries.get(id)?;
-        let kind = fit(Shape::Plane, Some(entry.kind), want).ok()?;
+        let kind = fit(entry.shape, Some(entry.kind), want).ok()?;
         let chain = self.cache.read_entry(&entry.key, entry.format(), &entry.shapes)?;
         Some((chain, kind))
     }
@@ -161,6 +181,7 @@ mod tests {
             kind: TextureKind::Normal,
             block: AstcBlock::B5x5,
             channel: AstcChannel::Unorm,
+            shape: Shape::Plane,
             shapes: vec![(256, 256), (128, 128)],
         };
         let mut entries = BTreeMap::new();
@@ -201,6 +222,7 @@ mod tests {
                 kind: TextureKind::Color,
                 block: AstcBlock::B6x6,
                 channel: AstcChannel::UnormSrgb,
+                shape: Shape::Plane,
                 shapes: shapes.clone(),
             },
         );

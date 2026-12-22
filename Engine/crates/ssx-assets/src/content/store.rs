@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+use ssx_content::odr::{OdrIndex, OdrPack, OdrSource};
 use ssx_content::texture::cache::{Outcome, TextureCache, blocks_for};
 use ssx_content::texture::{
     BlockChain, BlockFormat, CompressedTarget, Found, GpuFormat, Sampling, Shape, Texture, TextureKind, Want, resolve,
     resolve_in,
 };
-use ssx_content::odr::{OdrIndex, OdrPack, OdrSource};
 use ssx_content::{Asset, ContentId, Kind, Layer, LoadError, PackageSource, Registry, Source};
 
 use super::dlc::DlcSet;
@@ -783,7 +783,7 @@ impl GameContent {
         {
             return Ok(Found {
                 texture: Texture {
-                    shape: Shape::Plane,
+                    shape: want.shape,
                     levels: Vec::new(),
                     blocks: Some(chain),
                     kind: Some(kind),

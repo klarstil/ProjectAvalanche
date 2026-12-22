@@ -7,7 +7,7 @@ use crate::hash::ContentHash;
 const MAGIC: &[u8; 4] = b"AVTC";
 /// Version 2: the format word is a [`GpuFormat`] code (BC 1-7, ASTC in `0x100`).
 const VERSION: u32 = 2;
-const MAX_LEVELS: usize = 16;
+const MAX_LEVELS: usize = 96;
 
 /// The encoder identity for prebaked ASTC entries in the cache key (the Mac-side tvos-bundler encoder).
 pub const ASTC_ENCODER: &str = "ctt-astcenc 0.7.0 astcenc medium";

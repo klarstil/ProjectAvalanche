@@ -439,10 +439,13 @@ fn solid_cube(texel: [u8; 4]) -> Image {
 }
 
 fn cube_image(size: u32, mips: u32, faces: Vec<Vec<u8>>) -> Image {
+    cube_image_with(size, mips, TextureFormat::Rgba8Unorm, faces.concat())
+}
+
+fn cube_image_with(size: u32, mips: u32, format: TextureFormat, data: Vec<u8>) -> Image {
     let extent = Extent3d { width: size, height: size, depth_or_array_layers: 6 };
-    let mut image =
-        Image::new_uninit(extent, TextureDimension::D2, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
-    image.data = Some(faces.concat());
+    let mut image = Image::new_uninit(extent, TextureDimension::D2, format, RenderAssetUsages::RENDER_WORLD);
+    image.data = Some(data);
     image.texture_descriptor.mip_level_count = mips;
     image.texture_view_descriptor =
         Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..Default::default() });
@@ -470,7 +473,32 @@ fn cube_image(size: u32, mips: u32, faces: Vec<Vec<u8>>) -> Image {
 }
 
 pub fn decode_cube(big_root: &Path, id: &ssx_content::ContentId) -> Result<Image> {
-    let found = ssx_assets::content::GameContent::of(big_root).texture(id, &ssx_content::texture::Want::CUBE)?;
+    use crate::render::terrain::textures::{Texels, compression_target, gpu_format};
+    let content = ssx_assets::content::GameContent::of(big_root);
+    let found = content.texture_for_gpu(id, &ssx_content::texture::Want::CUBE, compression_target())?;
+    if let Some(chain) = &found.texture.blocks {
+        const LAYERS: usize = 6;
+        ensure!(!chain.levels.is_empty() && chain.levels.len() % LAYERS == 0, "{id}: not a six-face cube chain");
+        let mips = chain.levels.len() / LAYERS;
+        let size = chain.levels[0].width;
+        ensure!(size > 0 && chain.levels[0].height == size, "{id}: cube face is not square");
+        for face in 0..LAYERS {
+            for mip in 0..mips {
+                let level = &chain.levels[face * mips + mip];
+                let side = (size >> mip).max(1);
+                ensure!(
+                    level.width == side && level.height == side,
+                    "{id}: cube face {face} mip {mip} is {}x{}",
+                    level.width,
+                    level.height
+                );
+            }
+        }
+        let format = gpu_format(chain.format, Texels::Linear)
+            .ok_or_else(|| anyhow::anyhow!("{id}: cube ASTC format {:?} is not supported here", chain.format))?;
+        let data: Vec<u8> = chain.levels.iter().flat_map(|l| l.data.iter().copied()).collect();
+        return Ok(cube_image_with(size, mips as u32, format, data));
+    }
     let levels = found.texture.levels;
     let size = levels.first().map_or(0, |l| l.width);
     ensure!(size > 0, "{id}: no level 0");
