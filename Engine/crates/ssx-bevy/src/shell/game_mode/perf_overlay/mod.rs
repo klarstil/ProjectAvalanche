@@ -147,6 +147,7 @@ fn show(
     mut font_assets: ResMut<Assets<Font>>,
     mut cameras: Query<&mut Camera, With<OverlayCamera>>,
     mut texts: Query<(&mut Text, &mut TextFont, &mut Node, &mut Visibility), With<OverlayText>>,
+    thermal: Option<Res<crate::render::thermal::ThermalGovernor>>,
 ) {
     let state = &mut *state;
     if let Some(ui) = ui.as_mut()
@@ -192,7 +193,7 @@ fn show(
         && let Some(mut ui) = ui
     {
         state.next_text = now + EVERY_SECS;
-        let readings = readings(state, &pace, windows.single().ok());
+        let readings = readings(state, &pace, windows.single().ok(), thermal.as_deref());
         let loc = &mut ui.bypass_change_detection().0.loc;
         ssx_ui::game::perf_overlay::text(state.shown, &readings, loc, &mut state.text);
         state.fonts.need(&state.text);
@@ -251,7 +252,12 @@ fn take_level(state: &mut PerfOverlayState, now: f64) {
         if from == PerfOverlay::Off || (detailed && from != PerfOverlay::Detailed) { now + EVERY_SECS } else { now };
 }
 
-fn readings(state: &mut PerfOverlayState, pace: &FramePace, window: Option<&Window>) -> Readings {
+fn readings(
+    state: &mut PerfOverlayState,
+    pace: &FramePace,
+    window: Option<&Window>,
+    thermal: Option<&crate::render::thermal::ThermalGovernor>,
+) -> Readings {
     let detailed = state.shown == PerfOverlay::Detailed;
     if detailed {
         state.gpu_time = match (state.gpu.take(), state.gpu.supported.get().copied()) {
@@ -268,6 +274,7 @@ fn readings(state: &mut PerfOverlayState, pace: &FramePace, window: Option<&Wind
         gpu: state.gpu_time,
         cpu: if detailed { state.cpu.read() } else { None },
         memory: if detailed { process::resident_bytes() } else { None },
+        thermal: if detailed { thermal.map(|t| (t.state.name(), t.render_height())) } else { None },
         limit: pace.limit,
         refresh_mhz: pace.refresh_mhz,
         vsync,

@@ -241,6 +241,7 @@ struct WindowInputs<'w, 's> {
     shared: Res<'w, PerfShared>,
     diagnostics: Res<'w, DiagnosticsStore>,
     track: Option<Res<'w, TrackStats>>,
+    thermal: Option<Res<'w, crate::render::thermal::ThermalGovernor>>,
     counts: Counts<'w>,
     exit: MessageWriter<'w, AppExit>,
     _marker: std::marker::PhantomData<&'s ()>,
@@ -312,7 +313,7 @@ fn frame_end(mut s: ResMut<PerfState>, mut w: WindowInputs) {
             s.out,
             "t\tscene\tframes\tft_avg\tft_p50\tft_p95\tft_p99\tft_max\tmain_avg\tmain_p95\trender_avg\trender_p95\t\
              gpu_n\tgpu_frame\tgpu_p95\tgpu_views\tgpu_cull\tgpu_shadow\tgpu_main\tgpu_post\tgpu_rest\topaque\ttransparent\t\
-             {}\tpipes_created\tpipes_waiting",
+             {}\tpipes_created\tpipes_waiting\tthermal\trender_h",
             Counts::HEADER
         );
     }
@@ -321,10 +322,11 @@ fn frame_end(mut s: ResMut<PerfState>, mut w: WindowInputs) {
         let sh = w.shared.lock();
         (sh.render_entities, sh.pipelines)
     };
+    let (thermal_state, render_h) = w.thermal.as_ref().map_or((0u8, 0u32), |t| (t.state as u8, t.render_height()));
     let line = format!(
         "{t:.1}\t{scene}\t{n}\t{ft:.2}\t{ft50:.2}\t{ft95:.2}\t{ft99:.2}\t{ftmax:.2}\t{main:.2}\t{main95:.2}\t{rend:.2}\t\
          {rend95:.2}\t{}\t{gf:.2}\t{gf95:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{}\t{created}\t\
-         {waiting}",
+         {waiting}\t{thermal_state}\t{render_h}",
         gpu.len(),
         sum(|f| f.views),
         sum(|f| f.cull),

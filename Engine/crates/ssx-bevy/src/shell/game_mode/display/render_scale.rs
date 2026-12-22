@@ -92,6 +92,7 @@ type FollowingTargets = (
 fn follow(
     windows: Query<&Window, With<PrimaryWindow>>,
     display: Res<DisplayState>,
+    thermal: Option<Res<crate::render::thermal::ThermalGovernor>>,
     mode: Option<Res<crate::render::post::UpscaleMode>>,
     level: Query<(), With<crate::render::post::GamePostCamera>>,
     sizes: Option<ResMut<crate::render::framegen::MetalFxSizes>>,
@@ -103,7 +104,11 @@ fn follow(
 ) {
     let Ok(window) = windows.single() else { return };
     let physical = window.physical_size();
-    let size = render_size((physical.x, physical.y), display.settings.render_height).map(|(w, h)| UVec2::new(w, h));
+    let render_height = match thermal.as_ref() {
+        Some(t) if t.scale_step() > 0 => Some(display.settings.render_height.unwrap_or(1080).min(t.render_height())),
+        _ => display.settings.render_height,
+    };
+    let size = render_size((physical.x, physical.y), render_height).map(|(w, h)| UVec2::new(w, h));
     let mut replaced = None;
     if let Some(size) = size
         && size != scale.size
@@ -114,7 +119,7 @@ fn follow(
     let enabled = size.is_some();
     if scale.logged != Some((size, physical)) {
         scale.logged = Some((size, physical));
-        match (size, display.settings.render_height) {
+        match (size, render_height) {
             (Some(s), Some(h)) => info!(
                 "display: the frame is rendered at {}x{} and scaled to the window's {}x{} (render height {h})",
                 s.x, s.y, physical.x, physical.y

@@ -108,6 +108,7 @@ pub struct Readings {
     pub gpu: GpuTime,
     pub cpu: Option<CpuUse>,
     pub memory: Option<u64>,
+    pub thermal: Option<(&'static str, u32)>,
     pub limit: FrameLimit,
     pub refresh_mhz: Option<u32>,
     pub vsync: bool,
@@ -156,6 +157,9 @@ pub fn text(level: PerfOverlay, r: &Readings, loc: &mut Localization, out: &mut 
         None => loc.text("TXT_AVA_PERF_MEMORY_NONE"),
     };
     line(out, &memory);
+    if let Some((state, height)) = r.thermal {
+        line(out, &format!("thermal {state} · {height}p"));
+    }
     let limit = frame_limit_label(r.limit, r.refresh_mhz, loc);
     let vsync = loc.text(if r.vsync { "TXT_ON" } else { "TXT_OFF" });
     line(out, &loc.format("TXT_AVA_PERF_LIMIT", &[&limit, &vsync]));
@@ -234,6 +238,7 @@ mod tests {
             gpu: GpuTime::Ms(4.04),
             cpu: Some(CpuUse { threads_busy: 2.34, threads: 16 }),
             memory: Some(1_976 << 20),
+            thermal: None,
             limit: FrameLimit::RefreshRate,
             refresh_mhz: Some(143_856),
             vsync: false,
@@ -268,6 +273,13 @@ mod tests {
         );
         text(PerfOverlay::Detailed, &Readings { gpu: GpuTime::Waiting, ..r }, &mut loc, &mut out);
         assert!(out.contains("\nGPU – ms\n"), "{out}");
+        text(
+            PerfOverlay::Detailed,
+            &Readings { thermal: Some(("serious", 900)), ..r },
+            &mut loc,
+            &mut out,
+        );
+        assert!(out.contains("\nMemory 1,976 MB\nthermal serious · 900p\nFrame limit"), "{out}");
     }
 
     #[test]

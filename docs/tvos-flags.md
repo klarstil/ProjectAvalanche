@@ -62,8 +62,10 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 - **Textures.** tvOS now defaults to the prebaked **ASTC_LDR** cache (`SSX_TEXTURE_FORMAT=bc` is the escape hatch);
   `SSX_TEXTURE_FORMAT=astc|rgba` still overrides.
 - **Thermals.** `Engine/platform/tvos/src/main.m` observes `NSProcessInfoThermalStateDidChangeNotification`;
-  `SSX_THERMAL=log` (default) logs state/GPU/headroom changes, `govern` sheds render height 1080 → 900 → 810 when the
-  thermal state is `Serious`/`Critical` or the rolling GPU completion time exceeds 14.5 ms.
+  `SSX_THERMAL=log` (default) logs state/GPU/headroom changes, `govern` sheds particles first and then the render
+  height 1080 → 900 → 810 after 1 s hot (`Serious`/`Critical` or the rolling GPU completion time above 14.5 ms),
+  restoring in reverse after 3 s cool. `perf.tsv` reports `thermal` (0–3) and `render_h`, and the detailed overlay
+  shows the thermal state and render height.
 
 ### `SSX_PRESENT_MIN_MS`
 

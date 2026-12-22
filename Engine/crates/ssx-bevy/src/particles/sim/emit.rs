@@ -14,6 +14,7 @@ pub(super) struct EmitEnv<'a> {
 
 pub(super) fn emit_count(p: &View, st: &mut ActionState, env: &EmitEnv, rng: &mut Rng) -> usize {
     let ctx = env.ctx;
+    let therm = crate::render::thermal::emission_scale();
     let mut restarted = false;
     if st.time_started_ms == 0 || (env.inst_start == 0 && p.b(name!("bRespectExternalTrigger"))) {
         st.time_started_ms = ctx.time_ms;
@@ -25,6 +26,7 @@ pub(super) fn emit_count(p: &View, st: &mut ActionState, env: &EmitEnv, rng: &mu
         (p.i(name!("iEmitRate")) as i64, p.i(name!("iEmitDurationMs")) as i64, p.i(name!("iEmitCycles")));
     if cycles == 1 && dur > 0 && dur < 16 {
         let n = if restarted { rate * dur * per_center / 1000 } else { 0 };
+        let n = if therm == 1.0 { n } else { (n as f32 * therm).round() as i64 };
         return n.clamp(0, env.free as i64) as usize;
     }
     if rate == 0
@@ -59,6 +61,7 @@ pub(super) fn emit_count(p: &View, st: &mut ActionState, env: &EmitEnv, rng: &mu
     }
     let per_frame = p.b(name!("bEmitRatePerFrame")) || p.b(name!("bInject"));
     let f = if per_frame { rate as f32 } else { (rate * per_center) as f32 * ctx.dt_smoothed };
+    let f = if therm == 1.0 { f } else { f * therm };
     let n = f as i64;
     let frac = f - n as f32;
     let iv = if frac == 0.0 { 1000 } else { ((1.0 / frac + 0.5) as i64).clamp(1, 1000) };

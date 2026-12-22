@@ -1128,8 +1128,13 @@ whole-frame GPU time.
   render-side camera discontinuities; the frame interpolator (30 Hz render / 60 Hz cached present, `color_prev` /
   `color_interp`, `FrameCadence`) stays opt-in (`SSX_FRAMEGEN=1`) and device-gated. The device scaler encode/present
   path itself has not been run on the Apple TV since this wiring landed; Metal Debugger/System Trace checks remain.
-- **Thermals (PR-5):** `main.m` observes `NSProcessInfoThermalStateDidChangeNotification`; the governor logs by
-  default (`SSX_THERMAL=log`) and can shed render height 1080 → 900 → 810 (`SSX_THERMAL=govern`).
+- **Thermals (PR-5):** `main.m` observes `NSProcessInfoThermalStateDidChangeNotification`; `render/thermal.rs`
+  drives a staged governor (`SSX_THERMAL=log` default logs only; `SSX_THERMAL=govern` sheds in order): after 1 s hot
+  (`Serious`/`Critical` or rolling whole-frame GPU > 14.5 ms), particles are multiplied first (0.65 at 1080p), then
+  the render/upscaler height steps 1080 → 900 → 810 (`RenderScale` target and `MetalFxSizes.scene`, so the MetalFX
+  scaler recreates for the new input size), with a 0.5 emission multiplier at 810p; recovery walks back in reverse
+  after 3 s cool (`Nominal` and GPU < 12.5 ms). `perf.tsv` carries `thermal` and `render_h` columns; the detailed
+  overlay adds a `thermal <state> · <height>p` line.
 - **Budget matrix:** see the merged plan's §9 and `docs/tvos-flags.md`; device numbers are pending on the physical
   Apple TV (swapchain `Rgba16Float` drawables ≈ +95 MiB, `color_prev`/`color_interp` ≈ 16 MiB each at 1080p).
 
