@@ -16,7 +16,7 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 |---|---|---|---|
 | `SSX_PRESENT_MIN_MS` | positive number (ms), e.g. `16.67` | unset (off) | Bridges to `WGPU_METAL_MIN_FRAME_DURATION_MS`; paces presentation with `presentDrawable:afterMinimumDuration:` (patched `wgpu-hal` T52). |
 | `SSX_GPU_OPTIMIZED_CONTENTS` | `0`, `false`, `off`, `no` (case-insensitive) | unset (allow) | Bridges to `WGPU_METAL_ALLOW_GPU_OPTIMIZED_CONTENTS=0`; Metal sets `allowGPUOptimizedContents = false` on textures (patched `wgpu-hal` T53). |
-| `SSX_OPTIMIZE_GPU_TEXTURES` | `1`, `true`, `on`, `yes` (case-insensitive) | unset (off) | Registers the render-world system (`MetalOptimizePlugin`) that encodes a one-shot `MTLBlitCommandEncoder.optimizeContentsForGPUAccess:` for each newly prepared `GpuImage` (patched `wgpu-hal` T54). |
+| `SSX_OPTIMIZE_GPU_TEXTURES` | `0`, `false`, `off`, `no` (case-insensitive) | unset (on) | Registers the render-world system (`MetalOptimizePlugin`) that encodes a one-shot `MTLBlitCommandEncoder.optimizeContentsForGPUAccess:` for each newly prepared `GpuImage` (patched `wgpu-hal` T54). |
 | `SSX_ODR` | `off`, `0`, `false` (case-sensitive) | unset (auto) | Skips passing `--odr-index` to the game on tvOS, so a staged `GameData/Odr/index.tsv` is not requested. |
 | `SSX_MEMORY_LOG` | positive number (seconds), or `1`/`on`/`true`/`yes` (10 s) | unset (off) | Logs the `task_vm_info` footprint breakdown (dirty internal + compressed, clean external, graphics ledger, limit headroom) on that interval. |
 | `SSX_MEMORY_WATERMARK_MB` | positive MiB, e.g. `128` | `128` | Headroom (`limit_bytes_remaining`) that triggers the proactive reclaim/tighten path once per crossing (re-arms after recovery). |
@@ -56,7 +56,7 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 
 - **Where:** `Engine/crates/ssx-bevy/src/render/optimize.rs` (`MetalOptimizePlugin`),
   added in `Engine/crates/ssx-bevy/src/shell/game_mode/mod.rs`.
-- **What it does:** When enabled on an Apple target, a render-world system in
+- **What it does:** Unless set to `0`/`false`/`off`/`no`, a render-world system in
   `RenderSystems::PrepareAssets` (after `prepare_assets::<GpuImage>`) tracks
   newly prepared `GpuImage`s and, for each, reaches the `MTLTexture` via
   `wgpu::Texture::as_hal::<hal::api::Metal>()` and encodes
@@ -64,8 +64,8 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
   own `CommandEncoder`, then submits it to the render queue — off the render
   graph's encoder.
 - **Caveat:** Bevy uploads textures into `.private` Metal textures, which Metal
-  already optimizes implicitly, so this is an experimental measurement switch,
-  not a required fix. Off other targets it is a no-op.
+  already optimizes implicitly, so the switch remains for A/B measurements.
+  Off Apple targets it is a no-op.
 
 ### `SSX_ODR` and `--odr-index`
 
