@@ -783,11 +783,36 @@ pub struct Registration {
     pub post_levels: crate::render::post::PostLevels,
 }
 
+/// Bridge the game's `SSX_*` switches to the vendored `wgpu-hal` Metal patches (T52/T53) before the
+/// renderer initializes. Daemon-safe: an explicit `WGPU_METAL_*` variable wins.
+fn apply_metal_env() {
+    // T52: minimum presentation interval (ms) for `presentDrawable:afterMinimumDuration:`.
+    if let Ok(v) = std::env::var("SSX_PRESENT_MIN_MS") {
+        let v = v.trim();
+        if v.parse::<f64>().is_ok_and(|ms| ms > 0.0)
+            && std::env::var_os("WGPU_METAL_MIN_FRAME_DURATION_MS").is_none()
+        {
+            // SAFETY: called on the main thread during app construction, before the renderer (or any
+            // other thread) reads the variable.
+            unsafe { std::env::set_var("WGPU_METAL_MIN_FRAME_DURATION_MS", v) };
+        }
+    }
+    // T53: opt out of Metal's GPU-optimized texture contents when `SSX_GPU_OPTIMIZED_CONTENTS` is off.
+    if std::env::var("SSX_GPU_OPTIMIZED_CONTENTS")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
+        && std::env::var_os("WGPU_METAL_ALLOW_GPU_OPTIMIZED_CONTENTS").is_none()
+    {
+        // SAFETY: as above.
+        unsafe { std::env::set_var("WGPU_METAL_ALLOW_GPU_OPTIMIZED_CONTENTS", "0") };
+    }
+}
+
 pub fn render_plugin() -> bevy::render::RenderPlugin {
     use bevy::render::{
         render_resource::WgpuFeatures,
         settings::{Backends, WgpuSettings},
     };
+    apply_metal_env();
     // PORT(choice): the Apple TV's Metal does not report `ADDRESS_MODE_CLAMP_TO_BORDER`; requesting a feature the
     // adapter lacks panics in `request_device`. The sampler sites map the disc's address mode 6 (border) to
     // `ClampToEdge` there (`render/fx_states.rs`, `ui/globe/render/pipelines.rs`). The console's border is transparent
