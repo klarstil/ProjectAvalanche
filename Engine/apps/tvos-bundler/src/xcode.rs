@@ -119,17 +119,23 @@ impl Xcode {
         }
         fs::create_dir_all(&self.project_dir).with_context(|| format!("creating {}", self.project_dir.display()))?;
         let info_plist = self.project_dir.join("Info.plist");
+        let entitlements = self.project_dir.join(format!("{APP_NAME}.entitlements"));
 
         let project = fs::read_to_string(self.platform_dir.join("xcodegen/project.yml.tmpl"))
             .with_context(|| format!("reading {}", self.platform_dir.join("xcodegen/project.yml.tmpl").display()))?;
         let plist = fs::read_to_string(self.platform_dir.join("src/Info.plist.tmpl"))
             .with_context(|| format!("reading {}", self.platform_dir.join("src/Info.plist.tmpl").display()))?;
+        let entitlement_template = fs::read_to_string(self.platform_dir.join("src/ProjectAvalanche.entitlements.tmpl"))
+            .with_context(|| {
+                format!("reading {}", self.platform_dir.join("src/ProjectAvalanche.entitlements.tmpl").display())
+            })?;
 
         let team = self.team.clone().unwrap_or_default();
         let bundle_prefix = bundle_prefix(&self.bundle_id);
         let staticlib = absolute(staticlib)?;
         let stage = absolute(&self.stage)?;
         let info_plist = absolute(&info_plist)?;
+        let entitlements = absolute(&entitlements)?;
         let shell = absolute(&shell)?;
         let values = [
             ("APP_NAME", APP_NAME.to_string()),
@@ -141,16 +147,19 @@ impl Xcode {
             ("STAGE", stage),
             ("SHELL_SRC", shell),
             ("INFO_PLIST", info_plist.clone()),
+            ("ENTITLEMENTS", entitlements.clone()),
             ("VERSION", env!("CARGO_PKG_VERSION").to_string()),
             ("BUILD", "1".to_string()),
         ];
         let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let rendered = crate::template::render(&project, &values)?;
         let rendered_plist = crate::template::render(&plist, &values)?;
+        let rendered_entitlements = crate::template::render(&entitlement_template, &values)?;
         fs::write(self.project_dir.join("project.yml"), rendered)
             .with_context(|| format!("writing {}", self.project_dir.join("project.yml").display()))?;
         fs::write(&info_plist, rendered_plist).with_context(|| format!("writing {info_plist}"))?;
-        println!("wrote {} and {}", self.project_dir.join("project.yml").display(), info_plist);
+        fs::write(&entitlements, rendered_entitlements).with_context(|| format!("writing {entitlements}"))?;
+        println!("wrote {}, {} and {}", self.project_dir.join("project.yml").display(), info_plist, entitlements);
         Ok(())
     }
 
@@ -298,6 +307,7 @@ mod tests {
             ("STAGE", "/tmp/stage"),
             ("SHELL_SRC", "/tmp/shell"),
             ("INFO_PLIST", "/tmp/stage/xcode/Info.plist"),
+            ("ENTITLEMENTS", "/tmp/stage/xcode/ProjectAvalanche.entitlements"),
             ("VERSION", "0.4.1"),
             ("BUILD", "1"),
         ];
@@ -316,6 +326,17 @@ mod tests {
         assert!(out.contains("<string>ProjectAvalanche</string>"));
         assert!(out.contains("ExtendedGamepad"));
         assert!(out.contains("MicroGamepad"));
+    }
+
+    #[test]
+    fn the_entitlements_request_extended_virtual_addressing_only() {
+        let text = fs::read_to_string(platform().join("src/ProjectAvalanche.entitlements.tmpl")).unwrap();
+        let out = crate::template::render(&text, &[]).unwrap();
+        assert!(out.contains("com.apple.developer.kernel.extended-virtual-addressing"));
+        assert!(
+            !out.contains("<key>com.apple.developer.kernel.increased-memory-limit</key>"),
+            "tvOS ignores the increased memory limit entitlement"
+        );
     }
 
     #[test]
