@@ -19,9 +19,84 @@ const TEST_WARNING_DELAY: f64 = 5.0;
 /// The cap a memory warning lowers the active texture cap to.
 const TIGHT_CAP_SIDE: u32 = 256;
 
+/// How much `limit_bytes_remaining` headroom triggers the proactive reclaim before the OS kills the app.
+const DEFAULT_WATERMARK_MB: u64 = 128;
+
+/// The graphics (IOKit/IOAccelerator) footprint above which the proactive reclaim lowers budgets.
+const DEFAULT_GPU_WATERMARK_MB: u64 = 1200;
+
 static WARNINGS: AtomicU64 = AtomicU64::new(0);
 static PENDING: AtomicBool = AtomicBool::new(false);
 static PRESSURE: AtomicBool = AtomicBool::new(false);
+static WATERMARK_ARMED: AtomicBool = AtomicBool::new(true);
+
+/// The parts of `task_vm_info` that explain where a process's dirty footprint goes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Footprint {
+    phys: u64,
+    internal: u64,
+    compressed: u64,
+    external: u64,
+    graphics: u64,
+    limit_left: u64,
+}
+
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
+fn footprint_snapshot() -> Option<Footprint> {
+    use mach2::kern_return::KERN_SUCCESS;
+    use mach2::message::mach_msg_type_number_t;
+    use mach2::task::task_info;
+    use mach2::task_info::{TASK_VM_INFO, task_vm_info};
+    use mach2::traps::mach_task_self;
+    use mach2::vm_types::natural_t;
+    let mut info = task_vm_info::default();
+    let mut count = (std::mem::size_of::<task_vm_info>() / std::mem::size_of::<natural_t>()) as mach_msg_type_number_t;
+    // SAFETY: the current task's port, and `info` is the `task_vm_info` the count describes; the kernel writes at most
+    // that many natural words into it.
+    let kr = unsafe { task_info(mach_task_self(), TASK_VM_INFO, (&mut info as *mut task_vm_info).cast(), &mut count) };
+    if kr != KERN_SUCCESS {
+        return None;
+    }
+    Some(Footprint {
+        phys: info.phys_footprint,
+        internal: info.internal,
+        compressed: info.compressed,
+        external: info.external,
+        graphics: info.ledger_tag_graphics_footprint.max(0) as u64,
+        limit_left: info.limit_bytes_remaining,
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
+fn footprint_snapshot() -> Option<Footprint> {
+    None
+}
+
+fn mib(bytes: u64) -> String {
+    format!("{:.0} MiB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// A one-line breakdown: dirty (anonymous + compressed), clean file-backed, graphics/IOKit, and the limit.
+fn footprint_detail() -> String {
+    match footprint_snapshot() {
+        Some(f) => {
+            let left = match f.limit_left {
+                0 | u64::MAX => String::new(),
+                left => format!(", {} left", mib(left)),
+            };
+            format!(
+                "dirty {} internal + {} compressed, clean {} external, graphics {}, footprint {}{left}, {}",
+                mib(f.internal),
+                mib(f.compressed),
+                mib(f.external),
+                mib(f.graphics),
+                mib(f.phys),
+                level::available()
+            )
+        }
+        None => level::footprint(),
+    }
+}
 
 /// A coalesced memory warning, written once per warning for the response systems.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,14 +166,84 @@ fn poll_warnings(mut warnings: MessageWriter<MemoryWarning>, mut poll: Local<Pol
     }
     if let Some(total) = take_warning(poll.last) {
         poll.last = total;
-        info!("memory: warning #{total}: {}", level::footprint());
+        info!("memory: warning #{total}: {}", footprint_detail());
         warnings.write(MemoryWarning { number: total });
+    }
+}
+
+/// `SSX_MEMORY_LOG=<seconds>`: log the footprint breakdown on that interval (default off).
+fn memory_log_seconds() -> Option<f64> {
+    let raw = std::env::var("SSX_MEMORY_LOG").ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "off" | "false" | "no" => None,
+        "1" | "on" | "true" | "yes" => Some(10.0),
+        _ => parse_seconds(&raw).filter(|s| *s > 0.0),
+    }
+}
+
+fn log_memory(mut state: Local<(bool, Option<f64>, Option<Instant>)>) {
+    if !state.0 {
+        state.0 = true;
+        state.1 = memory_log_seconds();
+        state.2 = Some(Instant::now());
+    }
+    let Some(seconds) = state.1 else { return };
+    let Some(start) = state.2 else { return };
+    if start.elapsed().as_secs_f64() < seconds {
+        return;
+    }
+    state.2 = Some(Instant::now());
+    info!("memory: log: {}", footprint_detail());
+}
+
+/// `SSX_MEMORY_WATERMARK_MB` (default 128 MiB of `limit_bytes_remaining` headroom) and
+/// `SSX_GPU_WATERMARK_MB` (default 1200 MiB graphics footprint) trigger the reclaim before Jetsam does.
+fn env_mb(name: &str, default_mb: u64) -> u64 {
+    match std::env::var(name) {
+        Ok(raw) => raw.trim().parse::<u64>().ok().filter(|mb| *mb > 0).map_or(default_mb, |mb| mb),
+        Err(_) => default_mb,
+    }
+}
+
+/// Checks the headroom every second and fires the reclaim once per crossing; re-arms after the process has recovered
+/// past twice the watermark (or the graphics footprint is back under three quarters of its budget).
+fn watermark_check(mut state: Local<Option<Instant>>) {
+    let now = Instant::now();
+    if state.is_some_and(|last| now.duration_since(last).as_secs_f64() < 1.0) {
+        return;
+    }
+    *state = Some(now);
+    let Some(f) = footprint_snapshot() else { return };
+    let headroom = env_mb("SSX_MEMORY_WATERMARK_MB", DEFAULT_WATERMARK_MB) << 20;
+    let gpu_budget = env_mb("SSX_GPU_WATERMARK_MB", DEFAULT_GPU_WATERMARK_MB) << 20;
+    let limited = f.limit_left > 0 && f.limit_left != u64::MAX;
+    let low_headroom = limited && f.limit_left <= headroom;
+    let gpu_over = f.graphics > gpu_budget;
+    if low_headroom || gpu_over {
+        if WATERMARK_ARMED.swap(false, Ordering::AcqRel) {
+            let reason = if low_headroom {
+                format!("{} of headroom left (watermark {})", mib(f.limit_left), mib(headroom))
+            } else {
+                format!("graphics footprint {} over budget {}", mib(f.graphics), mib(gpu_budget))
+            };
+            info!("memory: proactive reclaim: {reason}: {}", footprint_detail());
+            note_warning();
+        }
+    } else if !WATERMARK_ARMED.load(Ordering::Acquire) {
+        let recovered =
+            (!limited || f.limit_left > headroom.saturating_mul(2)) && f.graphics < gpu_budget.saturating_mul(3) / 4;
+        if recovered {
+            WATERMARK_ARMED.store(true, Ordering::Release);
+            info!("memory: proactive reclaim re-armed: {}", footprint_detail());
+        }
     }
 }
 
 /// Registers the message, the once-a-frame poll and the UI's reclaim response. Call once on the game app.
 pub fn register(app: &mut App) {
-    app.add_message::<MemoryWarning>().add_systems(PreUpdate, poll_warnings).add_systems(Update, respond_warnings);
+    app.add_message::<MemoryWarning>()
+        .add_systems(PreUpdate, (watermark_check, poll_warnings, log_memory).chain())
+        .add_systems(Update, respond_warnings);
 }
 
 /// Releases the UI library's decoded images and work-ahead results; the next frame decodes only the images it draws.
