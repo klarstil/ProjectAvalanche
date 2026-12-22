@@ -374,8 +374,8 @@ impl Host {
 
     fn end_stats(&mut self, ui: &mut GameUi, d: Option<RideDriver>) {
         if let Some(d) = d {
-            let badges = crate::game::stats::level_take(ui, &d.session.stats);
-            self.note_badges(&badges);
+            let awards = crate::game::stats::level_take(ui, &d.session.stats);
+            self.note_awards(&awards);
         }
         if let Some(fe) = ui.fe.as_mut() {
             crate::game::stats::level_end(fe);
@@ -384,13 +384,16 @@ impl Host {
 
     fn exchange_stats(&mut self, ui: &mut GameUi) {
         let Some(d) = self.ride.as_mut() else { return };
-        let badges = crate::game::stats::level_exchange(ui, &mut d.session.stats);
-        self.note_badges(&badges);
+        let awards = crate::game::stats::level_exchange(ui, &mut d.session.stats);
+        self.note_awards(&awards);
     }
 
-    fn note_badges(&mut self, badges: &[ssx_assets::career::profile::BadgeText]) {
-        for b in badges {
+    fn note_awards(&mut self, awards: &crate::game::stats::Awards) {
+        for b in &awards.badges {
             self.note(format!("badge {} awarded ({})", b.name, b.title));
+        }
+        for a in &awards.achievements {
+            self.note(format!("achievement {} unlocked ({})", a.name, a.title));
         }
     }
 

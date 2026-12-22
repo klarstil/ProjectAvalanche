@@ -54,12 +54,28 @@ pub fn update(fe: &mut FrontEnd, loc: &mut Localization, dt: f32) {
         return;
     }
     let Some(mut scripts) = fe.scripts.take() else { return };
+    // The profile's permanent flags (set by rides, hints and earlier front ends) seed the runner's store; the flags
+    // the scripts set or clear come back into the profile.
+    let flags = fe.profile.named_flags.clone();
+    let known: std::collections::BTreeSet<u32> = scripts.runner.flags.permanent_hashes().into_iter().collect();
+    for &h in flags.difference(&known) {
+        scripts.runner.flags.set_permanent_hash(h, true);
+    }
+    for &h in known.difference(&flags) {
+        scripts.runner.flags.set_permanent_hash(h, false);
+    }
     let mut store = StatsStore::default();
     crate::game::stats::into_session(&mut store, &fe.profile, &BTreeMap::new());
     let mut world = FeWorld { store: &mut store, effects: Vec::new() };
     scripts.runner.update(dt, &mut world);
     let effects = std::mem::take(&mut world.effects);
+    fe.profile.named_flags = scripts.runner.flags.permanent_hashes().into_iter().collect();
     fe.scripts = Some(scripts);
+    let mut unlocked = fe.profile.sync_flag_achievements();
+    for a in &unlocked {
+        fe.note(format!("front end: achievement {} unlocked ({})", a.name, a.title));
+        super::notify::post_achievement(fe, a);
+    }
     let reported = effects.iter().filter(|(_, e)| matches!(e, Effect::BadgeProgress { .. })).count();
     if reported > 0 {
         fe.note(format!("front end: set A: {reported} badge progress report(s)"));
@@ -76,7 +92,26 @@ pub fn update(fe: &mut FrontEnd, loc: &mut Localization, dt: f32) {
                     super::notify::post_badge(fe, loc, &b);
                 }
             }
+            Effect::AwardAchievement(name) => {
+                if let Some(a) = fe.profile.award_achievement_name(&name.text) {
+                    fe.note(format!("front end: {objective}: achievement {} unlocked ({})", a.name, a.title));
+                    super::notify::post_achievement(fe, &a);
+                    unlocked.push(a);
+                }
+            }
+            Effect::AwardAchievementRaw(id) => {
+                if let Ok(id) = u32::try_from(id)
+                    && let Some(a) = fe.profile.award_achievement_id(id)
+                {
+                    fe.note(format!("front end: {objective}: achievement {} unlocked ({})", a.name, a.title));
+                    super::notify::post_achievement(fe, &a);
+                    unlocked.push(a);
+                }
+            }
             _ => {}
         }
+    }
+    if !unlocked.is_empty() {
+        fe.savemgr.request(super::savemgr::SaveEnd::Achievements);
     }
 }

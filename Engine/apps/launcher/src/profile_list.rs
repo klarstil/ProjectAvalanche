@@ -211,7 +211,7 @@ impl ProfilesPage {
 }
 
 fn migrated_line(m: &ssx_assets::profiles::Migrated) -> String {
-    const WORDS: [&str; 3] = ["save", "mod records", "ghosts"];
+    const WORDS: [&str; 4] = ["save", "mod records", "ghosts", "achievements"];
     let what: Vec<&str> = ssx_assets::profiles::PROFILE_FILES
         .iter()
         .zip(WORDS)
@@ -255,7 +255,9 @@ mod tests {
         );
         let all = migrated_line(&m(&PROFILE_FILES, None, Some("too long")));
         assert!(
-            all.contains("a copy of your save, mod records and ghosts; its name is not taken (too long)."),
+            all.contains(
+                "a copy of your save, mod records, ghosts and achievements; its name is not taken (too long)."
+            ),
             "{all}"
         );
     }

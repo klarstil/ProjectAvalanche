@@ -20,6 +20,7 @@ pub const MUSIC_DELAY: f32 = 0.5;
 // notice is queued at once for the dock showing or the next one; a design choice to review; the game has no such
 // notice (port feature).
 pub const KIND_PORT: u32 = 0x100;
+pub const KIND_ACHIEVEMENT: u32 = 0x101;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notification {
@@ -136,7 +137,10 @@ impl Notifications {
             2 => true,
             _ => return None,
         };
-        let i = self.queue.iter().position(|n| all || matches!(n.kind, 7 | 0xE | 0x10 | 0x14 | 0x17 | KIND_PORT))?;
+        let i = self
+            .queue
+            .iter()
+            .position(|n| all || matches!(n.kind, 7 | 0xE | 0x10 | 0x14 | 0x17 | KIND_PORT | KIND_ACHIEVEMENT))?;
         self.queue.remove(i)
     }
 }
@@ -153,13 +157,27 @@ pub fn post_badge(fe: &mut FrontEnd, loc: &mut Localization, b: &ssx_assets::car
     fe.notifications.push(n);
 }
 
+pub fn post_achievement(fe: &mut FrontEnd, a: &ssx_assets::career::profile::AchievementText) {
+    let n = Notification {
+        kind: KIND_ACHIEVEMENT,
+        id: 0,
+        title: a.title.clone(),
+        message: a.description.clone(),
+        icon: a.icon.clone().unwrap_or_else(|| GENERIC_ICON.to_string()),
+    };
+    fe.note(format!("notification: achievement {} ({}) unlocked", a.name, n.title));
+    fe.notifications.push(n);
+}
+
 pub const GEOTAG_ICON: &str = "assets\\notificationIcons\\notification_geotag.dds";
 
 pub const GENERIC_ICON: &str = "assets\\notificationIcons\\generic.dds";
 
 pub fn ride_icons(rules: &ssx_assets::career::profile::Rules) -> Vec<String> {
     let own = [GEOTAG_ICON.to_string(), GENERIC_ICON.to_string(), MUSIC_ICON.to_string()];
-    rules.badge_texts.values().map(|b| b.icon.clone()).chain(own).collect()
+    let achievement_icons =
+        ssx_assets::career::profile::achievements::catalogue().entries().iter().filter_map(|a| a.icon.clone());
+    rules.badge_texts.values().map(|b| b.icon.clone()).chain(own).chain(achievement_icons).collect()
 }
 
 pub fn post_geotag(fe: &mut FrontEnd, loc: &mut Localization, value: i64, collected: usize, total: usize) {

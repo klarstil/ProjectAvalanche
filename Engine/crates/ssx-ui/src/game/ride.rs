@@ -242,6 +242,7 @@ pub struct Posted {
 pub struct Processed {
     pub posted: Posted,
     pub badges: Vec<ssx_assets::career::profile::BadgeText>,
+    pub achievements: Vec<ssx_assets::career::profile::AchievementText>,
     pub stats_line: String,
 }
 
@@ -256,7 +257,7 @@ pub fn process_results(
 ) -> Option<Processed> {
     use ssx_assets::career::profile::DropState;
     use ssx_physics::stats::PERSISTENT;
-    let mut badges = super::stats::level_exchange(ui, store);
+    let mut awards = super::stats::level_exchange(ui, store);
     let mut profile = std::mem::take(&mut ui.fe.as_mut()?.profile);
     let before = profile.drop_state(drop);
     let posted = post_event_results_with_splits(ui, ctx, r, splits, &mut profile, rules);
@@ -284,8 +285,8 @@ pub fn process_results(
         r.failed,
         store.writeable
     );
-    badges.extend(super::stats::level_take(ui, store));
-    Some(Processed { posted, badges, stats_line })
+    awards.extend(super::stats::level_take(ui, store));
+    Some(Processed { posted, badges: awards.badges, achievements: awards.achievements, stats_line })
 }
 
 pub fn own_tombstone(

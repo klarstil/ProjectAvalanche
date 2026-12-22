@@ -9,6 +9,7 @@ fn job(why: &str, path: &Path, bytes: &[u8]) -> Job {
         path: path.to_path_buf(),
         bytes: bytes.to_vec(),
         state: ModState::default(),
+        achievements: Default::default(),
         released: Default::default(),
         summary: String::new(),
         asked: Instant::now(),

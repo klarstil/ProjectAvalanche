@@ -16,7 +16,8 @@ pub const LIST_FILE: &str = "profiles.toml";
 pub const LOCK_FILE: &str = "Profiles.lock";
 pub const IN_USE_FILE: &str = "in-use.lock";
 pub const SAVE_FILE: &str = "ssxvprofile";
-pub const PROFILE_FILES: [&str; 3] = [SAVE_FILE, "ssxvprofile.mods.toml", "ssxvghosts"];
+pub const PROFILE_FILES: [&str; 4] =
+    [SAVE_FILE, "ssxvprofile.mods.toml", "ssxvghosts", "ssxvprofile.achievements.toml"];
 pub const OLD_SAVES_DIR: &str = "Saves";
 pub const FORMAT: i64 = 1;
 pub const MAX_LIST_BYTES: u64 = 64 << 10;

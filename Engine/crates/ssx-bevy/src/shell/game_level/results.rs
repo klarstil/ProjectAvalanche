@@ -43,6 +43,7 @@ pub(super) fn post_results(
     };
     info!("level: the results' stats (0x8251B008): {}", p.stats_line);
     log_badges(&p.badges);
+    log_achievements(&p.achievements);
     p.posted
 }
 
@@ -55,44 +56,69 @@ pub(super) struct RideOutcome {
 }
 
 pub(super) fn sync_named_flags(l: &mut LevelGame, ride: &mut Ride, ui: &mut GameUi) {
-    let Some(fe) = ui.fe.as_mut() else { return };
-    let scripts: std::collections::BTreeSet<u32> = ride.session.permanent_named_flags().into_iter().collect();
-    if scripts == l.flags && fe.profile.named_flags == l.flags {
-        return;
-    }
-    let changes = |now: &std::collections::BTreeSet<u32>| -> Vec<(u32, bool)> {
-        let set = now.difference(&l.flags).map(|&k| (k, true));
-        set.chain(l.flags.difference(now).map(|&k| (k, false))).collect()
-    };
-    let (by_scripts, by_front_end) = (changes(&scripts), changes(&fe.profile.named_flags));
-    for &(k, on) in &by_scripts {
-        if on {
-            fe.profile.named_flags.insert(k);
-        } else {
-            fe.profile.named_flags.remove(&k);
+    let mut flags_log = None;
+    let unlocked;
+    {
+        let Some(fe) = ui.fe.as_mut() else { return };
+        let scripts: std::collections::BTreeSet<u32> = ride.session.permanent_named_flags().into_iter().collect();
+        if scripts == l.flags && fe.profile.named_flags == l.flags {
+            return;
         }
+        let changes = |now: &std::collections::BTreeSet<u32>| -> Vec<(u32, bool)> {
+            let set = now.difference(&l.flags).map(|&k| (k, true));
+            set.chain(l.flags.difference(now).map(|&k| (k, false))).collect()
+        };
+        let (by_scripts, by_front_end) = (changes(&scripts), changes(&fe.profile.named_flags));
+        for &(k, on) in &by_scripts {
+            if on {
+                fe.profile.named_flags.insert(k);
+            } else {
+                fe.profile.named_flags.remove(&k);
+            }
+        }
+        for &(k, on) in &by_front_end {
+            ride.session.set_named_flag(k, on);
+        }
+        if !by_scripts.is_empty() {
+            let list: Vec<String> =
+                by_scripts.iter().map(|(k, on)| format!("{k:#010x} {}", if *on { "set" } else { "cleared" })).collect();
+            flags_log = Some(format!(
+                "level: permanent named flags by the scripts at ride time {:.2} s: {}",
+                ride.seconds(),
+                list.join(", ")
+            ));
+        }
+        l.flags = fe.profile.named_flags.clone();
+        unlocked = fe.profile.sync_flag_achievements();
     }
-    for &(k, on) in &by_front_end {
-        ride.session.set_named_flag(k, on);
+    if let Some(line) = flags_log {
+        info!("{line}");
     }
-    if !by_scripts.is_empty() {
-        let list: Vec<String> =
-            by_scripts.iter().map(|(k, on)| format!("{k:#010x} {}", if *on { "set" } else { "cleared" })).collect();
-        info!("level: permanent named flags by the scripts at ride time {:.2} s: {}", ride.seconds(), list.join(", "));
-    }
-    l.flags = fe.profile.named_flags.clone();
+    log_achievements(&unlocked);
+    ssx_ui::game::stats::announce_achievements(ui, unlocked);
 }
 
 pub fn stats_from_ride(ui: &mut GameUi, ride: &Ride) {
-    log_badges(&ssx_ui::game::stats::level_take(ui, &ride.session.stats));
+    log_awards(&ssx_ui::game::stats::level_take(ui, &ride.session.stats));
 }
 
 pub(super) fn exchange_stats(ui: &mut GameUi, stats: &mut ssx_physics::stats::StatsStore) {
-    log_badges(&ssx_ui::game::stats::level_exchange(ui, stats));
+    log_awards(&ssx_ui::game::stats::level_exchange(ui, stats));
+}
+
+fn log_awards(new: &ssx_ui::game::stats::Awards) {
+    log_badges(&new.badges);
+    log_achievements(&new.achievements);
 }
 
 fn log_badges(new: &[ssx_assets::career::profile::BadgeText]) {
     for b in new {
         info!("level: badge {} awarded ({})", b.name, b.title);
+    }
+}
+
+fn log_achievements(new: &[ssx_assets::career::profile::AchievementText]) {
+    for a in new {
+        info!("level: achievement {} unlocked ({})", a.name, a.title);
     }
 }

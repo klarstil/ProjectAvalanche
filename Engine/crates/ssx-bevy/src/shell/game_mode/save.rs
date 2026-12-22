@@ -120,6 +120,7 @@ impl SaveSlot {
                 let mut s = slot(path, schema, extras, headed, false);
                 note.push_str(&s.read_mod_state(&mut profile));
                 note.push_str(&s.read_package_record(&mut profile));
+                note.push_str(&s.read_achievements(&mut profile));
                 Ok((s, profile, note))
             }
             Some(SaveRead { bytes, headed: _, profile: Err(e) }) => {
@@ -207,12 +208,43 @@ impl SaveSlot {
         }
     }
 
+    fn read_achievements(&self, profile: &mut Profile) -> String {
+        use ssx_assets::career::profile::Achievements;
+        let path = ssx_assets::career::profile::achievements::achievements_path(&self.path);
+        let mut unread = self.asides.achievements_unread.lock().unwrap_or_else(PoisonError::into_inner);
+        match Achievements::read_file(&path) {
+            Ok(a) => {
+                *unread = None;
+                if let Some(a) = a {
+                    profile.achievements = a;
+                }
+            }
+            Err(e) => {
+                let shown = ssx_core::text::shown_max(&e, MAX_REASONS_SHOWN).to_string();
+                *unread = Some(shown.clone());
+                return format!(
+                    "; ERROR: the achievements are not read ({shown}); they are kept aside at the next save"
+                );
+            }
+        }
+        let n = profile.achievements.unlocked.len();
+        let from_flags = profile.sync_flag_achievements().len();
+        if n == 0 && from_flags == 0 {
+            String::new()
+        } else if from_flags == 0 {
+            format!("; achievements: {n} unlocked")
+        } else {
+            format!("; achievements: {n} unlocked ({from_flags} from named flags)")
+        }
+    }
+
     pub(super) fn retry(&mut self) -> Option<Profile> {
         self.writer.settle();
         match Self::read(&self.path, &self.schema) {
             Ok(Some(SaveRead { bytes, headed, profile: Ok((mut profile, extras)) })) => {
                 let mut state = self.read_mod_state(&mut profile);
                 state.push_str(&self.read_package_record(&mut profile));
+                state.push_str(&self.read_achievements(&mut profile));
                 info!("save: retry: loaded {} ({}): {}{state}", self.path.display(), size(bytes), summary(&profile));
                 self.extras = extras;
                 self.headed = headed;
@@ -360,6 +392,7 @@ impl SaveSlot {
                 path: self.path.clone(),
                 bytes,
                 state,
+                achievements: profile.achievements.clone(),
                 released: profile.released_copies.clone(),
                 summary: summary(profile),
                 asked,

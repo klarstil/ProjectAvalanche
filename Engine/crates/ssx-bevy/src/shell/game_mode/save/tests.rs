@@ -91,6 +91,27 @@ fn new_profile_file(headed: bool) -> Vec<u8> {
 }
 
 #[test]
+fn the_achievements_are_written_beside_the_profile_and_read_back() {
+    let dir = Scratch::new("achievements");
+    let path = dir.0.join("ssxvprofile");
+    let (mut slot, mut profile, _) = SaveSlot::load(path.clone(), schema()).unwrap();
+    profile.award_achievement_name("TeamSSX");
+    profile.set_named_flag("DLC_Open_Wide", true);
+    assert_eq!(profile.sync_flag_achievements().len(), 1);
+    let ticket = slot.write(&profile, "the test's save").expect("handed to the writer");
+    slot.settle();
+    assert_eq!(slot.outcome(ticket), Some(true));
+    let file = ssx_assets::career::profile::achievements::achievements_path(&path);
+    let saved = ssx_assets::career::profile::Achievements::read_file(&file).unwrap().expect("the sidecar");
+    assert!(saved.contains(22) && saved.contains(52), "{saved:?}");
+    drop(slot);
+    let (slot, loaded, note) = SaveSlot::load(path.clone(), schema()).unwrap();
+    assert!(loaded.achievements.contains(22) && loaded.achievements.contains(52), "{note}");
+    assert!(note.contains("achievements: 2 unlocked"), "{note}");
+    drop(slot);
+}
+
+#[test]
 fn a_file_larger_than_a_profile_file_is_a_damaged_profile() {
     let dir = Scratch::new("large");
     let path = dir.0.join("ssxvprofile");
@@ -165,6 +186,7 @@ fn a_profile_that_would_not_read_back_is_not_written() {
         path: path.clone(),
         bytes,
         state: ssx_content::profile_state::ModState::default(),
+        achievements: Default::default(),
         released: Default::default(),
         summary: String::new(),
         asked: Instant::now(),

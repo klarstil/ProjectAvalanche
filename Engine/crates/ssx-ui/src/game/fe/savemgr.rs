@@ -18,6 +18,7 @@ pub enum SaveEnd {
     Results,
     Ghosts,
     LeadGhosts,
+    Achievements,
 }
 
 impl SaveEnd {
@@ -28,6 +29,7 @@ impl SaveEnd {
             SaveEnd::Results => "results",
             SaveEnd::Ghosts => "the ghosts group's save",
             SaveEnd::LeadGhosts => "the sign-in's new ghosts group",
+            SaveEnd::Achievements => "an achievement's save",
         }
     }
 }
@@ -147,7 +149,7 @@ impl SaveManager {
             SaveEnd::Ghosts => Kind::Ghosts,
             SaveEnd::LeadGhosts => Kind::Task { of: None, group: Group::Ghosts },
             SaveEnd::SignIn => Kind::Profile { write: false },
-            SaveEnd::FeManager | SaveEnd::Results => Kind::Profile { write: true },
+            SaveEnd::FeManager | SaveEnd::Results | SaveEnd::Achievements => Kind::Profile { write: true },
         };
         self.push(kind, end);
     }
@@ -518,6 +520,7 @@ fn ended(fe: &mut FrontEnd, env: &mut FeEnv, end: SaveEnd) {
         SaveEnd::Results => fe.note("the results' save ended (0x8251B9A0)"),
         SaveEnd::Ghosts => fe.note("the ghosts group's save ended (0x82556FB0)"),
         SaveEnd::LeadGhosts => saveload::lead_ghosts_saved(fe),
+        SaveEnd::Achievements => fe.note("an achievement's save ended"),
     }
 }
 

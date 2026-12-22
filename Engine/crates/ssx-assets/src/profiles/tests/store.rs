@@ -9,6 +9,7 @@ fn old_install(s: &Scratch, name: Option<&str>) -> Vec<(&'static str, Vec<u8>)> 
         ("ssxvprofile", (0..=255u8).cycle().take(0x5781C).collect()),
         ("ssxvprofile.mods.toml", b"format = 1\n".to_vec()),
         ("ssxvghosts", vec![0x47; 4096]),
+        ("ssxvprofile.achievements.toml", b"format = 1\nunlocked = [1]\n".to_vec()),
     ];
     std::fs::create_dir_all(s.join("Saves")).unwrap();
     for (n, b) in &files {
@@ -32,7 +33,7 @@ fn the_first_open_copies_saves_into_the_first_profile() {
     let opened = store(&s).open().unwrap();
     let m = opened.migrated.expect("migrated");
     assert_eq!(m.name.as_deref(), Some("Liam"));
-    assert_eq!(m.copied, ["ssxvprofile", "ssxvprofile.mods.toml", "ssxvghosts"]);
+    assert_eq!(m.copied, ["ssxvprofile", "ssxvprofile.mods.toml", "ssxvghosts", "ssxvprofile.achievements.toml"]);
     assert_eq!(opened.list.profiles.len(), 1);
     assert_eq!(opened.list.active, m.id);
     let dir = store(&s).profile_dir(&m.id);
@@ -40,7 +41,10 @@ fn the_first_open_copies_saves_into_the_first_profile() {
         assert_eq!(&std::fs::read(dir.join(n)).unwrap(), b, "{n} copied byte for byte");
         assert_eq!(&std::fs::read(s.join("Saves").join(n)).unwrap(), b, "{n} left in Saves/ for older builds");
     }
-    assert_eq!(s.names(&format!("Profiles/{}", m.id)), ["ssxvghosts", "ssxvprofile", "ssxvprofile.mods.toml"]);
+    assert_eq!(
+        s.names(&format!("Profiles/{}", m.id)),
+        ["ssxvghosts", "ssxvprofile", "ssxvprofile.achievements.toml", "ssxvprofile.mods.toml"]
+    );
     assert!(!s.join(STAGING).exists());
     assert!(std::fs::read_to_string(s.join("settings.json")).unwrap().contains("\"player_name\": \"Liam\""));
     let again = store(&s).open().unwrap();
@@ -66,7 +70,7 @@ fn a_name_the_rule_refuses_is_not_taken() {
         old_install(&s, Some(bad));
         let m = store(&s).open().unwrap().migrated.unwrap();
         assert!(m.name.is_none() && m.name_note.is_some(), "{bad:?}: {m:?}");
-        assert_eq!(m.copied.len(), 3, "the progress comes along all the same");
+        assert_eq!(m.copied.len(), 4, "the progress comes along all the same");
     }
     let s = Scratch::new("brokensettings");
     old_install(&s, None);
@@ -131,7 +135,7 @@ fn a_copy_that_fails_leaves_no_profiles_and_no_leftover() {
     assert!(matches!(store(&s).open(), Err(ProfileError::Io(_))));
     assert!(!s.join("Profiles").exists() && !s.join(STAGING).exists());
     std::fs::set_permissions(&ghosts, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(store(&s).open().unwrap().migrated.unwrap().copied.len(), 3, "the next start migrates");
+    assert_eq!(store(&s).open().unwrap().migrated.unwrap().copied.len(), 4, "the next start migrates");
 }
 
 #[test]

@@ -26,6 +26,7 @@ use crate::{Cli, run};
 /// The `NSUserDefaults` keys of the mirrored save (the `.v1` is the format version).
 const SAVE_KEY: &str = "ProjectAvalanche.Save.v1";
 const GHOSTS_KEY: &str = "ProjectAvalanche.Ghosts.v1";
+const ACHIEVEMENTS_KEY: &str = "ProjectAvalanche.Achievements.v1";
 /// tvOS keeps about 1 MB of preferences; the plan's limit leaves headroom.
 const MIRROR_LIMIT: usize = 900 * 1024;
 
@@ -130,6 +131,7 @@ fn mirror_save(path: &Path) {
     let defaults = NSUserDefaults::standardUserDefaults();
     mirror_one(&defaults, SAVE_KEY, path);
     mirror_one(&defaults, GHOSTS_KEY, &ssx_bevy::game_mode::ghosts_path(path));
+    mirror_one(&defaults, ACHIEVEMENTS_KEY, &ssx_assets::career::profile::achievements::achievements_path(path));
     defaults.synchronize();
 }
 
@@ -163,7 +165,8 @@ fn restore(home: &Path) -> Result<()> {
     let defaults = NSUserDefaults::standardUserDefaults();
     let save = home.join("Saves/ssxvprofile");
     restore_one(&defaults, SAVE_KEY, &save)?;
-    restore_one(&defaults, GHOSTS_KEY, &ssx_bevy::game_mode::ghosts_path(&save))
+    restore_one(&defaults, GHOSTS_KEY, &ssx_bevy::game_mode::ghosts_path(&save))?;
+    restore_one(&defaults, ACHIEVEMENTS_KEY, &ssx_assets::career::profile::achievements::achievements_path(&save))
 }
 
 fn restore_one(defaults: &NSUserDefaults, key: &str, path: &Path) -> Result<()> {

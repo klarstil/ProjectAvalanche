@@ -14,6 +14,7 @@ pub(super) struct Job {
     pub(super) path: PathBuf,
     pub(super) bytes: Vec<u8>,
     pub(super) state: ModState,
+    pub(super) achievements: ssx_assets::career::profile::Achievements,
     pub(super) released: std::collections::BTreeSet<ssx_content::hash::ContentHash>,
     pub(super) summary: String,
     pub(super) asked: Instant,
@@ -59,6 +60,7 @@ fn saved(path: &Path) {
 #[derive(Default)]
 pub(super) struct Asides {
     pub(super) state_unread: Mutex<Option<String>>,
+    pub(super) achievements_unread: Mutex<Option<String>>,
     pub(super) damaged: AtomicBool,
     pub(super) finished: Mutex<(u64, bool)>,
     pub(super) record_unread: AtomicBool,
@@ -123,6 +125,7 @@ pub(super) fn write_job(job: Job, asides: &Asides) {
             asides.kept.store(true, Ordering::Release);
         }
         ssx_files::replace(&job.path, &job.bytes, &ssx_files::Options::new())?;
+        write_achievements(&job.path, &job.achievements, &asides.achievements_unread)?;
         saved(&job.path);
         write_mod_state(&job.path, &job.state, &asides.state_unread)?;
         let folder = ssx_content::item::copies::folder_of(&job.path);
@@ -205,23 +208,32 @@ fn keep_damaged_aside(path: &Path, unread: &Mutex<Option<String>>) -> Result<()>
         }
     }
     let state = ssx_content::profile_state::state_path(path);
-    if !state.exists() {
-        return Ok(());
-    }
-    let to = ssx_content::profile_state::state_path(&aside);
-    let moved = ssx_files::rename_new(&state, &to).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => format!("{} exists", to.display()),
-        _ => e.io().to_string(),
-    });
-    let mut unread = unread.lock().unwrap_or_else(PoisonError::into_inner);
-    match moved {
-        Ok(()) => {
-            info!("save: the damaged profile's mod state is kept as {}", to.display());
-            *unread = None;
+    if state.exists() {
+        let to = ssx_content::profile_state::state_path(&aside);
+        let moved = ssx_files::rename_new(&state, &to).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("{} exists", to.display()),
+            _ => e.io().to_string(),
+        });
+        let mut unread = unread.lock().unwrap_or_else(PoisonError::into_inner);
+        match moved {
+            Ok(()) => {
+                info!("save: the damaged profile's mod state is kept as {}", to.display());
+                *unread = None;
+            }
+            Err(e) => {
+                error!("save: the damaged profile's mod state {} could not be moved aside: {e}", state.display());
+                *unread = Some("the damaged profile's".to_string());
+            }
         }
-        Err(e) => {
-            error!("save: the damaged profile's mod state {} could not be moved aside: {e}", state.display());
-            *unread = Some("the damaged profile's".to_string());
+    }
+    let achievements = ssx_assets::career::profile::achievements::achievements_path(path);
+    if achievements.exists() {
+        let to = ssx_assets::career::profile::achievements::achievements_path(&aside);
+        match ssx_files::rename_new(&achievements, &to) {
+            Ok(()) => info!("save: the damaged profile's achievements are kept as {}", to.display()),
+            Err(e) => {
+                error!("save: the damaged profile's achievements {} stay: {}", achievements.display(), e.io())
+            }
         }
     }
     Ok(())
@@ -249,6 +261,34 @@ fn write_mod_state(save: &Path, state: &ModState, unread: &Mutex<Option<String>>
         return Ok(());
     }
     state.write_file(&path).map_err(anyhow::Error::msg)
+}
+
+fn write_achievements(
+    save: &Path,
+    achievements: &ssx_assets::career::profile::Achievements,
+    unread: &Mutex<Option<String>>,
+) -> Result<()> {
+    let path = ssx_assets::career::profile::achievements::achievements_path(save);
+    let why = unread.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(why) = why
+        && path.exists()
+    {
+        let names = (1..100).map(|n| path.with_extension(format!("toml.unread{n}")));
+        let moved = ssx_files::move_aside(&path, names).map_err(anyhow::Error::from).and_then(|aside| {
+            aside.with_context(|| format!("{}: a hundred unread states are kept already", path.display()))
+        });
+        match moved {
+            Ok(aside) => warn!("save: the achievements {} ({why}) are kept as {}", path.display(), aside.display()),
+            Err(e) => {
+                *unread.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+                return Err(e);
+            }
+        }
+    }
+    if achievements.is_empty() && !path.exists() {
+        return Ok(());
+    }
+    achievements.write_file(&path).map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]

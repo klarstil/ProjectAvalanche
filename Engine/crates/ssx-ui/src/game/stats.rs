@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ssx_assets::career::profile::{BadgeText, Profile, Rules};
+use ssx_assets::career::profile::{AchievementText, BadgeText, Profile, Rules};
 use ssx_formats::save::chunks::StatRecord;
 use ssx_lua::game::objectives::StatValue;
 use ssx_physics::stats::{PERSISTENT, Record, StatsStore};
@@ -79,6 +79,23 @@ impl Held {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Awards {
+    pub badges: Vec<BadgeText>,
+    pub achievements: Vec<AchievementText>,
+}
+
+impl Awards {
+    pub fn is_empty(&self) -> bool {
+        self.badges.is_empty() && self.achievements.is_empty()
+    }
+
+    pub fn extend(&mut self, other: Awards) {
+        self.badges.extend(other.badges);
+        self.achievements.extend(other.achievements);
+    }
+}
+
 // PORT(choice): the port's front end and ride keep a store each (the level's simulation runs on its own store); the
 // link is the port's mechanics to make them act as the console's single store, written in place by both.
 #[derive(Clone, Debug, Default)]
@@ -88,6 +105,8 @@ pub struct StatsLink {
     medals: BTreeMap<u32, [u32; 3]>,
     movies: BTreeSet<String>,
     tricks: BTreeMap<Arc<str>, [u32; 3]>,
+    achievements: BTreeSet<u32>,
+    achievement_ids: BTreeSet<u32>,
 }
 
 impl StatsLink {
@@ -100,15 +119,12 @@ impl StatsLink {
             medals: profile.medals.clone(),
             movies: profile.movies.clone(),
             tricks: store.added_tricks.clone(),
+            achievements: BTreeSet::new(),
+            achievement_ids: BTreeSet::new(),
         }
     }
 
-    pub fn exchange<'a>(
-        &mut self,
-        store: &mut StatsStore,
-        profile: &mut Profile,
-        rules: &'a Rules,
-    ) -> Vec<&'a BadgeText> {
+    pub fn exchange(&mut self, store: &mut StatsStore, profile: &mut Profile, rules: &Rules) -> Awards {
         profile.stats.writeable = store.writeable;
         self.push(store, profile);
         self.take(store, profile, rules)
@@ -148,7 +164,7 @@ impl StatsLink {
         }
     }
 
-    pub fn take<'a>(&mut self, store: &StatsStore, profile: &mut Profile, rules: &'a Rules) -> Vec<&'a BadgeText> {
+    pub fn take(&mut self, store: &StatsStore, profile: &mut Profile, rules: &Rules) -> Awards {
         for (&key, r) in &store.maps[PERSISTENT] {
             let now = Held::of(r);
             if self.agreed.get(&key) == Some(&now) {
@@ -168,15 +184,34 @@ impl StatsLink {
             profile.stats.records.insert(key, held.stat(key));
         }
         take_added_tricks(profile, store, &mut self.tricks);
-        let mut new = Vec::new();
+        let mut badges = Vec::new();
         for k in &store.awarded[2] {
             if let Some(b) = rules.badge_texts.get(k)
                 && profile.award_badge(*k)
             {
-                new.push(b);
+                badges.push(b.clone());
             }
         }
-        new
+        let mut achievements = Vec::new();
+        for &h in &store.achievements {
+            if !self.achievements.insert(h) {
+                continue;
+            }
+            if let Some(name) = store.names.get(&h)
+                && let Some(a) = profile.award_achievement_name(name)
+            {
+                achievements.push(a);
+            }
+        }
+        for &id in &store.achievement_ids {
+            if !self.achievement_ids.insert(id) {
+                continue;
+            }
+            if let Some(a) = profile.award_achievement_id(id) {
+                achievements.push(a);
+            }
+        }
+        Awards { badges, achievements }
     }
 }
 
@@ -190,28 +225,44 @@ pub fn results_into_session(
     store.career_results(results);
 }
 
-pub fn level_exchange(ui: &mut GameUi, store: &mut StatsStore) -> Vec<BadgeText> {
-    let Some(fe) = ui.fe.as_mut() else { return Vec::new() };
-    let Some(link) = fe.ride_stats.as_mut() else { return Vec::new() };
-    let new = link.exchange(store, &mut fe.profile, &fe.rules).into_iter().cloned().collect();
+pub fn level_exchange(ui: &mut GameUi, store: &mut StatsStore) -> Awards {
+    let Some(fe) = ui.fe.as_mut() else { return Awards::default() };
+    let Some(link) = fe.ride_stats.as_mut() else { return Awards::default() };
+    let new = link.exchange(store, &mut fe.profile, &fe.rules);
     announce(ui, new, store)
 }
 
-pub fn level_take(ui: &mut GameUi, store: &StatsStore) -> Vec<BadgeText> {
-    let Some(fe) = ui.fe.as_mut() else { return Vec::new() };
-    let Some(link) = fe.ride_stats.as_mut() else { return Vec::new() };
-    let new = link.take(store, &mut fe.profile, &fe.rules).into_iter().cloned().collect();
+pub fn level_take(ui: &mut GameUi, store: &StatsStore) -> Awards {
+    let Some(fe) = ui.fe.as_mut() else { return Awards::default() };
+    let Some(link) = fe.ride_stats.as_mut() else { return Awards::default() };
+    let new = link.take(store, &mut fe.profile, &fe.rules);
     announce(ui, new, store)
 }
 
-fn announce(ui: &mut GameUi, new: Vec<BadgeText>, store: &StatsStore) -> Vec<BadgeText> {
+fn announce(ui: &mut GameUi, new: Awards, store: &StatsStore) -> Awards {
     if let Some(fe) = ui.fe.as_mut() {
-        for b in &new {
+        for b in &new.badges {
             crate::game::fe::notify::post_badge(fe, &mut ui.loc, b);
+        }
+        for a in &new.achievements {
+            fe.note(format!("achievement: {} unlocked ({})", a.name, a.title));
+            crate::game::fe::notify::post_achievement(fe, a);
         }
         fe.badge_progress.extend(store.badge_progress.iter().map(|(&k, &v)| (k, v)));
     }
     new
+}
+
+pub fn announce_achievements(ui: &mut GameUi, new: Vec<AchievementText>) {
+    if new.is_empty() {
+        return;
+    }
+    if let Some(fe) = ui.fe.as_mut() {
+        for a in &new {
+            fe.note(format!("achievement: {} unlocked ({})", a.name, a.title));
+            crate::game::fe::notify::post_achievement(fe, a);
+        }
+    }
 }
 
 pub fn level_end(fe: &mut FrontEnd) {
@@ -237,6 +288,24 @@ fn take_added_tricks(profile: &mut Profile, store: &StatsStore, taken: &mut BTre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_achievement_from_a_ride_reaches_the_profile_once() {
+        let mut p = Profile::new();
+        let mut store = StatsStore::default();
+        let rules = Rules::default();
+        let mut link = StatsLink::begin(&mut store, &mut p, Arc::new(BTreeMap::new()));
+        store.award_achievement("TeamSSX");
+        store.award_achievement_raw(51);
+        let new = link.take(&store, &mut p, &rules);
+        assert_eq!(new.achievements.iter().map(|a| a.id).collect::<Vec<_>>(), [22, 51]);
+        assert!(p.achievements.contains(22) && p.achievements.contains(51));
+        assert!(link.take(&store, &mut p, &rules).achievements.is_empty(), "taken once");
+        let mut again = StatsStore::default();
+        let mut again_link = StatsLink::begin(&mut again, &mut p, Arc::new(BTreeMap::new()));
+        again.award_achievement("TeamSSX");
+        assert!(again_link.take(&again, &mut p, &rules).achievements.is_empty(), "the profile holds it already");
+    }
 
     #[test]
     fn the_registration_keeps_a_loaded_profiles_values() {
@@ -278,7 +347,8 @@ mod tests {
         store.award("Badge_1", 2);
         store.award("Undefined", 2);
         let new = link.take(&store, &mut p, &rules);
-        assert_eq!(new.len(), 1);
+        assert_eq!(new.badges.len(), 1);
+        assert!(new.achievements.is_empty());
         assert_eq!(p.recent_badges, vec![badge]);
         assert_eq!(p.stats.awards.get(&badge), Some(&(1 << 24)));
         assert_eq!(p.stats.records[&key("NumWipeouts")].value, 3);
