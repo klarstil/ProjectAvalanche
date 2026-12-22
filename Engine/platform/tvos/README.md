@@ -157,6 +157,8 @@ Status: the code and simulator-facing hooks above are implemented; the Living Ro
 
 ## Notes
 
+- The platform-level lessons from this port (constraints, hacks and workarounds) are collected in
+  `docs/tvos-porting.md`, written so they can be reused on other games' tvOS ports.
 - Deployment target: tvOS 26.0 (the engineer's Apple TV 4K).
 - The app icon and the top-shelf backdrop are the user's art in
   `Engine/platform/tvos/src/Assets.xcassets/App Icon & Top Shelf Image.brandassets` (a layered `App Icon.imagestack`, plus
