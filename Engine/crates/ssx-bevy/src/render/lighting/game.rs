@@ -497,6 +497,10 @@ pub fn decode_cube(big_root: &Path, id: &ssx_content::ContentId) -> Result<Image
         let format = gpu_format(chain.format, Texels::Linear)
             .ok_or_else(|| anyhow::anyhow!("{id}: cube ASTC format {:?} is not supported here", chain.format))?;
         let data: Vec<u8> = chain.levels.iter().flat_map(|l| l.data.iter().copied()).collect();
+        bevy::log::info!(
+            "lighting: reflection cube {id}: {} ({size}px, {mips} mips, prebaked ASTC)",
+            chain.format.name()
+        );
         return Ok(cube_image_with(size, mips as u32, format, data));
     }
     let levels = found.texture.levels;

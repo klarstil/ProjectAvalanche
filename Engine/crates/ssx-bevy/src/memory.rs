@@ -196,6 +196,14 @@ fn log_memory(mut state: Local<(bool, Option<f64>, Option<Instant>)>) {
     info!("memory: log: {}", footprint_detail());
 }
 
+/// `SSX_TEST_WATERMARK=1` forces the proactive watermark path for a run (the Simulator has no process memory limit).
+fn test_watermark() -> bool {
+    matches!(
+        std::env::var("SSX_TEST_WATERMARK").map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Ok("1" | "on" | "true" | "yes")
+    )
+}
+
 /// `SSX_MEMORY_WATERMARK_MB` (default 128 MiB of `limit_bytes_remaining` headroom) and
 /// `SSX_GPU_WATERMARK_MB` (default 1200 MiB graphics footprint) trigger the reclaim before Jetsam does.
 fn env_mb(name: &str, default_mb: u64) -> u64 {
@@ -217,12 +225,15 @@ fn watermark_check(mut state: Local<Option<Instant>>) {
     let headroom = env_mb("SSX_MEMORY_WATERMARK_MB", DEFAULT_WATERMARK_MB) << 20;
     let gpu_budget = env_mb("SSX_GPU_WATERMARK_MB", DEFAULT_GPU_WATERMARK_MB) << 20;
     let limited = f.limit_left > 0 && f.limit_left != u64::MAX;
-    let low_headroom = limited && f.limit_left <= headroom;
+    let natural_low = limited && f.limit_left <= headroom;
+    let low_headroom = natural_low || test_watermark();
     let gpu_over = f.graphics > gpu_budget;
     if low_headroom || gpu_over {
         if WATERMARK_ARMED.swap(false, Ordering::AcqRel) {
-            let reason = if low_headroom {
+            let reason = if natural_low {
                 format!("{} of headroom left (watermark {})", mib(f.limit_left), mib(headroom))
+            } else if low_headroom {
+                format!("SSX_TEST_WATERMARK forced (watermark {})", mib(headroom))
             } else {
                 format!("graphics footprint {} over budget {}", mib(f.graphics), mib(gpu_budget))
             };

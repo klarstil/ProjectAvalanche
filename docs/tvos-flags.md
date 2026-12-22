@@ -21,6 +21,7 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 | `SSX_MEMORY_LOG` | positive number (seconds), or `1`/`on`/`true`/`yes` (10 s) | unset (off) | Logs the `task_vm_info` footprint breakdown (dirty internal + compressed, clean external, graphics ledger, limit headroom) on that interval. |
 | `SSX_MEMORY_WATERMARK_MB` | positive MiB, e.g. `128` | `128` | Headroom (`limit_bytes_remaining`) that triggers the proactive reclaim/tighten path once per crossing (re-arms after recovery). |
 | `SSX_GPU_WATERMARK_MB` | positive MiB, e.g. `1200` | `1200` | Graphics ledger footprint (`ledger_tag_graphics_footprint`) that triggers the same proactive reclaim. |
+| `SSX_TEST_WATERMARK` | `1`, `on`, `true`, `yes` | unset (off) | Forces the proactive watermark reclaim once (for the Simulator, where `limit_bytes_remaining` reports no limit). |
 
 ### `SSX_PRESENT_MIN_MS`
 
@@ -96,6 +97,9 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
   `SSX_GPU_WATERMARK_MB`, fires the existing warning/reclaim path (`note_warning` → `tighten()` +
   `MemoryWarning` → `respond_warnings`) once per crossing; it re-arms after the process recovers past
   twice the headroom watermark (or three quarters of the GPU budget). It never walks assets/entities.
+- **`SSX_TEST_WATERMARK=1`:** forces the watermark branch on platforms without a process memory limit (the
+  Simulator), logging `memory: proactive reclaim: SSX_TEST_WATERMARK forced ...` and running the normal warning
+  response so the reclaim path can be verified deterministically.
 - **Effect:** use these to separate dirty from clean pages after the tvOS `mmap`/`MAP_SHARED` changes
   and to prove the proactive reclaim fires before a Jetsam `per-process-limit` (see
   `docs/tvos-porting.md` §16).
