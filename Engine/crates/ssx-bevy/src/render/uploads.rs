@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAsset;
 use bevy::render::texture::GpuImage;
+use ssx_files::paged::PagedBytes;
 
 use crate::render::reload::Recipe;
 
@@ -55,11 +56,34 @@ const SETTLE_FRAMES: u32 = 3;
 
 type Queued<A> = (AssetId<A>, A, usize);
 
+/// A queued texture's metadata (`image.data` taken out) and its pixels in a file-backed shared mapping, so the
+/// backlog between the load and the per-frame upload budget stays out of the process's dirty footprint on tvOS.
+struct QueuedImage {
+    id: AssetId<Image>,
+    image: Image,
+    pixels: Option<PagedBytes>,
+    bytes: usize,
+}
+
+impl QueuedImage {
+    fn new(id: AssetId<Image>, mut image: Image, bytes: usize) -> Self {
+        let pixels = image.data.take().map(PagedBytes::from_vec);
+        QueuedImage { id, image, pixels, bytes }
+    }
+
+    fn into_image(mut self) -> Image {
+        if let Some(pixels) = self.pixels {
+            self.image.data = Some(pixels.to_vec());
+        }
+        self.image
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct LevelUploads {
     loading: bool,
     meshes: VecDeque<Queued<Mesh>>,
-    images: VecDeque<Queued<Image>>,
+    images: VecDeque<QueuedImage>,
     since_insert: u32,
     since_image: u32,
     totals: Totals,
@@ -96,7 +120,7 @@ impl LevelUploads {
             crate::render::reload::track(handle.id(), r);
         }
         let bytes = <GpuImage as RenderAsset>::byte_len(&image).unwrap_or(0);
-        self.images.push_back((handle.id(), image, bytes));
+        self.images.push_back(QueuedImage::new(handle.id(), image, bytes));
         self.since_image = 0;
         self.totals.images += 1;
         self.totals.image_bytes += bytes;
@@ -111,7 +135,7 @@ impl LevelUploads {
             return;
         }
         let bytes = <GpuImage as RenderAsset>::byte_len(&image).unwrap_or(0);
-        self.images.push_back((id, image, bytes));
+        self.images.push_back(QueuedImage::new(id, image, bytes));
         self.since_image = 0;
         self.totals.images += 1;
         self.totals.image_bytes += bytes;
@@ -241,7 +265,7 @@ fn trickle(mut uploads: ResMut<LevelUploads>, mut meshes: ResMut<Assets<Mesh>>, 
     u.since_insert = 0;
     let (mesh_budget, image_budget) = budgets();
     move_within(&mut u.meshes, &mut meshes, mesh_budget);
-    move_within(&mut u.images, &mut images, image_budget);
+    move_images(&mut u.images, &mut images, image_budget);
     u.totals.frames += 1;
 }
 
@@ -253,6 +277,19 @@ fn move_within<A: Asset>(queue: &mut VecDeque<Queued<A>>, store: &mut Assets<A>,
     {
         if store.insert(id, asset).is_err() {
             debug!("level uploads: a queued {}'s handle was dropped", std::any::type_name::<A>());
+        }
+        written += bytes;
+    }
+}
+
+fn move_images(queue: &mut VecDeque<QueuedImage>, store: &mut Assets<Image>, budget: usize) {
+    let mut written = 0;
+    while let Some(bytes) = queue.front().map(|m| m.bytes)
+        && (written == 0 || written + bytes <= budget)
+        && let Some(queued) = queue.pop_front()
+    {
+        if store.insert(queued.id, queued.into_image()).is_err() {
+            debug!("level uploads: a queued texture's handle was dropped");
         }
         written += bytes;
     }
