@@ -18,6 +18,9 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 | `SSX_GPU_OPTIMIZED_CONTENTS` | `0`, `false`, `off`, `no` (case-insensitive) | unset (allow) | Bridges to `WGPU_METAL_ALLOW_GPU_OPTIMIZED_CONTENTS=0`; Metal sets `allowGPUOptimizedContents = false` on textures (patched `wgpu-hal` T53). |
 | `SSX_OPTIMIZE_GPU_TEXTURES` | `1`, `true`, `on`, `yes` (case-insensitive) | unset (off) | Registers the render-world system (`MetalOptimizePlugin`) that encodes a one-shot `MTLBlitCommandEncoder.optimizeContentsForGPUAccess:` for each newly prepared `GpuImage` (patched `wgpu-hal` T54). |
 | `SSX_ODR` | `off`, `0`, `false` (case-sensitive) | unset (auto) | Skips passing `--odr-index` to the game on tvOS, so a staged `GameData/Odr/index.tsv` is not requested. |
+| `SSX_MEMORY_LOG` | positive number (seconds), or `1`/`on`/`true`/`yes` (10 s) | unset (off) | Logs the `task_vm_info` footprint breakdown (dirty internal + compressed, clean external, graphics ledger, limit headroom) on that interval. |
+| `SSX_MEMORY_WATERMARK_MB` | positive MiB, e.g. `128` | `128` | Headroom (`limit_bytes_remaining`) that triggers the proactive reclaim/tighten path once per crossing (re-arms after recovery). |
+| `SSX_GPU_WATERMARK_MB` | positive MiB, e.g. `1200` | `1200` | Graphics ledger footprint (`ledger_tag_graphics_footprint`) that triggers the same proactive reclaim. |
 
 ### `SSX_PRESENT_MIN_MS`
 
@@ -81,6 +84,21 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 - **Bundler staging:** `tvos-bundler stage` copies an optional `data/odr/` tree
   (the index plus pack folders) to `GameData/Odr/` beside `big`/`disc`. Without
   a `data/odr/` tree, ODR stays off.
+
+### `SSX_MEMORY_LOG`, `SSX_MEMORY_WATERMARK_MB`, `SSX_GPU_WATERMARK_MB`
+
+- **Where:** `Engine/crates/ssx-bevy/src/memory.rs` (`log_memory`, `watermark_check`,
+  `footprint_snapshot`).
+- **What they do:** `footprint_snapshot()` reads `task_vm_info` (`phys_footprint`, `internal`,
+  `compressed`, `external`, `ledger_tag_graphics_footprint`, `limit_bytes_remaining`) plus
+  `os_proc_available_memory()`. `SSX_MEMORY_LOG` prints it on a timer. The watermark system checks once a
+  second and, when headroom falls to `SSX_MEMORY_WATERMARK_MB` or the graphics ledger exceeds
+  `SSX_GPU_WATERMARK_MB`, fires the existing warning/reclaim path (`note_warning` → `tighten()` +
+  `MemoryWarning` → `respond_warnings`) once per crossing; it re-arms after the process recovers past
+  twice the headroom watermark (or three quarters of the GPU budget). It never walks assets/entities.
+- **Effect:** use these to separate dirty from clean pages after the tvOS `mmap`/`MAP_SHARED` changes
+  and to prove the proactive reclaim fires before a Jetsam `per-process-limit` (see
+  `docs/tvos-porting.md` §16).
 
 ---
 

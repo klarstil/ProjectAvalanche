@@ -11,7 +11,8 @@ memory numbers as the most solid data and the device-validation items as the one
 
 Target assumptions:
 
-- Apple TV 4K (AppleTV18,1 / A19), tvOS 26 SDK, arm64 only.
+- Apple TV 4K (AppleTV18,1 / A19, 8 GB unified memory, 128 GB NVMe, `MTLGPUFamily.apple10` / Metal 4),
+  tvOS 26 SDK baseline; tvOS ≥ 27.1 enforces the ~2 GiB per-process dirty-memory cap described in §16.
 - Metal rendering, one full-screen window, a gamepad-first game.
 - Development installs (free or paid Apple ID), not App Store distribution.
 
@@ -47,6 +48,13 @@ Every entry has the same shape:
     bundler; do not port your desktop launcher to tvOS.
 11. **Log to both OSLog and stderr**, or your Simulator console will be empty.
 12. **Prove the installed binary with a build marker**, and pull Jetsam logs after every device run.
+13. **The ~2 GiB cap is on dirty `phys_footprint`** (anonymous + compressed + IOKit/IOAccelerator), not
+    RSS. Clean file-backed pages are free: `mmap` immutable data read-only and use `MAP_SHARED` for large
+    mutable CPU caches (§16.2–§16.4).
+14. **`increased-memory-limit` is ignored on tvOS**; `extended-virtual-addressing` widens the address
+    space without raising the physical cap. Mark transient render targets `.memoryless` (§16.5).
+15. **Fixed GPU pools and tile memory** beat hoping: budget ~900–1200 MiB of streamed GPU dirty memory,
+    keep ≥200 MiB headroom, and log the dirty/clean/graphics breakdown (§16.8).
 
 ---
 
@@ -70,6 +78,26 @@ explicit reclaim list. See §8.
 do not rely on them as the primary mechanism.
 
 **Evidence.** Measured on the living-room Apple TV.
+
+### 1.1.1 The hard dirty-memory cap on tvOS 27.1
+
+**What tvOS ≥ 27.1 does.** Even on the 4th-generation Apple TV 4K with 8 GB of unified RAM, there is no
+official API, entitlement or toggle to raise or disable Jetsam's ~2 GiB `per-process-limit`. tvOS ignores
+`com.apple.developer.kernel.increased-memory-limit`, and `os_proc_available_memory()` still reports a ~2 GB
+ceiling. The cap is on *dirty* `phys_footprint`; clean file-backed pages, `MAP_SHARED` page-cache pages and
+`.memoryless` tile attachments do not count against it. The rest of the 8 GB stays available to the unified
+buffer cache outside the process limit. `com.apple.developer.kernel.extended-virtual-addressing` is honoured
+and widens the virtual address space for large mappings.
+
+**Workaround.** Budget dirty memory explicitly; move immutable data to read-only mappings, large mutable
+CPU caches to `MAP_SHARED` temp files, and transient render attachments to `.memoryless`; cap GPU pools and
+keep headroom. See §16 for the worked budget and workarounds.
+
+**Rule.** Design against dirty `phys_footprint`; the entitlement that helps is virtual-addressing, not a
+larger memory limit.
+
+**Evidence.** Documented for tvOS ≥ 27.1 / A19; this port adopted the entitlement, footprint breakdown and
+file-backed caches (see §16).
 
 ### 1.2 No crash report, only Jetsam
 
@@ -1073,7 +1101,9 @@ task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
 os_proc_available_memory(); // 0 when no limit applies
 ```
 
-Log it at startup, after each level load, at suspend/resume, on a memory warning, and at exit.
+Log it at startup, after each level load, at suspend/resume, on a memory warning, and at exit. Also log
+`internal`, `compressed`, `external`, `ledger_tag_graphics_footprint` and `limit_bytes_remaining` so dirty
+(anonymous + compressed + graphics) is separated from clean file-backed pages (§16.2).
 
 **Rule.** Instrument the metric the platform acts on, with milestone labels.
 
@@ -1132,7 +1162,8 @@ than break the load.
 file-backed pages are reclaimable.
 
 **Workaround.** Map large read-only media (movies, big blobs) with `mmap` (`memmap2`/`NSData` with
-`.mappedIfSafe`) instead of reading into an `Arc<Vec<u8>>`. Keep the mapped file immutable for the app's life.
+`.mappedIfSafe`) instead of reading into an `Arc<Vec<u8>>`. Keep the mapped file immutable for the app's life. For large mutable CPU heaps, map an unlinked temp file
+with `MAP_SHARED` instead (`MAP_PRIVATE`/copy-on-write makes pages anonymous and dirty; §16.4).
 
 **Rule.** For large immutable media, map the file; do not copy it into anonymous memory.
 
@@ -1172,7 +1203,8 @@ memory.
 ### 8.8 Do not add `NSPurgeableData` speculatively
 
 **What tvOS does.** `NSPurgeableData` lets the system discard pages, but it requires begin/end access discipline
-and a re-decode path on false access. Apple warns against combining it with `NSCache` or graph scans.
+and a re-decode path on false access. Apple warns against combining it with `NSCache` or graph scans. The Metal equivalent for textures and
+buffers is `MTLResource.setPurgeableState(_:)` (`.volatile`/`.empty`, §16.6).
 
 **Workaround.** Defer it until measurement shows session-long CPU buffers still matter after compressed
 textures and eviction. If you use it, wrap only specific caches behind a tvOS-only abstraction, with a
@@ -1445,6 +1477,11 @@ Run this on the physical Apple TV, not the Simulator.
 8. **Crash logs.** Pull the `systemCrashLogs` domain and confirm no new `JetsamEvent` for the app.
 9. **Save durability.** Save, relaunch, then delete the Caches copy and relaunch again to prove the mirror.
 10. **Re-sign.** Confirm the 7-day renewal path works without a rebuild.
+11. **Entitlements.** Confirm the signed app carries `extended-virtual-addressing` (not the ignored
+    `increased-memory-limit`) and no longer relies on it for the 2 GB cap (§16.1).
+12. **Dirty/clean breakdown.** Log `internal`, `compressed`, `external`, graphics ledger and headroom at
+    every milestone; confirm `internal` drops and `external` rises after mmap/MAP_SHARED changes, and that
+    the proactive watermark reclaim fires before any Jetsam (§16.2, §16.9).
 
 ---
 
@@ -1471,6 +1508,10 @@ Run this on the physical Apple TV, not the Simulator.
 | Free Apple ID install lifetime | 7 days |
 | Deployment target here | tvOS 26.0 |
 | Simulator used for runs | Newest tvOS runtime, newest Apple TV 4K, 1080p variant |
+| tvOS ≥ 27.1 per-process dirty cap | ~2 GiB `phys_footprint` (8 GB unified RAM, `increased-memory-limit` ignored) |
+| A19 `MTLGPUFamily.apple10` imageblock budget | 128 B/pixel (memoryless render targets) |
+| Dirty memory budget (see §16.8) | 900–1200 MiB GPU pools, 150–250 MiB swapchain/RT, 250–400 MiB engine, ≥200 MiB headroom |
+| File-backed caches | read-only `mmap` sources/caches; `MAP_SHARED` UI images and RAM sound sections |
 
 ---
 
@@ -1490,6 +1531,11 @@ Use these when you need the exact code or measurement behind a rule.
 - `.brian/notes-tvos-gamepad-input.md` — input contract and backend requirements.
 - `.brian/notes-tvos-bundler-inputs.md` — data layout, runtime paths, env vars.
 - `Engine/platform/tvos/README.md` — build/run/device workflow and the device validation checklist.
+- `Engine/platform/tvos/src/ProjectAvalanche.entitlements.tmpl` — `extended-virtual-addressing` entitlement.
+- `Engine/crates/ssx-files/src/paged.rs` — tvOS `MappedFile` (read-only `mmap`) and `PagedBytes`/`PagedFloats`
+  (`MAP_SHARED` temp-file buffers) with `Vec` fallbacks on other targets.
+- `Engine/crates/ssx-bevy/src/memory.rs` — `task_vm_info` breakdown, `SSX_MEMORY_LOG`,
+  `SSX_MEMORY_WATERMARK_MB`, `SSX_GPU_WATERMARK_MB` proactive reclaim.
 
 Patch IDs most relevant to a tvOS port:
 
@@ -1566,3 +1612,122 @@ Patch IDs most relevant to a tvOS port:
 - [ ] CI cross-check for the tvOS target.
 - [ ] Device: build identity, footprint milestones, warning, suspend, case, texture A/B, fps/thermals,
       no new Jetsam, save durability, re-sign.
+
+---
+
+## 16. The 2 GB dirty-memory cap on tvOS ≥ 27.1 (A19, 8 GB unified memory)
+
+Collected from the tvOS ≥ 27.1 investigation on the 4th-generation Apple TV 4K (A19,
+`MTLGPUFamily.apple10` / Metal 4, 8 GB unified RAM, 128 GB NVMe). It refines §1.1: the
+observed `highwater` kill and the hard `per-process-limit` are the same accounting — the
+kernel kills on dirty `phys_footprint`.
+
+### 16.1 What is enforced
+
+- **No way to raise the cap.** tvOS has no API, entitlement or system toggle to raise or disable
+  Jetsam's ~2 GiB `per-process-limit`.
+- `com.apple.developer.kernel.increased-memory-limit` is **ignored on tvOS** (unlike iOS/iPadOS/
+  visionOS), and `os_proc_available_memory()` still reports the ~2 GB ceiling.
+- `com.apple.developer.kernel.extended-virtual-addressing` **is honoured** and expands the arm64
+  virtual address space for multi-GB mappings and sparse GPU heaps; it does not raise the physical
+  dirty cap.
+- The other ~6 GB of the 8 GB pool is usable through the XNU unified buffer cache/page cache. With
+  128 GB of NVMe, `MAP_SHARED` file-backed pages stay hot in RAM without hitting storage during normal
+  play.
+
+### 16.2 What counts: dirty `phys_footprint`
+
+- Jetsam accounts `phys_footprint` = anonymous dirty + compressed + IOKit/`IOAccelerator` (Metal)
+  allocations. RSS is not the metric.
+- **Clean file-backed pages are excluded** (the kernel can evict/flush them). Pages written through a
+  `MAP_SHARED` file stay file-backed and reclaimable; anonymous `malloc`/`MAP_PRIVATE` pages are dirty.
+- Log the breakdown from `task_vm_info`: `phys_footprint`, `internal`, `compressed`, `external`,
+  `ledger_tag_graphics_footprint`, `limit_bytes_remaining` (plus `os_proc_available_memory()`). In this
+  port: `memory: log:` lines, `SSX_MEMORY_LOG=<seconds>`, and the proactive watermarks
+  `SSX_MEMORY_WATERMARK_MB` / `SSX_GPU_WATERMARK_MB`.
+
+### 16.3 Read-only `mmap` for immutable data
+
+- Map static data blobs, audio banks, ML weights, movies and prebaked texture caches with
+  `mmap(PROT_READ, MAP_SHARED, ...)` or `NSData.ReadingOptions.mappedIfSafe`. These pages contribute
+  ~0 B to `phys_footprint`.
+- **Caution with `makeBuffer(bytesNoCopy:)`:** wrapping an `mmap`'d region in
+  `MTLBuffer.makeBuffer(bytesNoCopy:length:options:deallocator:)` pins those pages in the GPU page tables
+  while wired/resident. Keep large read-only archives unpinned on the CPU and stream active slices into
+  bounded Metal resources instead of holding a multi-GB `bytesNoCopy` buffer in a residency set.
+- In this port: `ssx-files::paged::MappedFile` maps `.xpr`/`.dds` sources and AVTC cache entries on tvOS;
+  VP6 movies already map read-only.
+
+### 16.4 `MAP_SHARED` user-space swap for mutable CPU heaps
+
+- For large writable CPU caches, create an unlinked temporary file in `Caches` or `tmp`, size it with
+  `ftruncate`, and map it:
+  ```c
+  void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  ```
+- **`MAP_SHARED` is mandatory.** Writing to `MAP_PRIVATE` triggers copy-on-write and turns touched pages
+  into anonymous dirty memory that counts toward the 2 GB limit.
+- In this port: `ssx-files::paged::PagedBytes` / `PagedFloats` back decoded UI library/ahead images and
+  decoded RAM sound sections with unlinked `MAP_SHARED` temp files; other targets keep `Vec`.
+
+### 16.5 `.memoryless` render targets and the 128 B/pixel imageblock
+
+- A19's `MTLGPUFamily.apple10` has a 128 B/pixel on-chip tile/imageblock budget. Pack G-buffer channels,
+  depth, lighting accumulators and MSAA into one fused pass's imageblock.
+- Allocate transient color/depth/stencil/MSAA attachments with `MTLStorageMode.memoryless` and store
+  action `.dontCare`: they live in tile SRAM and add 0 B to unified RAM.
+- In wgpu/Bevy this is `TextureUsages::RENDER_ATTACHMENT | TextureUsages::TRANSIENT_ATTACHMENT` with
+  `LoadOp::Clear` and `StoreOp::Discard`; `wgpu-hal`'s Metal backend selects `.memoryless` when the
+  adapter supports it. Attachment-only targets in this port's UI pass use this usage; a depth texture
+  sampled later (sky/midground) cannot be memoryless.
+
+### 16.6 Fixed GPU pools, streaming, residency and purgeability
+
+- Lock texture/geometry budgets to a fixed-size `MTLHeap` (`.placement`/`.sparse`) and stream visible tiles:
+  Metal 4 placement-sparse textures/buffers, `MTL4CommandQueue.updateMappings(...)`,
+  `MTLIOCommandQueue`, shader LOD queries (`calculate_unclamped_lod`) and sparse access counters. A
+  fixed heap size means your Jetsam GPU footprint never spikes past it.
+- **Residency set rule:** adding one heap-suballocated resource to an `MTLResidencySet` makes its entire
+  parent `MTLHeap` resident. Detach inactive residency sets on scene transitions
+  (`removeResidencySet(_:)`) and mark non-aliased caches `MTLPurgeableState.volatile`/`.empty` via
+  `setPurgeableState(_:)`.
+- wgpu 30 does not expose placement-sparse heaps, residency sets, `MTLPurgeableState` or
+  `MTLIOCommandQueue`. This port keeps its texture caps + upload/decode budgets as the fixed-pool guard
+  and uses the graphics ledger as the budget signal.
+
+### 16.7 Metal 4 core primitives, neural/machine-learning passes
+
+- With direct Metal 4 encoding: reuse a fixed ring of `MTL4CommandAllocator`s, keep `MTL4CommandBuffer`s
+  unretained, and create right-sized `MTL4ArgumentTable` and `MTLTextureViewPool` instances to cut driver
+  memory churn/overhead.
+- A19's hardware Neural Accelerators (`MTLGPUFamily.apple10`, 4-bit tensor formats) enable neural texture
+  compression and `MTL4MachineLearningCommandEncoder`. Pass an explicit `intermediatesHeap` and alias it
+  with transient post-process buffers across `MTLStages.machineLearning` barriers so activations add no
+  net dirty RAM.
+- Rendering below 4K and upscaling is the practical win for a game: the existing 1080p → 4K present path
+  cuts render-target dirty memory 2.25–4× (§7.11).
+- wgpu 30 uses the pre-Metal-4 encoding path; the above are engine-level future work, not runtime flags.
+
+### 16.8 Recommended 2 GB dirty-memory budget (A19 / tvOS ≥ 27.1)
+
+| Pool | Allocation mechanism | Target budget | Counts toward 2 GB? |
+|---|---|---|---|
+| Read-only archives, audio, ML weights | `mmap(..., PROT_READ, MAP_SHARED, ...)` | multi-GB (cached in 8 GB UMA) | No (clean file-backed) |
+| Large mutable CPU state / asset cache | `mmap(..., PROT_READ \| PROT_WRITE, MAP_SHARED, fd, 0)` | multi-GB (Caches/tmp) | No (file-backed page cache) |
+| 4K G-buffer / depth / MSAA intermediates | `MTLStorageMode.memoryless` (128 B/px imageblock) | 0 MiB | No (A19 tile SRAM) |
+| Streamed textures, geometry, ML intermediates | fixed `MTLHeap` (`.placement`/`.sparse`) + streaming | 900–1200 MiB | Yes (`IOAccelerator` dirty) |
+| Display swapchain, persistent RT, history | `.private` `MTLTexture` (upscaled from 1080p/1440p) | 150–250 MiB | Yes (`IOAccelerator` dirty) |
+| Core engine heap, stack, command allocators | malloc / `MTL4CommandAllocator` ring | 250–400 MiB | Yes (anonymous dirty) |
+| Safety margin (driver, OS frameworks, spikes) | unallocated headroom | ≥ 200 MiB | — |
+
+### 16.9 Rules
+
+1. **Budget dirty `phys_footprint`, not RSS**, and log the `task_vm_info` breakdown.
+2. **Clean file-backed beats anonymous**: `mmap` immutable data read-only, `MAP_SHARED` (never
+   `MAP_PRIVATE`) large mutable caches.
+3. **Tile memory is free**: `.memoryless` + `.dontCare` for every attachment-only pass.
+4. **Do not request `increased-memory-limit` on tvOS**; `extended-virtual-addressing` is the only useful
+   kernel entitlement here.
+5. **Fixed GPU pools** (caps/heaps), not hope: a spike is what triggers Jetsam.
+6. **Measure on the TV**: the Simulator's `MTLSimDevice` reproduces neither the memory pressure nor the
+   tile-memory savings.
