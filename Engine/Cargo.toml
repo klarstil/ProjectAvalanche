@@ -188,6 +188,8 @@ bevy_asset = { path = "vendor/bevy_asset-0.20.0" }
 # Project Avalanche tvOS patches S2 (T32-T34)
 cpal = { path = "vendor/cpal-0.17.3" }
 mach2 = { path = "vendor/mach2-0.5.0" }
+# Project Avalanche tvOS Metal texture optimization patches S2 (T52-T54)
+wgpu-hal = { path = "vendor/wgpu-hal-30.0.2" }
 
 [workspace.lints.clippy]
 collapsible_else_if = "allow"

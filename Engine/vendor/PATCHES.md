@@ -59,6 +59,7 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `naga` 30.0.1 | T42 |
 | `cpal` 0.17.3 | T32, T33 |
 | `mach2` 0.5.0 | T34 |
+| `wgpu-hal` 30.0.2 | T52, T53, T54 |
 
 ## T1 — fragment reassembly is bounded (`lightyear_transport`)
 
@@ -602,6 +603,39 @@ already follows `Time<Real>`); with the `test_utils` mock clock (without `not_mo
 **Tests.** `lightyear_core`: `frame_now_follows_a_driven_clock_and_the_wall_clock_otherwise` (a driven clock's instant,
 its startup before the first update; the wall clock with `Automatic` and without a strategy). The round trip on the
 peers' clock: `crates/ssx-net/tests/ping.rs` (`pings_are_the_servers_round_trips`).
+
+## T52 — Metal presents with a minimum frame duration (`wgpu-hal`, vendored for it)
+
+**Why.** tvOS's HDMI output runs at 60, 120, or 24/23.976/50 Hz. `wgpu-hal`'s Metal `present` uses
+`presentDrawable:` with no minimum interval, so frame delivery can jitter or oscillate under load instead of
+locking to the display cadence. `presentDrawable:afterMinimumDuration:` asks the window server to space
+presentation by a fixed interval (Metal Best Practices Guide: Frame Rate).
+
+**What.** `src/metal/mod.rs` `Queue::present`: reads `WGPU_METAL_MIN_FRAME_DURATION_MS` once (via `OnceLock`);
+when > 0 it calls `presentDrawable:afterMinimumDuration:` (or `presentAfterMinimumDuration:` on the
+`present_with_transaction` path), otherwise keeps upstream's `presentDrawable:` / `present`. Unset (the default)
+is upstream behaviour. `Cargo.toml` enables `objc2-core-foundation` on the `objc2-metal` dependency, which gates
+those two bindings (`CFTimeInterval`).
+
+## T53 — Metal texture GPU-optimization opt-out (`wgpu-hal`, vendored for it)
+
+**Why.** On Apple Silicon, `.private` textures are GPU-twiddled/losslessly compressed for sampling — a win for
+static textures but wasted overhead on textures rewritten from the CPU every frame (e.g. movie frames uploaded
+via a staging buffer). `allowGPUOptimizedContents = false` opts out (Optimizing Texture Data).
+
+**What.** `src/metal/device.rs` `Device::create_texture`: after `setStorageMode`, if
+`WGPU_METAL_ALLOW_GPU_OPTIMIZED_CONTENTS` is `0`/`false`/`off`/`no` (read once via `OnceLock`), sets
+`MTLTextureDescriptor.setAllowGPUOptimizedContents(false)`. Unset (the default) keeps Metal's `true`.
+
+## T54 — Metal `optimizeContentsForGPUAccess` escape hatch (`wgpu-hal`, vendored for it)
+
+**Why.** Textures populated on the CPU and read repeatedly by the GPU can be tuned for GPU access with
+`MTLBlitCommandEncoder.optimizeContentsForGPUAccess:` (Optimizing Texture Data). `wgpu`/`wgpu-hal` do not expose
+it; an app can otherwise only reach the `MTLTexture` through `as_hal`.
+
+**What.** `src/metal/command.rs` `CommandEncoder::optimize_contents_for_gpu_access(&mut self, texture:
+&ProtocolObject<dyn MTLTexture>)`: obtains a blit encoder (`enter_blit`) and encodes
+`optimizeContentsForGPUAccess:` on the texture. Call it via `as_hal_mut::<api::Metal>` off the render path.
 
 ## Tests of the patched crates
 
