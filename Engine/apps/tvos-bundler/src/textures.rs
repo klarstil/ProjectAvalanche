@@ -241,15 +241,15 @@ fn header_info(ext: &str, bytes: &[u8]) -> Result<Option<Info>> {
             let xpr = XprFile::parse(bytes).context("parsing XPR2")?;
             let Some(res) = xpr.resources.first() else { return Ok(None) };
             let f = &res.fetch;
-            // Volumes have no runtime consumer in this port yet; planes and cubes do.
-            if f.linear_volume().is_some() {
-                return Ok(None);
-            }
-            let Some(surface) = f.surface_2d() else { return Ok(None) };
-            let shape = match surface.array_size {
-                1 => Shape::Plane,
-                6 => Shape::Cube,
-                _ => return Ok(None),
+            let shape = if f.linear_volume().is_some() {
+                Shape::Volume
+            } else {
+                let Some(surface) = f.surface_2d() else { return Ok(None) };
+                match surface.array_size {
+                    1 => Shape::Plane,
+                    6 => Shape::Cube,
+                    _ => return Ok(None),
+                }
             };
             let kind = match f.format {
                 TextureFormat::Dxn => TextureKind::Normal,
@@ -269,9 +269,19 @@ fn header_info(ext: &str, bytes: &[u8]) -> Result<Option<Info>> {
     }
 }
 
-/// The flattened, face-major level shapes a prebaked entry stores: a plane's mips, or a cube's faces with their mips.
+/// The layer count a volume/cube chain flattens over.
+fn layer_count(levels: &[ssx_content::texture::Level], shape: Shape) -> usize {
+    match shape {
+        Shape::Plane => 1,
+        Shape::Cube => 6,
+        Shape::Volume => levels.first().map_or(1, |l| l.images.len().max(1)),
+    }
+}
+
+/// The flattened, face-major level shapes a prebaked entry stores: a plane's mips, a cube's faces with their mips, or
+/// a volume's depth slices.
 fn flat_shapes(levels: &[ssx_content::texture::Level], shape: Shape) -> Vec<(u32, u32)> {
-    let layers = if shape == Shape::Cube { 6 } else { 1 };
+    let layers = layer_count(levels, shape);
     (0..layers).flat_map(|_| levels.iter().map(|l| (l.width, l.height))).collect()
 }
 
@@ -357,7 +367,7 @@ fn encode_chain(
     let (bw, bh) = block.dims();
     let config = config_init(profile, bw, bh, 1, Preset::Medium, Flags::USE_DECODE_UNORM8)?;
     let mut context = AstcContext::new(&config).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let layers = if shape == Shape::Cube { 6 } else { 1 };
+    let layers = layer_count(levels, shape);
     let mut out_levels = Vec::with_capacity(levels.len() * layers);
     for face in 0..layers {
         for level in levels {
