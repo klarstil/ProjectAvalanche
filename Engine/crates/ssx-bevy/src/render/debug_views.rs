@@ -83,10 +83,9 @@ mod tests {
 
     #[test]
     fn only_the_viewer_asks_for_line_polygons() {
-        assert_eq!(features(crate::shell::level::render_plugin()), WgpuFeatures::ADDRESS_MODE_CLAMP_TO_BORDER);
-        assert_eq!(
-            features(super::render_plugin()),
-            WgpuFeatures::ADDRESS_MODE_CLAMP_TO_BORDER | WgpuFeatures::POLYGON_MODE_LINE
-        );
+        let border =
+            if cfg!(target_os = "tvos") { WgpuFeatures::empty() } else { WgpuFeatures::ADDRESS_MODE_CLAMP_TO_BORDER };
+        assert_eq!(features(crate::shell::level::render_plugin()), border);
+        assert_eq!(features(super::render_plugin()), border | WgpuFeatures::POLYGON_MODE_LINE);
     }
 }

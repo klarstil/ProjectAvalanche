@@ -791,8 +791,9 @@ pub fn render_plugin() -> bevy::render::RenderPlugin {
     // PORT(choice): the Apple TV's Metal does not report `ADDRESS_MODE_CLAMP_TO_BORDER`; requesting a feature the
     // adapter lacks panics in `request_device`. The sampler sites map the disc's address mode 6 (border) to
     // `ClampToEdge` there (`render/fx_states.rs`, `ui/globe/render/pipelines.rs`). The console's border is transparent
-    // black, so a clamped edge can differ on the few effects that use it (risk R5). Line polygons stay: Metal has them.
-    let mut features = WgpuFeatures::POLYGON_MODE_LINE;
+    // black, so a clamped edge can differ on the few effects that use it (risk R5). The game requests nothing else;
+    // the asset viewer adds `POLYGON_MODE_LINE` for its wireframe (`render/debug_views.rs`).
+    let mut features = WgpuFeatures::empty();
     if !cfg!(target_os = "tvos") {
         features |= WgpuFeatures::ADDRESS_MODE_CLAMP_TO_BORDER;
     }
