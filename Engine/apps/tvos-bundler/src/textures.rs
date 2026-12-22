@@ -462,4 +462,18 @@ mod tests {
         // A 1x1 mip is padded to one 6x6 block.
         assert_eq!(chain.levels.last().unwrap().data.len(), 16);
     }
+
+    #[test]
+    fn a_cube_encodes_face_major_levels() {
+        let rgba: Vec<u8> = (0..48u32 * 48).flat_map(|i| [(i % 48 * 5) as u8, (i / 48 * 5) as u8, 90, 255]).collect();
+        let level = ssx_content::texture::Level { width: 48, height: 48, images: vec![rgba; 6] };
+        let levels = mips::build_chain(level);
+        let format = GpuFormat::Astc { block: AstcBlock::B6x6, channel: AstcChannel::UnormSrgb };
+        let chain = encode_chain(&levels, TextureKind::Color, format, Shape::Cube).unwrap();
+        assert_eq!(chain.levels.len(), levels.len() * 6);
+        assert_eq!(
+            flat_shapes(&levels, Shape::Cube),
+            chain.levels.iter().map(|l| (l.width, l.height)).collect::<Vec<_>>()
+        );
+    }
 }
