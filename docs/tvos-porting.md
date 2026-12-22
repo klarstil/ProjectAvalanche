@@ -1114,11 +1114,20 @@ whole-frame GPU time.
 - **MetalFX (PR-3):** `Engine/platform/tvos/src/framegen.m` wraps the descriptors/scaler/interpolator (runtime
   availability + `supportsDevice:`), weak-linked on the device SDK only (`-weak_framework MetalFX`); the Simulator SDK
   has no MetalFX framework, so the bridge compiles as an unsupported no-op there (verified: the simulator startup log
-  reports temporal scaler false, frame interpolator false). `render/framegen.rs` probes support at RenderStartup and
-  keeps the SDR 60 Hz path as the fallback. `MotionVectorPrepass` is added to the level camera only when `SSX_UPSCALE=metalfx|metalfx-fg`, and
-  the terrain/object/character prepass fragments write velocity with Bevy's `calculate_motion_vector`; frame
-  generation stays opt-in (`SSX_FRAMEGEN=1`) until the device verification gate passes. The 60 Hz UI / 30 Hz render
-  cached-present pacing and history resets remain device-gated work.
+  reports temporal scaler false, frame interpolator false, and `SSX_UPSCALE=metalfx` resolves `requested metalfx ->
+  active off`). `render/framegen.rs` probes support at RenderStartup, requests fallback to `off` until the probe and
+  EDR are present, and keeps the SDR 60 Hz path as the fallback; a failed scaler creation also drops the mode back.
+  `MotionVectorPrepass` is added to the level camera only when the resolved mode is MetalFX, and the
+  terrain/object/character prepass fragments write velocity with Bevy's `calculate_motion_vector` (Bevy stores
+  `current − previous` UV delta; the render path flips the sign and scales by the input size for MetalFX's pixel
+  delta convention). The 60 Hz temporal scaler path renders the scene (no UI or fade) to the `Rgba16Float`
+  render-height target, captures the scene/depth/motion textures in `post_rest`, commits an
+  `MTLFXTemporalScaler` command buffer on wgpu's `MTLCommandQueue` in `NextFrameImages` (after wgpu submission)
+  into a 4K output texture, and the 60 Hz `MetalFxPresentCamera` pass composites that output with the isolated UI
+  texture and `ScreenFade` (`render/post/metalfx_present.wgsl`). History resets on the first frame, resizes and
+  render-side camera discontinuities; the frame interpolator (30 Hz render / 60 Hz cached present, `color_prev` /
+  `color_interp`, `FrameCadence`) stays opt-in (`SSX_FRAMEGEN=1`) and device-gated. The device scaler encode/present
+  path itself has not been run on the Apple TV since this wiring landed; Metal Debugger/System Trace checks remain.
 - **Thermals (PR-5):** `main.m` observes `NSProcessInfoThermalStateDidChangeNotification`; the governor logs by
   default (`SSX_THERMAL=log`) and can shed render height 1080 → 900 → 810 (`SSX_THERMAL=govern`).
 - **Budget matrix:** see the merged plan's §9 and `docs/tvos-flags.md`; device numbers are pending on the physical

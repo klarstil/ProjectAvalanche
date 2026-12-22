@@ -562,6 +562,11 @@ impl Queue {
         &self.shared.raw
     }
 
+    /// Project Avalanche patch T56: the raw `MTLCommandQueue` object pointer for the tvOS MetalFX bridge.
+    pub fn raw_command_queue_ptr(&self) -> *mut core::ffi::c_void {
+        Retained::as_ptr(&self.shared.raw) as *mut core::ffi::c_void
+    }
+
     /// Project Avalanche patch T55: the GPU interval (ns) spanned by the command buffers completed since the last
     /// call (`max(GPUEndTime) - min(GPUStartTime)`); `None` when none completed.
     pub fn take_gpu_time_ns(&self) -> Option<u64> {

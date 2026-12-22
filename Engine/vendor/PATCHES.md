@@ -664,7 +664,8 @@ for MetalFX frame interpolation committed in queue order.
 `CALayer.preferredDynamicRange` ("High"/"Standard") on tvOS 26+ beside `wantsExtendedDynamicRangeContent`;
 `acquire_texture` waits briefly (≤250 ms) while `DISPLAY_SWITCH_PAUSED` is set instead of failing the surface.
 `src/metal/mod.rs` exposes `set_edr_headroom(f32)`, `set_display_switch_paused(bool)`, `Queue::raw_command_queue()`,
-and `Texture::raw_texture_ptr()`; `src/metal/device.rs` exposes `Device::raw_device_ptr()` for the tvOS MetalFX bridge.
+`Queue::raw_command_queue_ptr()`, and `Texture::raw_texture_ptr()`; `src/metal/device.rs` exposes `Device::raw_device_ptr()`
+for the tvOS MetalFX bridge.
 
 ## T57 — tvOS HDR surface selection (`bevy_render`, vendored for it)
 

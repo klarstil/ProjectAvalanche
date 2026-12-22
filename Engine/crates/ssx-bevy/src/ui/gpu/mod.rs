@@ -73,7 +73,7 @@ struct Targets {
 }
 
 #[derive(Resource, Default)]
-struct UiGpu {
+pub(crate) struct UiGpu {
     images: Vec<TextureView>,
     image_keys: Vec<usize>,
     stack: u64,
@@ -91,6 +91,12 @@ struct UiGpu {
     targets: Option<Targets>,
     clock: Option<Buffer>,
     edr: QueuedUniform<EdrParams>,
+}
+
+impl UiGpu {
+    pub(crate) fn target_color(&self) -> Option<(&TextureView, UVec2)> {
+        self.targets.as_ref().map(|t| (&t.color, t.size))
+    }
 }
 
 // PORT(choice): the frame's draw records, vertices, paint coordinates, draw ids and indices go to the GPU in one
@@ -503,8 +509,9 @@ fn replay<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn ui_pass(
-    view: ViewQuery<&ViewTarget, With<UiCamera>>,
+    view: ViewQuery<(&ViewTarget, Has<crate::render::post::GamePostCamera>), With<UiCamera>>,
     frame: Option<Res<UiFrame>>,
+    mode: Option<Res<crate::render::post::UpscaleMode>>,
     pipelines: Option<Res<UiPipelines>>,
     gpu: Res<UiGpu>,
     composited: Option<Res<super::IsUiTextureComposited>>,
@@ -513,7 +520,7 @@ fn ui_pass(
     mut ctx: RenderContext,
 ) {
     let (Some(frame), Some(p)) = (frame, pipelines) else { return };
-    let target = view.into_inner();
+    let (target, is_level) = view.into_inner();
     let gpu = &*gpu;
     let Some(t) = gpu.targets.as_ref().filter(|t| t.size == frame.viewport) else { return };
     let (Some(buffer), Some(draws_group)) = (&gpu.frame, &gpu.draws_group) else {
@@ -521,9 +528,9 @@ fn ui_pass(
     };
     let get = |id: CachedRenderPipelineId| cache.get_render_pipeline(id).cloned();
     let hdr = crate::render::edr::hdr_ui_enabled();
-    if hdr && composited.as_ref().is_some_and(|c| !c.0) {
-        return;
-    }
+    let skip_scene_composite = hdr
+        && (composited.as_ref().is_some_and(|c| !c.0)
+            || (is_level && mode.as_ref().is_some_and(|m| m.is_metalfx())));
     let legacy_out = if hdr {
         None
     } else {
@@ -532,12 +539,12 @@ fn ui_pass(
     if !hdr && legacy_out.is_none() {
         return;
     }
-    let composite = if hdr {
+    let composite = if hdr && !skip_scene_composite {
         p.composite.get(&target.main_texture_format()).and_then(|id| get(*id))
     } else {
         None
     };
-    if hdr && composite.is_none() {
+    if hdr && !skip_scene_composite && composite.is_none() {
         return;
     }
     let scene_in = if hdr { None } else { get(p.scene_in) };

@@ -55,7 +55,10 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 - **Upscaling / frame generation.** `SSX_UPSCALE` selects exactly one path (`off`, `fsr`, `metalfx`, `metalfx-fg`);
   FSR is disabled under EDR, and `SSX_FRAMEGEN=1` opts into the MetalFX frame interpolator once the device gate has
   passed (it stays off on a fixed clock). The MetalFX bridge is `Engine/platform/tvos/src/framegen.m` (tvOS 27.2+,
-  runtime `supportsDevice:` check; the startup log names the supported scalers).
+  runtime `supportsDevice:` check; the startup log names the supported scalers). MetalFX requests resolve at runtime:
+  unsupported platforms, `SSX_EDR=0`, or a failed scaler creation log `framegen: upscale requested metalfx -> active
+  off` and run the existing `off` path; `metalfx-fg` without `SSX_FRAMEGEN=1` or an interpolator resolves to
+  `metalfx`.
 - **Textures.** tvOS now defaults to the prebaked **ASTC_LDR** cache (`SSX_TEXTURE_FORMAT=bc` is the escape hatch);
   `SSX_TEXTURE_FORMAT=astc|rgba` still overrides.
 - **Thermals.** `Engine/platform/tvos/src/main.m` observes `NSProcessInfoThermalStateDidChangeNotification`;

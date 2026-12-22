@@ -153,7 +153,8 @@ fn fade_pipeline(
 }
 
 fn fade_pass(
-    view: ViewQuery<&ViewTarget, FadeViews>,
+    view: ViewQuery<(&ViewTarget, Has<crate::render::post::GamePostCamera>), FadeViews>,
+    mode: Option<Res<crate::render::post::UpscaleMode>>,
     gpu: Option<Res<FadeGpu>>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -162,7 +163,10 @@ fn fade_pass(
     if !gpu.draw {
         return;
     }
-    let target = view.into_inner();
+    let (target, has_game_post) = view.into_inner();
+    if has_game_post && mode.as_ref().is_some_and(|m| m.is_metalfx()) {
+        return;
+    }
     let Some(uniform) = gpu.uniform.as_ref() else { return };
     let Some(pipeline) =
         gpu.pipelines.get(&target.main_texture_format()).and_then(|id| cache.get_render_pipeline(*id).cloned())

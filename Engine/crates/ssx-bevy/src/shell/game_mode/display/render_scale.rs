@@ -82,11 +82,19 @@ fn target_image(size: UVec2) -> Image {
     image
 }
 
-type FollowingTargets = (Without<PresentCamera>, Without<ScaledScene>, Without<crate::model_view::ModelViewCamera>);
+type FollowingTargets = (
+    Without<PresentCamera>,
+    Without<ScaledScene>,
+    Without<crate::model_view::ModelViewCamera>,
+    Without<crate::render::framegen::MetalFxPresentCamera>,
+);
 
 fn follow(
     windows: Query<&Window, With<PrimaryWindow>>,
     display: Res<DisplayState>,
+    mode: Option<Res<crate::render::post::UpscaleMode>>,
+    level: Query<(), With<crate::render::post::GamePostCamera>>,
+    sizes: Option<ResMut<crate::render::framegen::MetalFxSizes>>,
     mut scale: ResMut<RenderScale>,
     mut images: ResMut<Assets<Image>>,
     mut targets: Query<&mut RenderTarget, FollowingTargets>,
@@ -115,6 +123,17 @@ fn follow(
         }
     }
     scale.enabled = enabled;
+    let metalfx = enabled && mode.as_ref().is_some_and(|m| m.is_metalfx()) && !level.is_empty();
+    if let Some(mut sizes) = sizes {
+        let next = crate::render::framegen::MetalFxSizes {
+            scene: size.unwrap_or(UVec2::new(physical.x, physical.y)),
+            output: UVec2::new(physical.x, physical.y),
+            active: mode.as_ref().is_some_and(|m| m.is_metalfx()) && !level.is_empty(),
+        };
+        if *sizes != next {
+            *sizes = next;
+        }
+    }
     let target = if enabled {
         RenderTarget::Image(scale.image.clone().into())
     } else {
@@ -125,16 +144,17 @@ fn follow(
             *current = target.clone();
         }
     }
+    let present_active = enabled && !metalfx;
     if let Ok(mut camera) = present.single_mut()
-        && camera.is_active != enabled
+        && camera.is_active != present_active
     {
-        camera.is_active = enabled;
+        camera.is_active = present_active;
     }
     if let Ok((mut sprite, mut visibility)) = sprites.single_mut() {
         if replaced.is_some() {
             sprite.image = scale.image.clone();
         }
-        let wanted = if enabled { Visibility::Visible } else { Visibility::Hidden };
+        let wanted = if present_active { Visibility::Visible } else { Visibility::Hidden };
         if *visibility != wanted {
             *visibility = wanted;
         }

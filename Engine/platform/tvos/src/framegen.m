@@ -128,6 +128,78 @@ void avalanche_framegen_temporal_scaler_encode(void *scaler,
     }
 }
 
+void avalanche_framegen_temporal_scaler_submit(void *queue,
+                                               void *scaler,
+                                               void *color,
+                                               void *depth,
+                                               void *motion,
+                                               void *output,
+                                               float jitter_x,
+                                               float jitter_y,
+                                               int reset,
+                                               float motion_scale_x,
+                                               float motion_scale_y) {
+    if (queue == NULL || scaler == NULL) {
+        return;
+    }
+    id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)queue;
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        if (cb == nil) {
+            return;
+        }
+        avalanche_framegen_temporal_scaler_encode(scaler,
+                                                  (__bridge void *)cb,
+                                                  color,
+                                                  depth,
+                                                  motion,
+                                                  output,
+                                                  jitter_x,
+                                                  jitter_y,
+                                                  reset,
+                                                  motion_scale_x,
+                                                  motion_scale_y);
+        [cb commit];
+    }
+}
+
+void avalanche_framegen_temporal_scaler_usage(void *scaler,
+                                              unsigned long long *color,
+                                              unsigned long long *depth,
+                                              unsigned long long *motion,
+                                              unsigned long long *output) {
+    if (color != NULL) {
+        *color = 0;
+    }
+    if (depth != NULL) {
+        *depth = 0;
+    }
+    if (motion != NULL) {
+        *motion = 0;
+    }
+    if (output != NULL) {
+        *output = 0;
+    }
+    if (scaler == NULL) {
+        return;
+    }
+    if (@available(tvOS 27.2, *)) {
+        id<MTLFXTemporalScaler> s = (__bridge id<MTLFXTemporalScaler>)scaler;
+        if (color != NULL) {
+            *color = (unsigned long long)s.colorTextureUsage;
+        }
+        if (depth != NULL) {
+            *depth = (unsigned long long)s.depthTextureUsage;
+        }
+        if (motion != NULL) {
+            *motion = (unsigned long long)s.motionTextureUsage;
+        }
+        if (output != NULL) {
+            *output = (unsigned long long)s.outputTextureUsage;
+        }
+    }
+}
+
 void *avalanche_framegen_interpolator_create(void *device,
                                              void *scaler,
                                              int input_width,
@@ -282,6 +354,50 @@ void avalanche_framegen_temporal_scaler_encode(void *scaler,
     (void)reset;
     (void)motion_scale_x;
     (void)motion_scale_y;
+}
+
+void avalanche_framegen_temporal_scaler_submit(void *queue,
+                                               void *scaler,
+                                               void *color,
+                                               void *depth,
+                                               void *motion,
+                                               void *output,
+                                               float jitter_x,
+                                               float jitter_y,
+                                               int reset,
+                                               float motion_scale_x,
+                                               float motion_scale_y) {
+    (void)queue;
+    (void)scaler;
+    (void)color;
+    (void)depth;
+    (void)motion;
+    (void)output;
+    (void)jitter_x;
+    (void)jitter_y;
+    (void)reset;
+    (void)motion_scale_x;
+    (void)motion_scale_y;
+}
+
+void avalanche_framegen_temporal_scaler_usage(void *scaler,
+                                              unsigned long long *color,
+                                              unsigned long long *depth,
+                                              unsigned long long *motion,
+                                              unsigned long long *output) {
+    (void)scaler;
+    if (color != NULL) {
+        *color = 0;
+    }
+    if (depth != NULL) {
+        *depth = 0;
+    }
+    if (motion != NULL) {
+        *motion = 0;
+    }
+    if (output != NULL) {
+        *output = 0;
+    }
 }
 
 void *avalanche_framegen_interpolator_create(void *device,

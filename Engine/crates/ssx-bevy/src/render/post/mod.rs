@@ -123,6 +123,7 @@ pub(crate) fn embed_shaders(app: &mut App) {
     embedded_asset!(app, "post_final.wesl");
     embedded_asset!(app, "post_fxaa.wesl");
     embedded_asset!(app, "edr_encode.wesl");
+    embedded_asset!(app, "metalfx_present.wgsl");
 }
 
 impl Plugin for PostPlugin {

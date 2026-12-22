@@ -15,6 +15,8 @@ use bevy::render::render_resource::binding_types::{
 };
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+#[allow(unused_imports)]
+use bevy::render::camera::TemporalJitter;
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget};
@@ -456,8 +458,14 @@ pub(super) fn fullscreen_pass(
     pass.draw(0..3, 0..1);
 }
 
-type PostView =
-    (&'static ViewTarget, &'static ViewDepthStencilTexture, Option<&'static ViewPrepassTextures>, Has<ScaledScene>);
+type PostView = (
+    &'static ViewTarget,
+    &'static ViewDepthStencilTexture,
+    Option<&'static ViewPrepassTextures>,
+    Has<ScaledScene>,
+    &'static ExtractedView,
+    Option<&'static TemporalJitter>,
+);
 
 #[allow(clippy::too_many_arguments)]
 fn post_chain(
@@ -489,7 +497,7 @@ fn post_chain(
     let Some(t) = targets.0.get(&view_entity) else {
         return;
     };
-    let (target, depth, prepass, scaled) = view.into_inner();
+    let (target, depth, prepass, scaled, _, _) = view.into_inner();
     if target.main_texture_format() != HDR_FORMAT {
         return;
     }
@@ -664,6 +672,8 @@ fn post_chain(
         fxaa,
         composite: (composite.clone(), composite_bg),
         destination: post.destination.clone(),
+        destination_texture: post.destination_texture.clone(),
+        size: t.size,
     }));
 }
 
@@ -673,6 +683,8 @@ struct PostRest {
     fxaa: Option<(RenderPipeline, BindGroup)>,
     composite: (RenderPipeline, BindGroup),
     destination: TextureView,
+    destination_texture: Texture,
+    size: UVec2,
 }
 
 #[derive(Resource, Default)]
@@ -695,19 +707,24 @@ impl PostHandoff {
 // (alps0101: 86 %), 1.05 ms of the 1.23 ms the render thread waited for the finishes (traced). The same passes in the
 // same order; wgpu places the transitions between two command buffers of a submission as it does within one.
 // Command encoders are the port's renderer; the console's post chain was one command stream.
+#[allow(clippy::too_many_arguments)]
 fn post_rest(
     world: &World,
     view: ViewQuery<PostView, With<GamePostCamera>>,
     targets: Res<PostTargets>,
     ldr: Res<LdrTranslucents>,
     handoff: Res<PostHandoff>,
+    mode: Option<Res<super::UpscaleMode>>,
+    sizes: Option<Res<crate::render::framegen::MetalFxSizes>>,
+    pending: Option<Res<crate::render::framegen_gpu::MetalFxPendingJob>>,
+    reset: Option<Res<crate::render::framegen::FrameGenReset>>,
     mut binds: Local<BindGroupCache>,
     mut ctx: RenderContext,
 ) {
     let view_entity = view.entity();
     let Some(rest) = handoff.take().filter(|r| r.view == view_entity) else { return };
     let Some(t) = targets.0.get(&view_entity) else { return };
-    let (_, depth, _, _) = view.into_inner();
+    let (_, depth, prepass, _, extracted, jitter) = view.into_inner();
     let binds = &mut *binds;
     binds.next_frame();
     if let Some(post_uniform) = t.uniform.binding() {
@@ -720,6 +737,23 @@ fn post_rest(
     }
     let (composite, bind) = &rest.composite;
     fullscreen_pass(&mut ctx, "ssx_post_composite", &rest.destination, composite, bind);
+    if mode.as_deref().is_some_and(|m| m.is_metalfx()) {
+        let depth = prepass.and_then(|p| p.depth.as_ref()).map(|d| d.texture.texture.clone());
+        let motion = prepass.and_then(|p| p.motion_vectors.as_ref()).map(|m| m.texture.texture.clone());
+        if let (Some(pending), Some(sizes), Some(depth), Some(motion)) = (pending, sizes, depth, motion) {
+            crate::render::framegen_gpu::queue_job(
+                &pending,
+                rest.destination_texture.clone(),
+                depth,
+                motion,
+                rest.size,
+                sizes.output,
+                extracted,
+                jitter.map_or(Vec2::ZERO, |j| j.offset),
+                reset.is_some_and(|r| r.0),
+            );
+        }
+    }
 }
 
 fn fxaa_sampler() -> SamplerDescriptor<'static> {
