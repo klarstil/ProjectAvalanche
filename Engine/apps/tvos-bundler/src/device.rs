@@ -383,6 +383,10 @@ pub struct Logs {
     pub seconds: Option<u64>,
     /// Set `SSX_PERF_DIR` and copy the perf tables out of the app's container.
     pub perf: bool,
+    /// `K=V` variables for the app (`DEVICECTL_CHILD_<K>`).
+    pub env: Vec<String>,
+    /// The game's own arguments after `--`.
+    pub args: Vec<String>,
 }
 
 impl Logs {
@@ -400,23 +404,30 @@ impl Logs {
         );
         let perf_exit = self.perf.then(|| budget.saturating_sub(2).max(5));
         let mut command = std::process::Command::new("xcrun");
+        for pair in &self.env {
+            let (key, value) = pair.split_once('=').with_context(|| format!("--env {pair}: K=V"))?;
+            command.env(format!("DEVICECTL_CHILD_{key}"), value);
+        }
         if let Some(exit) = perf_exit {
             command.env("DEVICECTL_CHILD_SSX_PERF_DIR", "perf");
             command.env("DEVICECTL_CHILD_SSX_PERF_EXIT", exit.to_string());
             command.env("DEVICECTL_CHILD_SSX_PERF_WINDOW", "2");
         }
+        command.args([
+            os("devicectl"),
+            os("device"),
+            os("process"),
+            os("launch"),
+            os("--console"),
+            os("--terminate-existing"),
+            os("--device"),
+            os(device.udid.clone()),
+            os(self.bundle_id.clone()),
+        ]);
+        if !self.args.is_empty() {
+            command.arg("--").args(&self.args);
+        }
         let mut child = command
-            .args([
-                os("devicectl"),
-                os("device"),
-                os("process"),
-                os("launch"),
-                os("--console"),
-                os("--terminate-existing"),
-                os("--device"),
-                os(device.udid.clone()),
-                os(self.bundle_id.clone()),
-            ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::from(log.try_clone()?))
             .stderr(std::process::Stdio::from(log))

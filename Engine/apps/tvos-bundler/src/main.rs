@@ -142,6 +142,12 @@ enum Command {
         /// Collect the perf tables (`perf.tsv`, `hitches.tsv`, `pipelines.tsv`) beside `console.log`.
         #[arg(long)]
         perf: bool,
+        /// A variable for the app, `K=V` (repeatable): `--env SSX_MEMORY_LOG=10`.
+        #[arg(long = "env", value_name = "K=V")]
+        env: Vec<String>,
+        /// The game's own arguments, after `--`.
+        #[arg(last = true)]
+        args: Vec<String>,
     },
     /// Put a backed-up save folder back into the app's container.
     RestoreSave {
@@ -376,13 +382,15 @@ fn options(command: Command) -> Options {
             o.team = team;
             o
         }
-        Command::Logs { device, bundle_id, demo, seconds, perf } => {
+        Command::Logs { device, bundle_id, demo, seconds, perf, env, args } => {
             let mut o = Options::new(Action::Logs);
             o.device = device;
             o.bundle_id = bundle_id;
             o.demo = demo;
             o.seconds = seconds;
             o.perf = perf;
+            o.env = env;
+            o.game_args = args;
             o
         }
         Command::RestoreSave { device, bundle_id, from } => {

@@ -384,6 +384,8 @@ impl Bundle {
                 out: o.demo_folder(),
                 seconds: o.seconds,
                 perf: o.perf,
+                env: o.env.clone(),
+                args: o.game_args.clone(),
             })],
             Action::RestoreSave => vec![Step::RestoreSave(device::RestoreSave {
                 device: o.device.clone().unwrap_or_default(),
