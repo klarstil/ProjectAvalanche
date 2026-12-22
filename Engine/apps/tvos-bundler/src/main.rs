@@ -105,6 +105,9 @@ enum Command {
         /// Skip the ASTC prebake (the app decodes textures on the device).
         #[arg(long)]
         no_astc: bool,
+        /// Omit the Extended Virtual Addressing entitlement (Personal Teams cannot sign it).
+        #[arg(long)]
+        no_extended_va: bool,
     },
     /// Install the signed IPA on the Apple TV and launch it (the save is backed up first).
     Install {
@@ -211,6 +214,9 @@ enum Command {
         /// Only write the project and build the library; do not run `xcodebuild`.
         #[arg(long)]
         no_build: bool,
+        /// Omit the Extended Virtual Addressing entitlement (Personal Teams cannot sign it).
+        #[arg(long)]
+        no_extended_va: bool,
         /// `Engine/platform/tvos` (default this checkout's).
         #[arg(long, value_name = "DIR")]
         platform_dir: Option<PathBuf>,
@@ -351,6 +357,7 @@ fn options(command: Command) -> Options {
             no_dlc,
             astc_max_side,
             no_astc,
+            no_extended_va,
         } => {
             let mut o = Options::new(Action::BuildDevice);
             o.iso = iso;
@@ -370,6 +377,7 @@ fn options(command: Command) -> Options {
             o.no_dlc = no_dlc;
             o.astc_max_side = astc_max_side;
             o.no_astc = no_astc;
+            o.no_extended_va = no_extended_va;
             o
         }
         Command::Install { device, ipa, out, bundle_id, resign_only, team } => {
@@ -423,7 +431,18 @@ fn options(command: Command) -> Options {
             o.no_astc = no_astc;
             o
         }
-        Command::Xcode { stage, config, bundle_id, team, package, project_dir, no_build, platform_dir, staticlib } => {
+        Command::Xcode {
+            stage,
+            config,
+            bundle_id,
+            team,
+            package,
+            project_dir,
+            no_build,
+            no_extended_va,
+            platform_dir,
+            staticlib,
+        } => {
             let mut o = Options::new(Action::Xcode);
             o.config = config;
             o.bundle_id = bundle_id;
@@ -436,6 +455,7 @@ fn options(command: Command) -> Options {
                 o.stage = stage;
             }
             o.build = !no_build;
+            o.no_extended_va = no_extended_va;
             o
         }
         Command::Sim { app, bundle_id, demo, seconds, device, stage, perf, env, args } => {

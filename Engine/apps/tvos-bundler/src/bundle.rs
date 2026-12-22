@@ -132,6 +132,8 @@ pub struct Options {
     pub from: Option<PathBuf>,
     /// Run `xcodebuild` in the Xcode step (`--no-build` clears it).
     pub build: bool,
+    /// Omit the Extended Virtual Addressing entitlement (`--no-extended-va`; Personal Teams cannot sign it).
+    pub no_extended_va: bool,
 }
 
 impl Options {
@@ -170,6 +172,7 @@ impl Options {
             resign_only: false,
             from: None,
             build: true,
+            no_extended_va: false,
         }
     }
 
@@ -349,6 +352,7 @@ impl Bundle {
                     staticlib: o.staticlib.clone(),
                     // The archive builds the app; a separate `xcodebuild build` would build it twice.
                     build: false,
+                    extended_va: !o.no_extended_va,
                 }));
                 steps.push(Step::Archive(device::Archive {
                     project_dir: o.project_folder(),
@@ -464,6 +468,7 @@ impl Bundle {
             platform_dir: o.platform_folder()?,
             staticlib: o.staticlib.clone(),
             build: o.build,
+            extended_va: !o.no_extended_va,
         })
     }
 

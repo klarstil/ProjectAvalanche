@@ -37,6 +37,8 @@ pub struct Xcode {
     pub staticlib: Option<PathBuf>,
     /// Run `xcodebuild` too (the `sim`/`build-sim` commands need the `.app`; `xcode` alone may only want the project).
     pub build: bool,
+    /// Include the Extended Virtual Addressing entitlement (off for Personal Teams, which cannot sign it).
+    pub extended_va: bool,
 }
 
 impl Xcode {
@@ -154,7 +156,15 @@ impl Xcode {
         let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let rendered = crate::template::render(&project, &values)?;
         let rendered_plist = crate::template::render(&plist, &values)?;
-        let rendered_entitlements = crate::template::render(&entitlement_template, &values)?;
+        let rendered_entitlements = if self.extended_va {
+            crate::template::render(&entitlement_template, &values)?
+        } else {
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+             \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n<dict/>\n</plist>\n"
+                .to_string()
+        };
         fs::write(self.project_dir.join("project.yml"), rendered)
             .with_context(|| format!("writing {}", self.project_dir.join("project.yml").display()))?;
         fs::write(&info_plist, rendered_plist).with_context(|| format!("writing {info_plist}"))?;
