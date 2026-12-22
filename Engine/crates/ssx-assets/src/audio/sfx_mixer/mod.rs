@@ -337,7 +337,12 @@ impl Mixer {
             .ram
             .iter()
             .map(|(&(b, i), r)| {
-                (self.banks[b].name.clone(), i, r.sections.iter().map(Vec::len).sum::<usize>() / r.channels, r.channels)
+                (
+                    self.banks[b].name.clone(),
+                    i,
+                    r.sections.iter().map(|s| s.len()).sum::<usize>() / r.channels,
+                    r.channels,
+                )
             })
             .collect();
         v.sort_by_key(|e| std::cmp::Reverse(e.2 * e.3));
@@ -345,7 +350,7 @@ impl Mixer {
     }
 
     pub fn decoded_ram(&self) -> (usize, usize) {
-        let floats = self.ram.values().map(|r| r.sections.iter().map(Vec::len).sum::<usize>()).sum();
+        let floats = self.ram.values().map(|r| r.sections.iter().map(|s| s.len()).sum::<usize>()).sum();
         (self.ram.len(), floats)
     }
 
@@ -647,22 +652,26 @@ impl VoiceHost for Mixer {
 mod tests {
     use super::*;
 
+    fn ram(channels: usize, looped: bool, sections: Vec<Vec<f32>>) -> RamSound {
+        RamSound { channels, looped, sections: sections.into_iter().map(Into::into).collect() }
+    }
+
     #[test]
     fn ram_sounds_loop_their_last_section() {
-        let r = RamSound { channels: 1, looped: true, sections: vec![vec![1.0, 2.0], vec![3.0, 4.0, 5.0]] };
+        let r = ram(1, true, vec![vec![1.0, 2.0], vec![3.0, 4.0, 5.0]]);
         let got: Vec<f32> = (0..8).map(|i| r.frame(i).unwrap()[0]).collect();
         assert_eq!(got, [1.0, 2.0, 3.0, 4.0, 5.0, 3.0, 4.0, 5.0]);
-        let one = RamSound { channels: 1, looped: false, sections: vec![vec![1.0, 2.0]] };
+        let one = ram(1, false, vec![vec![1.0, 2.0]]);
         assert!(one.frame(2).is_none());
     }
 
     #[test]
     fn ram_readers_give_the_sounds_frames() {
         let sounds = [
-            RamSound { channels: 1, looped: true, sections: vec![vec![1.0, 2.0], vec![3.0, 4.0, 5.0]] },
-            RamSound { channels: 2, looped: true, sections: vec![(0..14).map(|x| x as f32).collect()] },
-            RamSound { channels: 1, looped: false, sections: vec![vec![1.0, 2.0, 3.0]] },
-            RamSound { channels: 1, looped: true, sections: vec![vec![1.0], vec![2.0]] },
+            ram(1, true, vec![vec![1.0, 2.0], vec![3.0, 4.0, 5.0]]),
+            ram(2, true, vec![(0..14).map(|x| x as f32).collect()]),
+            ram(1, false, vec![vec![1.0, 2.0, 3.0]]),
+            ram(1, true, vec![vec![1.0], vec![2.0]]),
         ];
         for r in &sounds {
             let mut reader = r.reader();

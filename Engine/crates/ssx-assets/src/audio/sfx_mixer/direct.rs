@@ -11,7 +11,7 @@ impl Mixer {
         label: String,
     ) -> Option<u32> {
         let frames = pcm.len() / channels.max(1);
-        let sound = Arc::new(RamSound { channels, looped: false, sections: vec![pcm] });
+        let sound = Arc::new(RamSound { channels, looped: false, sections: vec![pcm.into()] });
         let src = Source {
             frames: Frames::Ram(sound),
             channels,

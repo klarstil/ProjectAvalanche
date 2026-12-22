@@ -1,4 +1,5 @@
 use super::*;
+use ssx_files::paged::PagedFloats;
 
 enum Dec {
     Xma(ssx_formats::xma_decode::SectionDecoder),
@@ -262,7 +263,7 @@ impl StreamedSound {
 pub(super) struct RamSound {
     pub(super) channels: usize,
     pub(super) looped: bool,
-    pub(super) sections: Vec<Vec<f32>>,
+    pub(super) sections: Vec<PagedFloats>,
 }
 
 #[derive(Default)]
@@ -285,16 +286,22 @@ pub fn decode_ram_sounds(bank: &Bank) -> Result<DecodedRam> {
 impl RamSound {
     pub(super) fn decode(data: &Arc<Vec<u8>>, offset: u32, header: &SoundHeader) -> Result<Self> {
         let mut cursor = Cursor::new(data.clone(), header.clone(), offset as usize + header.size)?;
-        let mut sections: Vec<Vec<f32>> = Vec::new();
+        let mut sections: Vec<PagedFloats> = Vec::new();
+        let mut current: Vec<f32> = Vec::new();
         let mut last = usize::MAX;
         let total = cursor.blocks.len();
         while cursor.next < total {
             let s = cursor.blocks[cursor.next].1;
             if s != last {
-                sections.push(Vec::new());
+                if last != usize::MAX {
+                    sections.push(PagedFloats::from_vec(std::mem::take(&mut current))?);
+                }
                 last = s;
             }
-            cursor.decode_next(sections.last_mut().unwrap())?;
+            cursor.decode_next(&mut current)?;
+        }
+        if last != usize::MAX {
+            sections.push(PagedFloats::from_vec(current)?);
         }
         Ok(Self { channels: usize::from(header.channels), looped: header.looped, sections })
     }

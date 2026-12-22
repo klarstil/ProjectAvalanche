@@ -9128,6 +9128,7 @@ dependencies = [
  "cap-std",
  "libc",
  "libtest-mimic",
+ "memmap2",
  "ssx-core",
  "windows-sys 0.61.2",
 ]
