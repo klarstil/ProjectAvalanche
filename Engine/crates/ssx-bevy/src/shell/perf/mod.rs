@@ -268,6 +268,16 @@ fn frame_end(mut s: ResMut<PerfState>, mut w: WindowInputs) {
         }
     }
     if s.exit.is_some_and(|e| (now - s.start).as_secs_f32() >= e) {
+        #[cfg(target_os = "tvos")]
+        {
+            // The perf harness writes after `Last`; Bevy's runner consumes AppExit at the end of the update and calls
+            // winit's `event_loop.exit()`, which tvOS ignores, so the process would keep running. End it directly.
+            bevy::log::info!("shell: exit asked (the perf run's end)");
+            w.exit.write(AppExit::Success);
+            ssx_core::output::flush();
+            std::process::exit(0);
+        }
+        #[cfg(not(target_os = "tvos"))]
         w.exit.write(AppExit::Success);
     }
     if (now - s.window_start).as_secs_f32() < s.window || s.frame_ms.is_empty() {
