@@ -1,10 +1,14 @@
 pub mod adapt;
 pub mod cube;
+pub mod edr_encode;
 pub mod fsr;
 pub mod layers;
+pub mod mode;
 pub mod overlay;
 mod render;
 pub mod topogrid;
+pub use edr_encode::EdrSource;
+pub use mode::UpscaleMode;
 
 use std::f32::consts::PI;
 
@@ -118,17 +122,21 @@ pub(crate) fn embed_shaders(app: &mut App) {
     embedded_asset!(app, "post_bloom.wesl");
     embedded_asset!(app, "post_final.wesl");
     embedded_asset!(app, "post_fxaa.wesl");
+    embedded_asset!(app, "edr_encode.wesl");
 }
 
 impl Plugin for PostPlugin {
     fn build(&self, app: &mut App) {
         embed_shaders(app);
         app.init_resource::<crate::render::edr::EdrConfig>()
+            .init_resource::<UpscaleMode>()
             .add_plugins(
                 bevy::render::extract_resource::ExtractResourcePlugin::<crate::render::edr::EdrConfig>::default(),
             )
+            .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<UpscaleMode>::default())
             .init_resource::<PostLevels>()
             .add_systems(Update, (tick.run_if(resource_exists::<PostSettings>), msaa_off))
+            .add_systems(bevy::app::Startup, log_upscale_mode);
         use crate::render::lighting::fade::{LightingFadeSet, faded};
         app.add_systems(Update, follow_lighting.after(LightingFadeSet).run_if(faded));
         layers::build(app);
@@ -136,6 +144,7 @@ impl Plugin for PostPlugin {
         topogrid::build(app);
         render::build(app);
         fsr::build(app);
+        edr_encode::build(app);
         crate::shell::level::scoped::<PostSettings>(app);
         crate::shell::level::scoped::<cube::FrameCube>(app);
         crate::shell::level::scoped::<overlay::ScreenEffects>(app);
@@ -307,6 +316,11 @@ pub fn insert(world: &mut World, load: PostLoad) -> Result<()> {
         world.insert_resource(c);
     }
     Ok(())
+}
+
+fn log_upscale_mode(mode: Res<UpscaleMode>) {
+    info!("render: upscale mode {}", mode.name());
+    debug_assert!(!(mode.is_fsr() && mode.is_metalfx()));
 }
 
 fn tick(time: Res<Time>, meshes: Query<(), With<Mesh3d>>, mut settings: ResMut<PostSettings>) {

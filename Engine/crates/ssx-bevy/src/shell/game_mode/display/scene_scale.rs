@@ -69,6 +69,7 @@ fn follow(
     mut commands: Commands,
     mut state: ResMut<SceneScale>,
     render: Res<RenderScale>,
+    mode: Option<Res<crate::render::post::UpscaleMode>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut images: ResMut<Assets<Image>>,
     mut scenes: SceneCameras,
@@ -82,7 +83,12 @@ fn follow(
         return;
     };
     let has_ui = scene_ui || ui_camera.is_some();
-    let scaled = state.scale.factor().is_some() && has_ui && screen.min_element() > 0;
+    let fsr_selected = mode.is_none_or(|m| m.is_fsr());
+    let scaled = state.scale.factor().is_some()
+        && has_ui
+        && screen.min_element() > 0
+        && !crate::render::edr::enabled()
+        && fsr_selected;
     if !scaled {
         if was_scaled {
             *target = if render.enabled {

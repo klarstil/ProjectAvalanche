@@ -353,6 +353,7 @@ fn spawn_front_end_camera(world: &mut World) {
         // `game_level`).
         bevy::ui::IsDefaultUiCamera,
         FrontEndCamera,
+        crate::render::post::EdrSource,
     ));
 }
 
@@ -860,7 +861,8 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
             Msaa::Off,
             movie_layer,
             ui::fade::FadeCamera,
-            ))
+            crate::render::post::EdrSource,
+        ))
         .id();
     #[cfg(feature = "scripts")]
     app.init_resource::<crate::shell::relaunch::MapRelaunch>();

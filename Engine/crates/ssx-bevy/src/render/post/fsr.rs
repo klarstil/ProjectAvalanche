@@ -74,8 +74,12 @@ pub(super) fn build(app: &mut App) {
     render_app
         .init_resource::<FsrTargets>()
         .add_systems(RenderStartup, init_pipelines)
-        .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
-        .add_systems(Core2d, upscale.in_set(Core2dSystems::Prepass));
+        .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources).run_if(upscale_enabled))
+        .add_systems(Core2d, upscale.in_set(Core2dSystems::Prepass).run_if(upscale_enabled));
+}
+
+fn upscale_enabled(mode: Option<Res<super::UpscaleMode>>) -> bool {
+    mode.is_none_or(|m| m.is_fsr())
 }
 
 #[derive(Resource)]
@@ -179,12 +183,19 @@ fn upscale(
     view: ViewQuery<(&ViewTarget, &FsrUpscale)>,
     pipelines: Option<Res<FsrPipelines>>,
     targets: Res<FsrTargets>,
+    mode: Option<Res<super::UpscaleMode>>,
     images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     mut binds: Local<BindGroupCache>,
     mut ctx: RenderContext,
 ) {
     let Some(p) = pipelines else { return };
+    if crate::render::edr::enabled() {
+        return;
+    }
+    if mode.as_ref().is_some_and(|m| m.is_metalfx()) {
+        return;
+    }
     let Some(t) = targets.0.get(&view.entity()) else { return };
     let (target, fsr) = view.into_inner();
     if target.main_texture_format() != HDR_FORMAT {

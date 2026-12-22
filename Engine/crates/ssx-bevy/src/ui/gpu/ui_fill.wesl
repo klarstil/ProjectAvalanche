@@ -1,3 +1,5 @@
+import package::render::post::edr::encode_ssx_ui_edr;
+
 @if(SSX_HOOK_SURFACE)
 import super::hook;
 @if(SSX_HOOK_SURFACE)
@@ -105,8 +107,7 @@ fn paint(d: Draw, q: vec2<f32>) -> vec4<f32> {
     }
 }
 
-@fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> {
+fn shaded(in: VOut) -> vec4<f32> {
     let d = draws[in.draw];
     var c = paint(d, in.paint);
 @if(SSX_HOOK_SURFACE) {
@@ -122,6 +123,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         return vec4(pm.rgb + vec3(1.0 - s.a), pm.a);
     }
     return pm;
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    return shaded(in);
+}
+
+@fragment
+fn fs_hdr(in: VOut) -> @location(0) vec4<f32> {
+    return encode_ssx_ui_edr(shaded(in));
 }
 
 @fragment

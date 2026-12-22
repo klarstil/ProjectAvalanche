@@ -146,6 +146,18 @@ pub const MAX_VIEW_SLOTS: u32 = 64;
 #[extract_app(RenderApp)]
 pub struct UiViewImages(pub Vec<Option<AssetId<Image>>>);
 
+/// Whether the isolated linear UI texture is composited on top of the 3-D view (`true` in normal play; `false` while
+/// the frame interpolator drives the 60 Hz output, where the UI is drawn by its own present camera).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct IsUiTextureComposited(pub bool);
+
+impl Default for IsUiTextureComposited {
+    fn default() -> Self {
+        IsUiTextureComposited(true)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum UiOp {
     Draw { draw: u32, first_index: u32, index_count: u32, base_vertex: i32, texture: UiTexture, blend: UiBlend },
@@ -424,10 +436,12 @@ impl Plugin for UiPlugin {
             ExtractResourcePlugin::<UiViewImages>::default(),
             ExtractComponentPlugin::<UiCamera>::default(),
             ExtractResourcePlugin::<UiHookDrawn>::default(),
+            ExtractResourcePlugin::<IsUiTextureComposited>::default(),
         ))
         .init_resource::<UiFrame>()
         .init_resource::<UiViewImages>()
         .init_resource::<UiHookDrawn>()
+        .init_resource::<IsUiTextureComposited>()
         .add_systems(Update, follow_ui_hook)
         .add_systems(PostUpdate, build_frame)
         .add_systems(Last, finish_frame);
