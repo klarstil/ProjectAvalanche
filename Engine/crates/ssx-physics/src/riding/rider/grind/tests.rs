@@ -464,7 +464,10 @@ fn releasing_the_button_turns_the_exit_at_most_the_joystick_exit_angle() {
                 assert!(turn < 1e-3, "centred: {turn}");
             } else {
                 let max = t.super_.max_joystick_exit_angle;
-                assert!(close(turn, max, 1e-4), "side {side}: {}°", turn.to_degrees());
+                // The exit is clamped to the joystick's angle from the path direction, which can itself differ from the
+                // incoming velocity; measure the exit against the path, as the state machine does.
+                let exit_turn = super::state::on_plane(path.dir_a, n).angle_between(v);
+                assert!(close(exit_turn, max, 1e-4), "side {side}: {}°", exit_turn.to_degrees());
                 assert!(v.x * side > 0.0, "side {side}: towards the stick, {v}");
             }
         }

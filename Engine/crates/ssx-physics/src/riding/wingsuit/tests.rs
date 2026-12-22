@@ -618,7 +618,13 @@ fn the_retract_turns_the_rider_by_its_clip() {
             if !blending && s.state == RideState::WingsuitExit {
                 let turn = j0.conjugate() * joint_of(s.traj_orientation);
                 let want = r.unwrap_or(Quat::IDENTITY);
-                assert!(turn.angle_between(want) < 1e-4, "tick {n0}: {turn} vs {want}");
+                // `Quat::angle_between` uses `acos` and loses precision at identity (a 6e-8 component reads as ~7e-4
+                // rad). Compare the relative rotation's scaled axis, which is stable at zero, and accept either sign
+                // of the quaternion.
+                let rel = turn * want.conjugate();
+                let rel = if rel.w < 0.0 { -rel } else { rel };
+                let err = rel.to_scaled_axis().length();
+                assert!(err < 1e-5, "tick {n0}: {turn} vs {want} ({err} rad)");
                 checked += 1;
             }
         }
