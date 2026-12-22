@@ -4,16 +4,24 @@
 // calls these C entry points with raw Metal object pointers obtained through `wgpu-hal`'s `as_hal` accessors (T56):
 // the device, command queue/command buffer, and the textures of the frame. Every entry point is gated on runtime
 // availability and a nil scaler/interpolator is returned when the device does not support MetalFX, so the game keeps
-// its SDR 60 Hz path on older Apple TVs.
+// its SDR 60 Hz path on older Apple TVs. The Simulator SDK has no MetalFX framework: `__has_include` compiles the
+// bridge as unsupported no-ops there, and the device SDK weak-links MetalFX (project.yml.tmpl).
 
 #import <Metal/Metal.h>
+#if __has_include(<MetalFX/MetalFX.h>)
 #import <MetalFX/MetalFX.h>
+#define AVALANCHE_HAVE_METALFX 1
+#else
+#define AVALANCHE_HAVE_METALFX 0
+#endif
 
 typedef struct AvalancheMetalFxSupport {
     int temporal_scaler;
     int frame_interpolator;
     int metal4_fx;
 } AvalancheMetalFxSupport;
+
+#if AVALANCHE_HAVE_METALFX
 
 AvalancheMetalFxSupport avalanche_framegen_supports(void *device) {
     AvalancheMetalFxSupport out = {0, 0, 0};
@@ -214,3 +222,137 @@ void avalanche_framegen_interpolator_encode(void *interp,
         [i encodeToCommandBuffer:cb];
     }
 }
+
+#else
+
+AvalancheMetalFxSupport avalanche_framegen_supports(void *device) {
+    (void)device;
+    AvalancheMetalFxSupport out = {0, 0, 0};
+    return out;
+}
+
+void *avalanche_framegen_temporal_scaler_create(void *device,
+                                                int input_width,
+                                                int input_height,
+                                                int output_width,
+                                                int output_height,
+                                                int color_format,
+                                                int depth_format,
+                                                int motion_format) {
+    (void)device;
+    (void)input_width;
+    (void)input_height;
+    (void)output_width;
+    (void)output_height;
+    (void)color_format;
+    (void)depth_format;
+    (void)motion_format;
+    return NULL;
+}
+
+void avalanche_framegen_temporal_scaler_destroy(void *scaler) {
+    (void)scaler;
+}
+
+void avalanche_framegen_temporal_scaler_set_content(void *scaler, int width, int height) {
+    (void)scaler;
+    (void)width;
+    (void)height;
+}
+
+void avalanche_framegen_temporal_scaler_encode(void *scaler,
+                                               void *command_buffer,
+                                               void *color,
+                                               void *depth,
+                                               void *motion,
+                                               void *output,
+                                               float jitter_x,
+                                               float jitter_y,
+                                               int reset,
+                                               float motion_scale_x,
+                                               float motion_scale_y) {
+    (void)scaler;
+    (void)command_buffer;
+    (void)color;
+    (void)depth;
+    (void)motion;
+    (void)output;
+    (void)jitter_x;
+    (void)jitter_y;
+    (void)reset;
+    (void)motion_scale_x;
+    (void)motion_scale_y;
+}
+
+void *avalanche_framegen_interpolator_create(void *device,
+                                             void *scaler,
+                                             int input_width,
+                                             int input_height,
+                                             int output_width,
+                                             int output_height,
+                                             int color_format,
+                                             int output_format,
+                                             int depth_format,
+                                             int motion_format,
+                                             int ui_format,
+                                             int requires_prev_color) {
+    (void)device;
+    (void)scaler;
+    (void)input_width;
+    (void)input_height;
+    (void)output_width;
+    (void)output_height;
+    (void)color_format;
+    (void)output_format;
+    (void)depth_format;
+    (void)motion_format;
+    (void)ui_format;
+    (void)requires_prev_color;
+    return NULL;
+}
+
+void avalanche_framegen_interpolator_destroy(void *interp) {
+    (void)interp;
+}
+
+void avalanche_framegen_interpolator_encode(void *interp,
+                                            void *command_buffer,
+                                            void *color,
+                                            void *prev_color,
+                                            void *depth,
+                                            void *motion,
+                                            void *ui,
+                                            void *output,
+                                            float delta_time,
+                                            float near_plane,
+                                            float far_plane,
+                                            float fov_degrees,
+                                            float aspect,
+                                            float jitter_x,
+                                            float jitter_y,
+                                            int reset_history,
+                                            int ui_composited,
+                                            float motion_scale_x,
+                                            float motion_scale_y) {
+    (void)interp;
+    (void)command_buffer;
+    (void)color;
+    (void)prev_color;
+    (void)depth;
+    (void)motion;
+    (void)ui;
+    (void)output;
+    (void)delta_time;
+    (void)near_plane;
+    (void)far_plane;
+    (void)fov_degrees;
+    (void)aspect;
+    (void)jitter_x;
+    (void)jitter_y;
+    (void)reset_history;
+    (void)ui_composited;
+    (void)motion_scale_x;
+    (void)motion_scale_y;
+}
+
+#endif

@@ -62,6 +62,12 @@ targets:
           - "-lresolv"
           # LZFSE for the save mirrored into NSUserDefaults (apps/game/src/tvos.rs)
           - "-lcompression"
+        # MetalFX is tvOS 27.2+ (framegen.m, PR-3) and absent from the Simulator SDK: weak-link it on the device SDK
+        # only, so the app also starts on tvOS 26 and the simulator falls back to the supported-device probe.
+        "OTHER_LDFLAGS[sdk=appletvos*]":
+          - "$(inherited)"
+          - "-weak_framework"
+          - "MetalFX"
     dependencies:
       - sdk: Metal.framework
       - sdk: QuartzCore.framework
@@ -78,8 +84,6 @@ targets:
       # CoreMedia format descriptions for the HEVC PQ display criteria (hdr.m).
       - sdk: CoreMedia.framework
       - sdk: GameController.framework
-      # MetalFX temporal upscaling and frame interpolation (PR-3, framegen.m / FFI).
-      - sdk: MetalFX.framework
       # Game Center achievements: GKLocalPlayer and GKAchievement in the app shell (src/main.m).
       - sdk: GameKit.framework
       - sdk: Security.framework

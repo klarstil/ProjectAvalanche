@@ -38,7 +38,6 @@ pub(super) fn build(app: &mut App) {
             edr_encode
                 .in_set(Core2dSystems::PostProcess)
                 .after(tonemapping)
-                .after(bevy::ui_render::render_pass::ui_pass)
                 .after(crate::ui::globe::GlobeSystems)
                 .before(crate::ui::UiPassSystems),
         );

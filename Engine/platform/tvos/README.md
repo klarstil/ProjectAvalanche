@@ -184,6 +184,22 @@ The refactor's phase 5 checklist on the paired Apple TV (the simulator's memory 
 
 Status: the code and simulator-facing hooks above are implemented; the Living Room run and its before/after numbers are pending the physical device. Volumes and ImageIO downsampling remain outside this pass (they stay on the decoded/rust paths); `NSPurgeableData` awaits the measurement gate.
 
+## Shell sources, frameworks and HDR/MetalFX
+
+The app shell is `src/main.m` (scene/Game Center/iCloud/memory-warning/thermal-state observers), `src/hdr.m` (the
+main-thread `AVDisplayManager` display criterion, `UIScreen.currentEDRHeadroom` poller and display-switch observer)
+and `src/framegen.m` (the MetalFX `MTLFXFrameInterpolator` / `MTLFXTemporalScaler` bridge, tvOS 27.2+, runtime
+`supportsDevice:` gated). `xcodegen/project.yml.tmpl` links `AVKit` and `CoreMedia` beside the existing frameworks and
+weak-links `MetalFX` on the device SDK only (`OTHER_LDFLAGS[sdk=appletvos*]`); the Simulator SDK has no MetalFX
+framework, so `framegen.m` compiles as an unsupported no-op there and the app still starts on tvOS 26. `SHELL_SRC`
+compiles every `.m` file in this folder.
+
+The tvOS build enables HDR/EDR output by default when supported (`SSX_EDR=0` forces the SDR 8-bit path), exposes
+MetalFX upscaling/frame generation opt-in (`SSX_UPSCALE=metalfx|metalfx-fg`, `SSX_FRAMEGEN=1` until the device gate
+passes), reads whole-frame GPU times from Metal completion handlers (T55), and logs the thermal state
+(`SSX_THERMAL=log|govern`). The flags are documented in `docs/tvos-flags.md` and the architecture in
+`docs/tvos-porting.md` §7.12/§7.16.
+
 ## Notes
 
 - The platform-level lessons from this port (constraints, hacks and workarounds) are collected in

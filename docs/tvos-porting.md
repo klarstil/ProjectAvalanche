@@ -1110,8 +1110,10 @@ whole-frame GPU time.
   `GPUEndTime - GPUStartTime` into lock-free atomics; `perf.tsv` and the perf overlay read the drained mean (whole
   frame; per-pass splits stay 0). The benchmark report distinguishes "measured (whole-frame completion)".
 - **MetalFX (PR-3):** `Engine/platform/tvos/src/framegen.m` wraps the descriptors/scaler/interpolator (runtime
-  availability + `supportsDevice:`); `render/framegen.rs` probes support at RenderStartup and keeps the SDR 60 Hz path
-  as the fallback. `MotionVectorPrepass` is added to the level camera only when `SSX_UPSCALE=metalfx|metalfx-fg`, and
+  availability + `supportsDevice:`), weak-linked on the device SDK only (`-weak_framework MetalFX`); the Simulator SDK
+  has no MetalFX framework, so the bridge compiles as an unsupported no-op there (verified: the simulator startup log
+  reports temporal scaler false, frame interpolator false). `render/framegen.rs` probes support at RenderStartup and
+  keeps the SDR 60 Hz path as the fallback. `MotionVectorPrepass` is added to the level camera only when `SSX_UPSCALE=metalfx|metalfx-fg`, and
   the terrain/object/character prepass fragments write velocity with Bevy's `calculate_motion_vector`; frame
   generation stays opt-in (`SSX_FRAMEGEN=1`) until the device verification gate passes. The 60 Hz UI / 30 Hz render
   cached-present pacing and history resets remain device-gated work.
