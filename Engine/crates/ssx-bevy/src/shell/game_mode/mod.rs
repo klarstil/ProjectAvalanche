@@ -737,8 +737,11 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     // Project Avalanche tvOS patch: Bevy's `AppExit` ends a desktop app through winit's `ControlFlow::Exit`, which the
     // tvOS event loop ignores (`ControlFlow::Exit ignored on iOS`), so the app would keep running past its exit. End
     // the process directly instead, like `device_loss.rs` does after a lost device.
+    // After `shell_step`: the shell writes `AppExit` there, and Bevy's runner consumes it at the end of the same
+    // update (calling winit's `event_loop.exit()`, which tvOS ignores); waiting for the next update would never end
+    // the process.
     #[cfg(target_os = "tvos")]
-    app.add_systems(Update, exit_on_app_exit);
+    app.add_systems(Update, exit_on_app_exit.after(shell_step));
     app.add_systems(Startup, report_gpu);
     app.add_systems(Startup, log_startup_memory);
     crate::memory::register(&mut app);
