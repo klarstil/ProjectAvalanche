@@ -6,6 +6,8 @@ import bevy_pbr::render::{
 import package::render::lighting::game_lighting as gl;
 import package::render::objects::object_normal::{ObjectParams, SHADOW_ONLY, NEUTRAL_COV, gbuffer_normal};
 import package::render::objects::shadow_alpha::shadow_alpha_test;
+@if(MOTION_VECTOR_PREPASS)
+import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 @if(SSX_HOOK_SURFACE)
 import super::hook;
 @if(SSX_HOOK_SURFACE)
@@ -102,6 +104,8 @@ fn fragment(in: prepass_io::VertexOutput) -> prepass_io::FragmentOutput {
     _ = main_pass_kills(in);
 @else
     shadow_alpha_test(in);
+@if(MOTION_VECTOR_PREPASS)
+    out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
     return out;
 }
 @else

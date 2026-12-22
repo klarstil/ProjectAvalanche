@@ -1,0 +1,216 @@
+// Project Avalanche tvOS patch (HDR/EDR + MetalFX, PR-3 S-01).
+//
+// The MetalFX bridge (MTLFXFrameInterpolator / MTLFXTemporalScaler are tvOS 27.2+). The Rust side (`render/framegen.rs`)
+// calls these C entry points with raw Metal object pointers obtained through `wgpu-hal`'s `as_hal` accessors (T56):
+// the device, command queue/command buffer, and the textures of the frame. Every entry point is gated on runtime
+// availability and a nil scaler/interpolator is returned when the device does not support MetalFX, so the game keeps
+// its SDR 60 Hz path on older Apple TVs.
+
+#import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
+
+typedef struct AvalancheMetalFxSupport {
+    int temporal_scaler;
+    int frame_interpolator;
+    int metal4_fx;
+} AvalancheMetalFxSupport;
+
+AvalancheMetalFxSupport avalanche_framegen_supports(void *device) {
+    AvalancheMetalFxSupport out = {0, 0, 0};
+    if (device == NULL) {
+        return out;
+    }
+    id<MTLDevice> dev = (__bridge id<MTLDevice>)device;
+    if (@available(tvOS 27.2, *)) {
+        out.temporal_scaler = [MTLFXTemporalScalerDescriptor supportsDevice:dev] ? 1 : 0;
+        out.frame_interpolator = [MTLFXFrameInterpolatorDescriptor supportsDevice:dev] ? 1 : 0;
+        if (@available(tvOS 27.0, *)) {
+            out.metal4_fx = [MTLFXTemporalScalerDescriptor supportsMetal4FX:dev] &&
+                                    [MTLFXFrameInterpolatorDescriptor supportsMetal4FX:dev]
+                                ? 1
+                                : 0;
+        }
+    }
+    return out;
+}
+
+void *avalanche_framegen_temporal_scaler_create(void *device,
+                                                int input_width,
+                                                int input_height,
+                                                int output_width,
+                                                int output_height,
+                                                int color_format,
+                                                int depth_format,
+                                                int motion_format) {
+    if (device == NULL) {
+        return NULL;
+    }
+    if (@available(tvOS 27.2, *)) {
+        id<MTLDevice> dev = (__bridge id<MTLDevice>)device;
+        MTLFXTemporalScalerDescriptor *desc = [[MTLFXTemporalScalerDescriptor alloc] init];
+        desc.colorTextureFormat = (MTLPixelFormat)color_format;
+        desc.depthTextureFormat = (MTLPixelFormat)depth_format;
+        desc.motionTextureFormat = (MTLPixelFormat)motion_format;
+        desc.outputTextureFormat = (MTLPixelFormat)color_format;
+        desc.inputWidth = (NSUInteger)input_width;
+        desc.inputHeight = (NSUInteger)input_height;
+        desc.outputWidth = (NSUInteger)output_width;
+        desc.outputHeight = (NSUInteger)output_height;
+        desc.inputContentPropertiesEnabled = YES;
+        desc.inputContentMinScale = 1.0f;
+        desc.inputContentMaxScale = 1.0f;
+        id<MTLFXTemporalScaler> scaler = [desc newTemporalScalerWithDevice:dev];
+        if (scaler == nil) {
+            return NULL;
+        }
+        scaler.inputContentWidth = (NSUInteger)input_width;
+        scaler.inputContentHeight = (NSUInteger)input_height;
+        scaler.depthReversed = YES;
+        return (__bridge_retained void *)scaler;
+    }
+    return NULL;
+}
+
+void avalanche_framegen_temporal_scaler_destroy(void *scaler) {
+    if (scaler != NULL) {
+        id<MTLFXTemporalScaler> s = (__bridge_transfer id<MTLFXTemporalScaler>)scaler;
+        (void)s;
+    }
+}
+
+void avalanche_framegen_temporal_scaler_set_content(void *scaler, int width, int height) {
+    if (scaler == NULL) {
+        return;
+    }
+    if (@available(tvOS 27.2, *)) {
+        id<MTLFXTemporalScaler> s = (__bridge id<MTLFXTemporalScaler>)scaler;
+        s.inputContentWidth = (NSUInteger)width;
+        s.inputContentHeight = (NSUInteger)height;
+    }
+}
+
+void avalanche_framegen_temporal_scaler_encode(void *scaler,
+                                               void *command_buffer,
+                                               void *color,
+                                               void *depth,
+                                               void *motion,
+                                               void *output,
+                                               float jitter_x,
+                                               float jitter_y,
+                                               int reset,
+                                               float motion_scale_x,
+                                               float motion_scale_y) {
+    if (scaler == NULL || command_buffer == NULL) {
+        return;
+    }
+    if (@available(tvOS 27.2, *)) {
+        id<MTLFXTemporalScaler> s = (__bridge id<MTLFXTemporalScaler>)scaler;
+        id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)command_buffer;
+        s.colorTexture = (__bridge id<MTLTexture>)color;
+        s.depthTexture = (__bridge id<MTLTexture>)depth;
+        s.motionTexture = (__bridge id<MTLTexture>)motion;
+        s.outputTexture = (__bridge id<MTLTexture>)output;
+        s.jitterOffsetX = jitter_x;
+        s.jitterOffsetY = jitter_y;
+        s.motionVectorScaleX = motion_scale_x;
+        s.motionVectorScaleY = motion_scale_y;
+        s.reset = reset != 0 ? YES : NO;
+        s.depthReversed = YES;
+        [s encodeToCommandBuffer:cb];
+    }
+}
+
+void *avalanche_framegen_interpolator_create(void *device,
+                                             void *scaler,
+                                             int input_width,
+                                             int input_height,
+                                             int output_width,
+                                             int output_height,
+                                             int color_format,
+                                             int output_format,
+                                             int depth_format,
+                                             int motion_format,
+                                             int ui_format,
+                                             int requires_prev_color) {
+    if (device == NULL) {
+        return NULL;
+    }
+    if (@available(tvOS 27.2, *)) {
+        id<MTLDevice> dev = (__bridge id<MTLDevice>)device;
+        MTLFXFrameInterpolatorDescriptor *desc = [[MTLFXFrameInterpolatorDescriptor alloc] init];
+        desc.colorTextureFormat = (MTLPixelFormat)color_format;
+        desc.outputTextureFormat = (MTLPixelFormat)output_format;
+        desc.depthTextureFormat = (MTLPixelFormat)depth_format;
+        desc.motionTextureFormat = (MTLPixelFormat)motion_format;
+        [desc setUITextureFormat:(MTLPixelFormat)ui_format];
+        desc.inputWidth = (NSUInteger)input_width;
+        desc.inputHeight = (NSUInteger)input_height;
+        desc.outputWidth = (NSUInteger)output_width;
+        desc.outputHeight = (NSUInteger)output_height;
+        desc.requiresPrevColorTexture = requires_prev_color != 0 ? YES : NO;
+        if (scaler != NULL) {
+            desc.scaler = (__bridge id<MTLFXFrameInterpolatableScaler>)scaler;
+        }
+        id<MTLFXFrameInterpolator> interp = [desc newFrameInterpolatorWithDevice:dev];
+        if (interp == nil) {
+            return NULL;
+        }
+        interp.depthReversed = YES;
+        return (__bridge_retained void *)interp;
+    }
+    return NULL;
+}
+
+void avalanche_framegen_interpolator_destroy(void *interp) {
+    if (interp != NULL) {
+        id<MTLFXFrameInterpolator> i = (__bridge_transfer id<MTLFXFrameInterpolator>)interp;
+        (void)i;
+    }
+}
+
+void avalanche_framegen_interpolator_encode(void *interp,
+                                            void *command_buffer,
+                                            void *color,
+                                            void *prev_color,
+                                            void *depth,
+                                            void *motion,
+                                            void *ui,
+                                            void *output,
+                                            float delta_time,
+                                            float near_plane,
+                                            float far_plane,
+                                            float fov_degrees,
+                                            float aspect,
+                                            float jitter_x,
+                                            float jitter_y,
+                                            int reset_history,
+                                            int ui_composited,
+                                            float motion_scale_x,
+                                            float motion_scale_y) {
+    if (interp == NULL || command_buffer == NULL) {
+        return;
+    }
+    if (@available(tvOS 27.2, *)) {
+        id<MTLFXFrameInterpolator> i = (__bridge id<MTLFXFrameInterpolator>)interp;
+        id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)command_buffer;
+        i.colorTexture = (__bridge id<MTLTexture>)color;
+        i.prevColorTexture = prev_color != NULL ? (__bridge id<MTLTexture>)prev_color : nil;
+        i.depthTexture = (__bridge id<MTLTexture>)depth;
+        i.motionTexture = (__bridge id<MTLTexture>)motion;
+        [i setUITexture:(ui != NULL ? (__bridge id<MTLTexture>)ui : nil)];
+        i.outputTexture = (__bridge id<MTLTexture>)output;
+        i.deltaTime = delta_time;
+        i.nearPlane = near_plane;
+        i.farPlane = far_plane;
+        i.fieldOfView = fov_degrees;
+        i.aspectRatio = aspect;
+        i.jitterOffsetX = jitter_x;
+        i.jitterOffsetY = jitter_y;
+        i.motionVectorScaleX = motion_scale_x;
+        i.motionVectorScaleY = motion_scale_y;
+        i.shouldResetHistory = reset_history != 0 ? YES : NO;
+        [i setIsUITextureComposited:(ui_composited != 0 ? YES : NO)];
+        i.depthReversed = YES;
+        [i encodeToCommandBuffer:cb];
+    }
+}

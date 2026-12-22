@@ -2,6 +2,8 @@ import bevy_pbr::prepass::io as prepass_io;
 import bevy_pbr::render::pbr_bindings;
 import package::render::lighting::game_lighting as gl;
 import package::render::objects::shadow_alpha::shadow_alpha_test;
+@if(MOTION_VECTOR_PREPASS)
+import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 import package::rider::character_normal::{
     params, normal_map, character_sampler, ps5_alpha, ps5_normal, holo_on, holo_nz, holo_kill,
 };
@@ -82,6 +84,8 @@ fn fragment(in: prepass_io::VertexOutput) -> prepass_io::FragmentOutput {
     out.normal = vec4(gbuffer(in) * 0.5 + vec3(0.5), 1.0);
 @else
     shadow_alpha_test(in);
+@if(MOTION_VECTOR_PREPASS)
+    out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
     return out;
 }
 @else

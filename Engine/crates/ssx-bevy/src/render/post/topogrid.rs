@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use bevy::asset::RenderAssetUsages;
-use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
+use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::image::ImageSampler;
 use bevy::prelude::{
     Add, App, Assets, Commands, Entity, Handle, Has, Image, Mat4, On, Query, Res, Resource, Update, Vec3, Vec4, With,
@@ -166,15 +166,22 @@ fn depth_prepass(add: On<Add<GamePostCamera>>, mut commands: Commands) {
 // drew its gbuffer pass (8-bit RT, view-space normal) every frame.
 fn follow_gbuffer(
     level: Option<Res<TopogridLevel>>,
-    cameras: Query<(Entity, Has<NormalPrepass>), With<GamePostCamera>>,
+    mode: Option<Res<crate::render::post::UpscaleMode>>,
+    cameras: Query<(Entity, Has<NormalPrepass>, Has<MotionVectorPrepass>), With<GamePostCamera>>,
     mut commands: Commands,
 ) {
     let wanted = level.is_some_and(|l| l.gbuffer);
-    for (camera, has) in &cameras {
+    let motion = mode.is_some_and(|m| m.is_metalfx());
+    for (camera, has, has_motion) in &cameras {
         if wanted && !has {
             commands.entity(camera).insert(NormalPrepass);
         } else if !wanted && has {
             commands.entity(camera).remove::<NormalPrepass>();
+        }
+        if motion && !has_motion {
+            commands.entity(camera).insert(MotionVectorPrepass);
+        } else if !motion && has_motion {
+            commands.entity(camera).remove::<MotionVectorPrepass>();
         }
     }
 }

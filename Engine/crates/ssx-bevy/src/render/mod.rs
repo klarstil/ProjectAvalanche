@@ -5,6 +5,7 @@ pub mod buffers;
 pub mod debug_views;
 pub mod device_poll;
 pub mod edr;
+pub mod framegen;
 pub mod fx_states;
 pub mod gbuffer;
 pub mod geotags;

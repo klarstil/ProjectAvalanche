@@ -371,7 +371,6 @@ pub fn module_model(path: &str, kind: Kind, mut flags: BTreeSet<String>) -> Modu
             "NORMAL_PREPASS_OR_DEFERRED_PREPASS",
             "MOTION_VECTOR_PREPASS_OR_DEFERRED_PREPASS",
             "PREPASS_FRAGMENT",
-            "MOTION_VECTOR_PREPASS",
             "UNCLIPPED_DEPTH_ORTHO_EMULATION",
         ] {
             flags.remove(derived);
@@ -402,6 +401,11 @@ pub fn combination(module: &Module, binding_arrays: bool, bits: u64, compressed:
         }
         if normal {
             on.insert("NORMAL_PREPASS_OR_DEFERRED_PREPASS");
+        }
+        if on.contains("MOTION_VECTOR_PREPASS") {
+            on.insert("MOTION_VECTOR_PREPASS_OR_DEFERRED_PREPASS");
+        }
+        if normal || on.contains("MOTION_VECTOR_PREPASS") || on.contains("UNCLIPPED_DEPTH_ORTHO_EMULATION") {
             on.insert("PREPASS_FRAGMENT");
         }
     }

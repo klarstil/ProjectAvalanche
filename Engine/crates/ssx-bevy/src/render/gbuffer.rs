@@ -8,7 +8,10 @@ fn has(defs: &[ShaderDefVal], name: &str) -> bool {
 
 pub fn is_normal_prepass(descriptor: &RenderPipelineDescriptor) -> bool {
     has(&descriptor.vertex.shader_defs, "PREPASS_PIPELINE")
-        && descriptor.fragment.as_ref().is_some_and(|f| has(&f.shader_defs, "NORMAL_PREPASS"))
+        && descriptor
+            .fragment
+            .as_ref()
+            .is_some_and(|f| has(&f.shader_defs, "NORMAL_PREPASS") || has(&f.shader_defs, "MOTION_VECTOR_PREPASS"))
 }
 
 pub fn specialize_main_pass(descriptor: &mut RenderPipelineDescriptor) {
@@ -26,7 +29,11 @@ pub fn specialize_main_pass(descriptor: &mut RenderPipelineDescriptor) {
 
 pub fn is_depth_prepass(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKey) -> bool {
     has(&descriptor.vertex.shader_defs, "PREPASS_PIPELINE")
-        && !mesh_key.intersects(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO | MeshPipelineKey::NORMAL_PREPASS)
+        && !mesh_key.intersects(
+            MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO
+                | MeshPipelineKey::NORMAL_PREPASS
+                | MeshPipelineKey::MOTION_VECTOR_PREPASS,
+        )
 }
 
 pub fn depth_prepass_writes(descriptor: &mut RenderPipelineDescriptor, writes: bool) {

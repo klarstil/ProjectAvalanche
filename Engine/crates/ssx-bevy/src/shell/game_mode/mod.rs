@@ -705,6 +705,9 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
         crate::render::uploads::LevelUploadsPlugin,
     ));
     app.add_plugins(crate::render::optimize::MetalOptimizePlugin);
+    app.add_plugins(crate::render::framegen::FrameGenPlugin {
+        fixed_clock: a.record.as_ref().is_some_and(|r| r.fixed_clock()),
+    });
     // Project Avalanche tvOS patch: the app ticks at 60 Hz and the display paces the presents (FIFO,
     // `docs/tvos-flags.md`); `bevy_framepace` is not built for tvOS and `pace.rs` drops the winit cap wait
     // while the present mode waits for refresh.

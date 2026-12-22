@@ -1,5 +1,7 @@
 import bevy_pbr::prepass::io as prepass_io;
 import package::render::terrain::terrain_gbuffer::{inputs, gbuffer};
+@if(MOTION_VECTOR_PREPASS)
+import bevy_pbr::render::pbr_prepass_functions::calculate_motion_vector;
 @if(SSX_HOOK_SURFACE)
 import super::hook;
 @if(SSX_HOOK_SURFACE)
@@ -42,6 +44,8 @@ fn fragment(in: prepass_io::VertexOutput) -> prepass_io::FragmentOutput {
 }
     out.normal = vec4(n * 0.5 + vec3(0.5), 1.0);
 }
+@if(MOTION_VECTOR_PREPASS)
+    out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
     return out;
 }
 @else
