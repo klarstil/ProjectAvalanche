@@ -24,6 +24,7 @@ pub mod snow_tracks;
 pub mod surface_guard;
 pub mod swap_chain;
 pub mod terrain;
+pub mod thermal;
 #[cfg(test)]
 mod texture_slots_tests;
 pub mod uploads;

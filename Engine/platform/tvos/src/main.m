@@ -32,7 +32,12 @@
 extern void avalanche_tvos_main(void);
 extern void avalanche_tvos_memory_warning(void);
 extern void avalanche_tvos_hdr_start(void);
+extern void avalanche_tvos_thermal_state_changed(int state);
 
+/// Project Avalanche patch (thermal governor): the process's thermal state (0 nominal, 1 fair, 2 serious, 3 critical).
+int avalanche_tvos_thermal_state(void) {
+    return (int)[NSProcessInfo processInfo].thermalState;
+}
 
 // MARK: - Capability flags from the generated Info.plist
 
@@ -291,6 +296,19 @@ int main(int argc, char *argv[]) {
                     usingBlock:^(NSNotification *note) {
                         (void)note;
                         avalanche_tvos_memory_warning();
+                    }];
+        // Project Avalanche patch (thermal governor): access thermalState before registering (Apple's requirement), then
+        // forward every change to Rust (`ssx_bevy::thermal`).
+        (void)[NSProcessInfo processInfo].thermalState;
+        avalanche_tvos_thermal_state_changed(avalanche_tvos_thermal_state());
+        static id thermalObserver = nil;
+        thermalObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSProcessInfoThermalStateDidChangeNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+                        (void)note;
+                        avalanche_tvos_thermal_state_changed(avalanche_tvos_thermal_state());
                     }];
         avalanche_tvos_hdr_start();
         avalanche_tvos_main();

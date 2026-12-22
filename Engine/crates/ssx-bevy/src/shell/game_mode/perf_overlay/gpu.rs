@@ -215,6 +215,7 @@ fn completion_gpu_time(shared: Res<Shared>, queue: Res<RenderQueue>, timer: Opti
         let ns = ns as f64;
         if ns.is_finite() && ns < MAX_FRAME_NS {
             shared.0.add(ns as u64);
+            crate::render::thermal::note_gpu_ms((ns * 1e-6) as f32);
         }
     }
 }

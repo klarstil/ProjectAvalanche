@@ -235,6 +235,7 @@ fn completion_gpu_time(
     let ns = unsafe { queue.as_hal::<wgpu::hal::api::Metal>().and_then(|q| q.take_gpu_time_ns()) };
     let Some(ns) = ns else { return };
     let value = GpuFrame { frame: ns as f32 * 1e-6, ..Default::default() };
+    crate::render::thermal::note_gpu_ms(value.frame);
     times.lock().gpu.push(Tagged { frame: render_frame(frame), value });
 }
 

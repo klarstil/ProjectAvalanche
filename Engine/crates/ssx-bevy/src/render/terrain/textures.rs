@@ -132,6 +132,11 @@ fn select_target(formats: bevy::image::CompressedImageFormats) -> CompressedTarg
     if compressed_env_disabled() {
         return CompressedTarget::None;
     }
+    // Project Avalanche patch (PR-5): tvOS honours the prebaked ASTC_LDR cache by default even when the adapter also
+    // reports BC; `SSX_TEXTURE_FORMAT=bc` (above) stays the escape hatch.
+    if cfg!(target_os = "tvos") && astc {
+        return CompressedTarget::Astc;
+    }
     if bc {
         CompressedTarget::Bc
     } else if astc {

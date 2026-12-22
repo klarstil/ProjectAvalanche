@@ -105,6 +105,17 @@ unsafe extern "C" {
     fn avalanche_tvos_game_center_report(identifiers: *const *const c_char, count: usize);
     fn avalanche_tvos_icloud_enabled() -> i32;
     fn avalanche_tvos_request_hdr_display();
+    fn avalanche_tvos_thermal_state() -> i32;
+}
+
+/// Project Avalanche patch (thermal governor): the app shell's `NSProcessInfoThermalStateDidChangeNotification` observer
+/// (`main.m`) forwards the state here.
+///
+/// # Safety
+/// Called from the main thread at any time; writes only an atomic.
+#[unsafe(no_mangle)]
+pub extern "C" fn avalanche_tvos_thermal_state_changed(state: i32) {
+    ssx_bevy::thermal::note_thermal_state(state.clamp(0, 3) as u8);
 }
 
 /// Project Avalanche patch T56: the tvOS shell's main-thread headroom poller (`hdr.m`) forwards
@@ -132,6 +143,7 @@ fn run_from_bundle() -> Result<()> {
     if ssx_bevy::edr::enabled() {
         unsafe { avalanche_tvos_request_hdr_display() };
     }
+    ssx_bevy::thermal::note_thermal_state(unsafe { avalanche_tvos_thermal_state().clamp(0, 3) as u8 });
     let resources = resources()?;
     let home = caches()?.join("ProjectAvalanche");
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;

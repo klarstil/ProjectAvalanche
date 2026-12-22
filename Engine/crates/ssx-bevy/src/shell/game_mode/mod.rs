@@ -705,6 +705,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
         crate::render::uploads::LevelUploadsPlugin,
     ));
     app.add_plugins(crate::render::optimize::MetalOptimizePlugin);
+    app.add_plugins(crate::render::thermal::ThermalPlugin);
     app.add_plugins(crate::render::framegen::FrameGenPlugin {
         fixed_clock: a.record.as_ref().is_some_and(|r| r.fixed_clock()),
     });

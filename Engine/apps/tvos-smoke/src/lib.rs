@@ -32,13 +32,16 @@ extern "C" fn avalanche_tvos_memory_warning() {
     eprintln!("smoke: memory warning");
 }
 
-// Project Avalanche tvOS patch (HDR/EDR bridge): the shared shell (`hdr.m`) calls these; the smoke app has no game
-// shell, so they are no-ops.
+// Project Avalanche tvOS patch (HDR/EDR and thermal bridge): the shared shell (`hdr.m`, `main.m`) calls these; the
+// smoke app has no game shell, so they are no-ops.
 #[unsafe(no_mangle)]
 extern "C" fn avalanche_tvos_set_edr_headroom(_headroom: f32) {}
 
 #[unsafe(no_mangle)]
 extern "C" fn avalanche_tvos_set_display_switching(_switching: i32) {}
+
+#[unsafe(no_mangle)]
+extern "C" fn avalanche_tvos_thermal_state_changed(_state: i32) {}
 
 /// Report the GPU adapter name and BC texture support.
 fn report_gpu(
