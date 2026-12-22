@@ -121,6 +121,61 @@ mod platform {
     }
 }
 
+/// One On-Demand Resources pack: a tag set and the relative directory its inner source reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OdrPack {
+    pub name: String,
+    pub tags: Vec<String>,
+    pub dir: String,
+    pub priority: i32,
+}
+
+/// The staged ODR index (`GameData/Odr/index.tsv`): one pack per line, tab-separated
+/// `name<TAB>tag,tag<TAB>dir<TAB>priority`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OdrIndex {
+    pub packs: Vec<OdrPack>,
+}
+
+impl OdrIndex {
+    /// Parse an ODR index; blank lines and lines starting with `#` are ignored.
+    pub fn parse(text: &str) -> Result<OdrIndex, String> {
+        let mut packs = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            let [name, tags, dir, priority] = cols.as_slice() else {
+                return Err(format!("line {}: expected 4 tab-separated columns, got {}", n + 1, cols.len()));
+            };
+            let tags: Vec<String> =
+                tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+            if name.is_empty() || tags.is_empty() || dir.is_empty() {
+                return Err(format!("line {}: a pack needs a name, tags and a directory", n + 1));
+            }
+            let priority = priority.trim().parse::<i32>().map_err(|e| format!("line {}: priority: {e}", n + 1))?;
+            packs.push(OdrPack { name: name.to_string(), tags, dir: dir.to_string(), priority });
+        }
+        Ok(OdrIndex { packs })
+    }
+
+    /// Serialize back to the tab-separated index form.
+    pub fn serialize(&self) -> String {
+        let mut out = String::new();
+        for p in &self.packs {
+            out.push_str(&format!("{}\t{}\t{}\t{}\n", p.name, p.tags.join(","), p.dir, p.priority));
+        }
+        out
+    }
+
+    pub fn load(path: &Path) -> Result<OdrIndex, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        OdrIndex::parse(&text)
+    }
+}
+
 /// A content [`Source`] backed by an ODR pack.
 ///
 /// Retains the `NSBundleResourceRequest` guard (released on drop) and forwards every [`Source`]
@@ -283,6 +338,26 @@ impl Source for OdrSource {
 mod tests {
     use super::*;
     use crate::registry::MemorySource;
+
+    #[test]
+    fn an_odr_index_round_trips_and_rejects_malformed_lines() {
+        let index = OdrIndex {
+            packs: vec![
+                OdrPack {
+                    name: "fe".into(),
+                    tags: vec!["fe-pack".into(), "boot".into()],
+                    dir: "fe".into(),
+                    priority: 5,
+                },
+                OdrPack { name: "movies".into(), tags: vec!["movies".into()], dir: "movies".into(), priority: 0 },
+            ],
+        };
+        let text = index.serialize();
+        assert_eq!(OdrIndex::parse(&text).unwrap(), index);
+        assert_eq!(OdrIndex::parse("# comment\n\n").unwrap().packs.len(), 0);
+        assert!(OdrIndex::parse("a\tb\tc").is_err());
+        assert!(OdrIndex::parse("a\tb\tc\tnotanint").is_err());
+    }
 
     #[test]
     fn an_odr_source_forwards_to_its_inner_source() {

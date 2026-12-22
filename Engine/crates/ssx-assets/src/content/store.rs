@@ -8,6 +8,7 @@ use ssx_content::texture::{
     BlockChain, BlockFormat, CompressedTarget, Found, GpuFormat, Sampling, Shape, Texture, TextureKind, Want, resolve,
     resolve_in,
 };
+use ssx_content::odr::{OdrIndex, OdrPack, OdrSource};
 use ssx_content::{Asset, ContentId, Kind, Layer, LoadError, PackageSource, Registry, Source};
 
 use super::dlc::DlcSet;
@@ -54,6 +55,7 @@ pub struct GameContent {
     dlc_set: RwLock<Option<Arc<DlcSet>>>,
     tu_sources: Mutex<Vec<String>>,
     tu_set: RwLock<Option<Arc<TuSet>>>,
+    odr_sources: Mutex<Vec<String>>,
     pub(super) run_time: super::runtime::Mounted,
     pub(super) scripts: super::script_overrides::ScriptStops,
     pub(super) recipes: super::recipes::RecipeState,
@@ -200,6 +202,7 @@ impl GameContent {
             dlc_set: RwLock::new(None),
             tu_sources: Mutex::new(Vec::new()),
             tu_set: RwLock::new(None),
+            odr_sources: Mutex::new(Vec::new()),
             run_time: Default::default(),
             scripts: Default::default(),
             recipes: Default::default(),
@@ -603,6 +606,64 @@ impl GameContent {
         self.tu_set.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
+    /// Mount On-Demand Resources packs from a staged index (`GameData/Odr/index.tsv`). On tvOS each
+    /// pack's tags are requested through `NSBundleResourceRequest`; the pack is released when
+    /// [`Self::unmount_odr`] runs or the content is dropped. Off tvOS the pack directory is read directly
+    /// (a dev fallback).
+    pub fn mount_odr(&self, index_path: &Path) -> OdrMountReport {
+        let mut notes = Vec::new();
+        let index = match OdrIndex::load(index_path) {
+            Ok(i) => i,
+            Err(e) => return OdrMountReport { mounted: 0, notes: vec![e] },
+        };
+        let base = index_path.parent().unwrap_or_else(|| Path::new("."));
+        let mut registry = self.registry.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for name in std::mem::take(&mut *self.odr_sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+            registry.unmount_named(Layer::Base, &name);
+        }
+        let mut mounted = 0;
+        for pack in index.packs {
+            let name = format!("odr/{}", pack.name);
+            let tags: Vec<&str> = pack.tags.iter().map(String::as_str).collect();
+            let source = if cfg!(target_os = "tvos") {
+                match OdrSource::request(&name, &tags, |root| Self::odr_inner(root, &pack)) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        notes.push(format!("odr {}: {e}", pack.name));
+                        continue;
+                    }
+                }
+            } else {
+                match Self::odr_inner(base, &pack) {
+                    Ok(inner) => OdrSource::from_root(&name, &tags, inner),
+                    Err(e) => {
+                        notes.push(e);
+                        continue;
+                    }
+                }
+            };
+            registry.mount(Layer::Base, pack.priority, Box::new(source));
+            self.odr_sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(name);
+            mounted += 1;
+        }
+        OdrMountReport { mounted, notes }
+    }
+
+    /// Unmount every ODR pack, dropping its `OdrSource` (and so its `NSBundleResourceRequest`).
+    pub fn unmount_odr(&self) {
+        let mut registry = self.registry.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for name in std::mem::take(&mut *self.odr_sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+            registry.unmount_named(Layer::Base, &name);
+        }
+    }
+
+    fn odr_inner(root: &Path, pack: &OdrPack) -> Result<Box<dyn Source>, String> {
+        let dir = root.join(&pack.dir);
+        let disc = DiscTextures::index(&dir).map_err(|e| format!("odr {} at {}: {e:#}", pack.name, dir.display()))?;
+        let named = Named { name: format!("odr/{}", pack.name), inner: Arc::new(Disc(Arc::new(disc))) };
+        Ok(Box::new(named))
+    }
+
     fn dlc_sources_into(&self, registry: &mut Registry, set: &DlcSet) -> (Vec<DlcMounted>, Vec<String>) {
         let mut mounted = Vec::new();
         let mut notes = set.line_strings();
@@ -924,6 +985,12 @@ impl DlcMountReport {
     pub fn lines(&self) -> Vec<ssx_core::text::Text> {
         self.notes.iter().cloned().map(ssx_core::text::Text::from).collect()
     }
+}
+
+/// Result of mounting ODR packs: how many were mounted and any failure/notice lines.
+pub struct OdrMountReport {
+    pub mounted: usize,
+    pub notes: Vec<String>,
 }
 
 struct Disc(Arc<DiscTextures>);
