@@ -17,6 +17,14 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 | `SSX_PRESENT_MIN_MS` | positive number (ms), e.g. `16.67` | unset (off) | Bridges to `WGPU_METAL_MIN_FRAME_DURATION_MS`; paces presentation with `presentDrawable:afterMinimumDuration:` (patched `wgpu-hal` T52). |
 | `SSX_GPU_OPTIMIZED_CONTENTS` | `0`, `false`, `off`, `no` (case-insensitive) | unset (allow) | Bridges to `WGPU_METAL_ALLOW_GPU_OPTIMIZED_CONTENTS=0`; Metal sets `allowGPUOptimizedContents = false` on textures (patched `wgpu-hal` T53). |
 | `SSX_OPTIMIZE_GPU_TEXTURES` | `0`, `false`, `off`, `no` (case-insensitive) | unset (on) | Registers the render-world system (`MetalOptimizePlugin`) that encodes a one-shot `MTLBlitCommandEncoder.optimizeContentsForGPUAccess:` for each newly prepared `GpuImage` (patched `wgpu-hal` T54). |
+| `SSX_EDR` | `0`, `off`, `false` (case-insensitive) disables; anything else enables | on (tvOS) | tvOS HDR/EDR output: `Rgba16Float` swapchain with the extended-linear Display P3 color space (falling back to extended-linear sRGB), the EDR display mapper (`edr.wesl`) and the isolated linear UI texture. `0` forces the SDR/8-bit path. |
+| `SSX_EDR_PAPER_WHITE` | positive number (default `1.15`) | `1.15` | The SDR white level of the EDR display mapper (SDR content sits at `paper_white` linear; highlights use headroom above it). |
+| `SSX_EDR_KNEE` | `0.05`–`0.95` (default `0.80`) | `0.80` | Where the EDR highlight shoulder starts. |
+| `SSX_HDR_UI` | `0`, `off`, `false` disables; anything else enables | on (when EDR is on) | Isolated linear-premultiplied `Rgba16Float` UI texture composited over the linear scene; `0` keeps the legacy `Rgba8Unorm` UI path. |
+| `SSX_UPSCALE` | `off`, `fsr`, `metalfx`, `metalfx-fg` | `off` | The single low-resolution upscaler: `fsr` (FSR 1 EASU/RCAS; disabled under EDR), `metalfx` (MetalFX temporal scaler), `metalfx-fg` (temporal scaler + frame interpolator). FSR and MetalFX are never scheduled together. |
+| `SSX_FRAMEGEN` | `0`, `off`, `false`; `1`, `on`, `true`; `auto` (default) | `auto` (off until the PR-3 device gate passes) | MetalFX frame generation opt-in; also disabled on a fixed clock (`--record`/benchmark/screenshots). |
+| `SSX_FRAMEGEN_RENDER_HEIGHT` | lines `540`–`2160` (default `1080`) | `1080` | The internal render height fed to the temporal scaler/frame interpolator. |
+| `SSX_THERMAL` | `off`, `log` (default), `govern` | `log` | Thermal governor: `log` logs `NSProcessInfo.thermalState`/GPU transitions, `govern` sheds render resolution (1080 → 900 → 810) when hot or GPU > 14.5 ms, `off` disables. |
 | `SSX_ODR` | `off`, `0`, `false` (case-sensitive) | unset (auto) | Skips passing `--odr-index` to the game on tvOS, so a staged `GameData/Odr/index.tsv` is not requested. |
 | `SSX_GAME_CENTER` | `off`, `0`, `false` (case-sensitive) | unset (on when the app carries the Game Center entitlement) | Skips `GKLocalPlayer` authentication and achievement reporting in the app shell (`src/main.m`). |
 | `SSX_ICLOUD` | `off`, `0`, `false` (case-sensitive) | unset (on when the app carries the iCloud key-value entitlement) | Skips the `NSUbiquitousKeyValueStore` merge/push; the local `NSUserDefaults` save mirror stays on. |
@@ -24,6 +32,35 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 | `SSX_MEMORY_WATERMARK_MB` | positive MiB, e.g. `128` | `128` | Headroom (`limit_bytes_remaining`) that triggers the proactive reclaim/tighten path once per crossing (re-arms after recovery). |
 | `SSX_GPU_WATERMARK_MB` | positive MiB, e.g. `1200` | `1200` | Graphics ledger footprint (`ledger_tag_graphics_footprint`) that triggers the same proactive reclaim. |
 | `SSX_TEST_WATERMARK` | `1`, `on`, `true`, `yes` | unset (off) | Forces the proactive watermark reclaim once (for the Simulator, where `limit_bytes_remaining` reports no limit). |
+
+### EDR, MetalFX frame generation, thermal and pacing (tvOS)
+
+- **Display pacing.** On tvOS `bevy_framepace` is no longer built in and `SSX_FPS_CAP` is gone: the app ticks at
+  60 Hz and `PresentMode::Fifo` is the sole pacer (`Display`'s `SSX_PRESENT_MODE` override still works). `FramePace`
+  drops its winit wait while the window's present mode waits for refresh, and logs `the tvOS display paces the
+  presents (FIFO); the frame cap's wait is dropped` if a cap was set. `SSX_PRESENT_MIN_MS` remains the opt-in
+  `presentDrawable:afterMinimumDuration:` cadence (`T52`).
+- **EDR/HDR.** With `SSX_EDR` on (the default on tvOS), `bevy_render` chooses an `Rgba16Float` surface with the
+  extended-linear Display P3 color space (or extended-linear sRGB when P3 is unavailable); `wgpu-hal` T56 maps
+  `ExtendedDisplayP3` to `kCGColorSpaceExtendedLinearDisplayP3` and sets `CALayer.preferredDynamicRange`; the main-thread
+  shell (`Engine/platform/tvos/src/hdr.m`) asks `AVDisplayManager` for a 3840×2160 HEVC PQ BT.2020 60 Hz display
+  criterion and polls `UIScreen.currentEDRHeadroom`/`isDisplayModeSwitchInProgress` into lock-free atomics. The 3-D post
+  chain renders the code-space SSX look unchanged and adds the EDR shoulder from the pre-Hable scene
+  (`render/post/edr.wesl`); the isolated linear UI texture (`SSX_HDR_UI`) and the 2-D `edr_encode` pass composite in
+  linear Display P3. `SSX_EDR=0` forces the SDR 8-bit path.
+- **GPU timing (T55).** Metal has no `TIMESTAMP_QUERY_INSIDE_ENCODERS`, so `wgpu-hal` T55 reads
+  `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` in a completion handler. The perf table's `gpu_frame`/`gpu_p95` and the
+  overlay's `Detailed` GPU number are whole-frame completion times (`views`/`cull`/`shadow`/`main`/`post` stay 0), and
+  the benchmark report says "measured (whole-frame completion)". `WGPU_METAL_GPU_TIMING=0` turns the handlers off.
+- **Upscaling / frame generation.** `SSX_UPSCALE` selects exactly one path (`off`, `fsr`, `metalfx`, `metalfx-fg`);
+  FSR is disabled under EDR, and `SSX_FRAMEGEN=1` opts into the MetalFX frame interpolator once the device gate has
+  passed (it stays off on a fixed clock). The MetalFX bridge is `Engine/platform/tvos/src/framegen.m` (tvOS 27.2+,
+  runtime `supportsDevice:` check; the startup log names the supported scalers).
+- **Textures.** tvOS now defaults to the prebaked **ASTC_LDR** cache (`SSX_TEXTURE_FORMAT=bc` is the escape hatch);
+  `SSX_TEXTURE_FORMAT=astc|rgba` still overrides.
+- **Thermals.** `Engine/platform/tvos/src/main.m` observes `NSProcessInfoThermalStateDidChangeNotification`;
+  `SSX_THERMAL=log` (default) logs state/GPU/headroom changes, `govern` sheds render height 1080 → 900 → 810 when the
+  thermal state is `Serious`/`Critical` or the rolling GPU completion time exceeds 14.5 ms.
 
 ### `SSX_PRESENT_MIN_MS`
 
@@ -129,13 +166,14 @@ for you; an explicit `WGPU_METAL_*` in the environment takes precedence over the
 |---|---|---|---|
 | `WGPU_METAL_MIN_FRAME_DURATION_MS` | positive number (ms) | unset (stock `presentDrawable:`) | Minimum presentation interval for `presentDrawable:afterMinimumDuration:` (T52). |
 | `WGPU_METAL_ALLOW_GPU_OPTIMIZED_CONTENTS` | `0`, `false`, `off`, `no` (case-insensitive) disables; anything else allows | allow (`true`) | Sets `MTLTextureDescriptor.allowGPUOptimizedContents` (T53). |
+| `WGPU_METAL_GPU_TIMING` | `0`, `false`, `off`, `no` disables; anything else enables | on | Completion-handler `GPUStartTime`/`GPUEndTime` timing (T55). |
 
 ---
 
 ## Related existing switches
 
 Not added here, but nearby and often used alongside: `SSX_PRESENT_MODE`
-(`fifo`/`mailbox`/`immediate`), `SSX_FRAME_LATENCY` (`1`–`3`),
-`SSX_FPS_CAP` (tvOS frame limiter), `SSX_TEXTURE_FORMAT` (`bc`/`astc`/`rgba`),
-`SSX_TEXTURE_CAP`, `SSX_ASTC_*_BLOCK`, `SSX_DLC`/`SSX_TU`. See
+(`fifo`/`mailbox`/`immediate`), `SSX_FRAME_LATENCY` (`1`–`3`), `SSX_TEXTURE_FORMAT` (`bc`/`astc`/`rgba`;
+tvOS defaults to the prebaked ASTC_LDR cache since PR-5), `SSX_TEXTURE_CAP`, `SSX_ASTC_*_BLOCK`,
+`SSX_DLC`/`SSX_TU`. `SSX_FPS_CAP` was removed with `bevy_framepace` (FIFO is the tvOS pacer). See
 `Engine/platform/tvos/README.md` and `docs/tvos-porting.md` §7.

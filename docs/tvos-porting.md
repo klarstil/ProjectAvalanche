@@ -1011,11 +1011,13 @@ override.
 paces nothing. This port free-ran at 47–71 fps in the Simulator until it was replaced with a fixed cap (60, or
 120 on newer hardware, with an override).
 
-**Workaround.** Use an explicit frame cap (or a platform refresh-rate source such as
-`UIScreen.maximumFramesPerSecond`), not a monitor query. For deterministic delivery under load, present with a
-minimum frame interval (`presentDrawable:afterMinimumDuration:` — this port exposes it through
+**Workaround.** Use FIFO as the sole pacer: the frame limiter's winit wait is dropped on tvOS while the present mode
+waits for refresh (`pace.rs`), and `bevy_framepace` is no longer built in. For deterministic delivery under load,
+present with a minimum frame interval (`presentDrawable:afterMinimumDuration:` — this port exposes it through
 `SSX_PRESENT_MIN_MS`, see `docs/tvos-flags.md`), and keep vsync on (the drawable's display-sync flag is enabled
-for FIFO present modes).
+for FIFO present modes). GPU time comes from `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` completion handlers
+(`wgpu-hal` T55, whole-frame; Metal has no timestamp queries inside encoders) and appears in `perf.tsv` and the
+overlay's `Detailed` view.
 
 **Rule.** Never derive pacing from a display API that does not exist on the target.
 
@@ -1084,6 +1086,42 @@ after upload.
 ASTC HDR / adapter-specific-format support; `framebufferOnly` and display-sync already set by the API layer for a
 render-attachment surface); GPU-optimization and optimize-blit toggles pending device measurement. See
 `docs/tvos-flags.md`.
+
+### 7.16 HDR/EDR output, MetalFX upscaling and frame interpolation
+
+**What tvOS 27 does.** `CAMetalLayer` presents extended-linear content in Display P3 (`UIScreen.currentEDRHeadroom`
+reports the headroom; `CALayer.preferredDynamicRange` is the tvOS 26+ opt-in) and `AVDisplayManager` switches the TV
+to an HDR mode for a 3840×2160 PQ/BT.2020 HEVC criterion (when `isDisplayCriteriaMatchingEnabled`). MetalFX
+(`MTLFXTemporalScaler`, `MTLFXFrameInterpolator`) is available from tvOS 27.2 (`supportsDevice:` gates it per device);
+there is still no timestamp query inside encoders, but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a
+whole-frame GPU time.
+
+**Workaround / architecture (code-proven, device pending).**
+- **Surface and color space (`bevy_render` T57, `wgpu-hal` T56):** tvOS with EDR enabled prefers `Rgba16Float` and
+  `ExtendedDisplayP3` (mapped to `kCGColorSpaceExtendedLinearDisplayP3`, not the nonlinear constant) and falls back to
+  `ExtendedSrgbLinear`. `display_hdr_info` reports the cached headroom atomic; `acquire_texture` waits briefly while
+  `isDisplayModeSwitchInProgress`. `hdr.m` sets the HDR display criterion and forwards headroom/switch state to Rust.
+- **Display mapper (`render/post/edr.wesl`):** the SSX code-space chain (Hable, LUT, hooks, FXAA) stays unchanged; the
+  final composite scales the SDR base by `paper_white`, adds the headroom shoulder derived from the pre-Hable scene in
+  linear Display P3, and writes >1.0 values to the `Rgba16Float` target. `post_downsample`/`post_bloom` clamp radiance
+  to 64. The isolated linear `Rgba16Float` UI target (`SSX_HDR_UI`) composites over the scene; the 2-D front end,
+  movie and globe cameras run through the `edr_encode` pass before the UI composite.
+- **GPU timing (T55):** `Queue::submit` attaches an `MTLCommandBuffer` completion handler that sums
+  `GPUEndTime - GPUStartTime` into lock-free atomics; `perf.tsv` and the perf overlay read the drained mean (whole
+  frame; per-pass splits stay 0). The benchmark report distinguishes "measured (whole-frame completion)".
+- **MetalFX (PR-3):** `Engine/platform/tvos/src/framegen.m` wraps the descriptors/scaler/interpolator (runtime
+  availability + `supportsDevice:`); `render/framegen.rs` probes support at RenderStartup and keeps the SDR 60 Hz path
+  as the fallback. `MotionVectorPrepass` is added to the level camera only when `SSX_UPSCALE=metalfx|metalfx-fg`, and
+  the terrain/object/character prepass fragments write velocity with Bevy's `calculate_motion_vector`; frame
+  generation stays opt-in (`SSX_FRAMEGEN=1`) until the device verification gate passes. The 60 Hz UI / 30 Hz render
+  cached-present pacing and history resets remain device-gated work.
+- **Thermals (PR-5):** `main.m` observes `NSProcessInfoThermalStateDidChangeNotification`; the governor logs by
+  default (`SSX_THERMAL=log`) and can shed render height 1080 → 900 → 810 (`SSX_THERMAL=govern`).
+- **Budget matrix:** see the merged plan's §9 and `docs/tvos-flags.md`; device numbers are pending on the physical
+  Apple TV (swapchain `Rgba16Float` drawables ≈ +95 MiB, `color_prev`/`color_interp` ≈ 16 MiB each at 1080p).
+
+**Rule.** Gate HDR/MetalFX on runtime capability and keep the SDR 60 Hz path as both default and fallback; measure the
+`phys_footprint` ceiling on the device before flipping any opt-in default.
 
 ---
 
