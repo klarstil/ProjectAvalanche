@@ -85,6 +85,14 @@ impl Ahead {
     }
 }
 
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        // Project Avalanche: superseding or dropping the ahead cancels its worker's remaining decodes
+        // (the library replaces it on each scrolled view), instead of letting it run to the end.
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
 pub const MAX_MOVIES: usize = 64;
 
 pub struct MoviesAhead {
@@ -132,6 +140,13 @@ impl MoviesAhead {
         found.movies.clear();
         found.images.clear();
         (n, bytes)
+    }
+}
+
+impl Drop for MoviesAhead {
+    fn drop(&mut self) {
+        // Project Avalanche: superseding or dropping the ahead cancels its worker's remaining walk.
+        self.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -372,6 +387,21 @@ mod tests {
         let found = out.into_inner().unwrap();
         assert_eq!(found.movies.keys().collect::<Vec<_>>(), [&view]);
         assert_eq!(found.images.keys().collect::<Vec<_>>(), [&icon]);
+    }
+
+    #[test]
+    fn dropping_an_ahead_cancels_its_worker() {
+        let fs: Arc<dyn FileSource> = Arc::new(Files);
+        let ahead = Ahead::start(fs.clone(), vec!["b.dds".into()]).unwrap();
+        let cancelled = ahead.cancelled.clone();
+        assert!(!cancelled.load(Ordering::Acquire));
+        drop(ahead);
+        assert!(cancelled.load(Ordering::Acquire), "the worker is told to stop on drop");
+
+        let movies = MoviesAhead::start(Arc::new(Movies), vec!["views/a.gfx".into()], HashSet::new()).unwrap();
+        let cancelled = movies.cancelled.clone();
+        drop(movies);
+        assert!(cancelled.load(Ordering::Acquire));
     }
 
     #[test]
