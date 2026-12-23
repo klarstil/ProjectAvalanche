@@ -162,6 +162,9 @@ pub struct TerrainExtension {
     #[texture(115, dimension = "2d_array")]
     #[sampler(116)]
     pub track_tiles: Handle<Image>,
+    #[texture(118)]
+    #[sampler(119)]
+    pub track_height: Handle<Image>,
     #[uniform(117)]
     pub ripple: TerrainRippleUniform,
     pub shadow_pass: ShadowPassKey,
@@ -454,6 +457,7 @@ impl PreparedLooks {
                             tracks: tracks.params,
                             track_lookup: tracks.lookup.clone(),
                             track_tiles: tracks.tiles.clone(),
+                            track_height: tracks.height.clone(),
                             ripple: TerrainRippleUniform::default(),
                             shadow_pass,
                             simple: group == SIMPLE_SET,

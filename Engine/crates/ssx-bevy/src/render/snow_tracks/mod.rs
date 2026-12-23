@@ -1,3 +1,4 @@
+pub mod heightfield;
 pub mod model;
 pub mod raster;
 
@@ -21,6 +22,9 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use ssx_formats::subd::SubdFile;
 
 use crate::frame_task::FrameTask;
+use crate::render::snow_tracks::heightfield::{
+    DETAIL_SCALE, EXTENT, Heightfield, NORMAL_SCALE, POM_SCALE, RADIUS, SIZE as HEIGHT_SIZE, TEXEL_WORLD,
+};
 use crate::render::snow_tracks::model::{
     Caster, CasterTransforms, Changes, MAX_TILES, Noise, TEXELS, TILE_WORLD, TileSystem, UNTOUCHED, disp_map,
 };
@@ -34,18 +38,22 @@ const RENDER_HZ: f32 = 60.0;
 pub struct SnowTrackParams {
     pub tile: Vec4,
     pub size: Vec4,
+    pub height: Vec4,
+    pub height_info: Vec4,
 }
 
 #[derive(Clone, Debug)]
 pub struct SnowTrackTextures {
     pub lookup: Handle<Image>,
     pub tiles: Handle<Image>,
+    pub height: Handle<Image>,
     pub params: SnowTrackParams,
 }
 
 enum Upload {
     Lookup { index: usize, value: u16 },
     Slice { layer: u32, x: u32, y: u32, w: u32, h: u32, bytes: Vec<u8> },
+    Height { x: u32, y: u32, w: u32, h: u32, bytes: Vec<u8> },
 }
 
 #[derive(Resource, Clone, ExtractResource)]
@@ -53,6 +61,7 @@ enum Upload {
 pub struct SnowTrackGpu {
     lookup: Handle<Image>,
     tiles: Handle<Image>,
+    height: Handle<Image>,
     lookup_width: u32,
     uploads: Arc<Mutex<Vec<Upload>>>,
 }
@@ -65,18 +74,31 @@ pub struct SnowTracks {
     ticks: u64,
     pub update_ms: f32,
     pub fragments: usize,
+    pub heightfield: bool,
+    pub height_center: Vec2,
+    height_stamped: u64,
+    height_carves: u64,
+    height_clears: u64,
+    height_uploads: u64,
+    height_contact: (bool, f32, f32),
     frames: u64,
 }
 
 struct TrackSim {
     tiles: TileSystem,
     noise: Vec<f32>,
+    heightfield: Option<Heightfield>,
 }
 
 struct Passes {
     fragments: Option<usize>,
     system_ms: f32,
     task_ms: f32,
+    height_stamped: u64,
+    height_carves: u64,
+    height_clears: u64,
+    height_uploads: usize,
+    height_contact: (bool, f32, f32),
 }
 
 pub fn drop_world_box<'a>(files: impl IntoIterator<Item = &'a SubdFile>) -> (Vec3, Vec3) {
@@ -101,16 +123,36 @@ impl SnowTracks {
     }
 
     pub fn from_ahead(ahead: TracksAhead, images: &mut Assets<Image>) -> (SnowTracks, SnowTrackTextures) {
-        let TracksAhead { tiles, noise, lookup, array, params, lookup_width } = ahead;
-        let textures =
-            SnowTrackTextures { lookup: lookup.into_handle(images), tiles: array.into_handle(images), params };
+        let TracksAhead {
+            tiles,
+            noise,
+            lookup,
+            array,
+            height_image,
+            params,
+            lookup_width,
+            heightfield,
+        } = ahead;
+        let textures = SnowTrackTextures {
+            lookup: lookup.into_handle(images),
+            tiles: array.into_handle(images),
+            height: height_image.into_handle(images),
+            params,
+        };
         let tracks = SnowTracks {
-            sim: FrameTask::new(TrackSim { tiles, noise }),
+            sim: FrameTask::new(TrackSim { tiles, noise, heightfield: heightfield.then(Heightfield::new) }),
             lookup_width,
             run: 0,
             ticks: 0,
             update_ms: 0.0,
             fragments: 0,
+            heightfield,
+            height_center: Vec2::ZERO,
+            height_stamped: 0,
+            height_carves: 0,
+            height_clears: 0,
+            height_uploads: 0,
+            height_contact: (false, 0.0, 0.0),
             frames: 0,
         };
         (tracks, textures)
@@ -122,12 +164,15 @@ pub struct TracksAhead {
     noise: Vec<f32>,
     lookup: LevelImage,
     array: LevelImage,
+    height_image: LevelImage,
     params: SnowTrackParams,
     lookup_width: u32,
+    heightfield: bool,
 }
 
 impl TracksAhead {
     pub fn build(min: Vec3, max: Vec3, noise: &Noise) -> TracksAhead {
+        let heightfield = heightfield_enabled();
         let tiles = TileSystem::new(min, max);
         let (w, h) = (tiles.size.x as u32, tiles.size.y as u32);
         let mut lookup = Image::new(
@@ -155,27 +200,46 @@ impl TracksAhead {
         )
         .and_then(|s| s.image_sampler())
         .unwrap_or_else(|_| bevy::image::ImageSampler::linear());
+        let (hw, hh, hbytes) =
+            if heightfield { (HEIGHT_SIZE as u32, HEIGHT_SIZE as u32, vec![0; HEIGHT_SIZE * HEIGHT_SIZE * 4]) } else { (1, 1, vec![0; 4]) };
+        let mut height = Image::new(
+            Extent3d { width: hw, height: hh, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            hbytes,
+            TextureFormat::Rg16Float,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        height.sampler = bevy::image::ImageSampler::linear();
         let params = SnowTrackParams {
             tile: Vec4::new(1.0 / TILE_WORLD, tiles.offset.x as f32, tiles.offset.y as f32, 0.0),
-            size: Vec4::new(w as f32, h as f32, 0.0, 0.0),
+            size: Vec4::new(w as f32, h as f32, if heightfield { RADIUS } else { 0.0 }, 0.0),
+            height: if heightfield { Vec4::new(1.0 / EXTENT, 0.0, 0.0, 1.0) } else { Vec4::ZERO },
+            height_info: Vec4::new(TEXEL_WORLD, NORMAL_SCALE, DETAIL_SCALE, POM_SCALE),
         };
         TracksAhead {
             tiles,
             noise: noise.tile_sum(),
             lookup: LevelImage::built(lookup, None),
             array: LevelImage::built(array, None),
+            height_image: LevelImage::built(height, None),
             params,
             lookup_width: w,
+            heightfield,
         }
     }
 
     pub fn queue(&mut self, uploads: &mut LevelUploads, images: &mut Assets<Image>) {
         self.lookup.queue(uploads, images);
         self.array.queue(uploads, images);
+        self.height_image.queue(uploads, images);
     }
 }
 
 pub struct SnowTracksPlugin;
+
+fn heightfield_enabled() -> bool {
+    std::env::var("SSX_SNOW_TRACKS").is_ok_and(|v| v == "heightfield")
+}
 
 impl Plugin for SnowTracksPlugin {
     fn build(&self, app: &mut App) {
@@ -183,7 +247,14 @@ impl Plugin for SnowTracksPlugin {
         if std::env::var("SSX_SNOW_TRACKS").is_ok_and(|v| v == "off") {
             return;
         }
+        if heightfield_enabled() {
+            info!(
+                "snow tracks: heightfield mode (SSX_SNOW_TRACKS=heightfield): {}x{} Rg16Float, {} m toroidal cell, {:.1} m falloff radius, {:.4} m texel, 2-sample 1-step POM with derivative normals and untouched early-out, normal scale {:.2}, detail scale {:.1}",
+                HEIGHT_SIZE, HEIGHT_SIZE, EXTENT, RADIUS, TEXEL_WORLD, NORMAL_SCALE, DETAIL_SCALE
+            );
+        }
         app.add_systems(PostUpdate, update.after(bevy::transform::TransformSystems::Propagate))
+            .add_systems(PostUpdate, apply_height_params.after(update))
             .add_systems(Last, finish);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.add_systems(Render, upload.in_set(RenderSystems::PrepareResources));
@@ -195,8 +266,47 @@ pub fn gpu_resource(textures: &SnowTrackTextures, tracks: &SnowTracks) -> SnowTr
     SnowTrackGpu {
         lookup: textures.lookup.clone(),
         tiles: textures.tiles.clone(),
+        height: textures.height.clone(),
         lookup_width: tracks.lookup_width,
         uploads: Arc::new(Mutex::new(Vec::new())),
+    }
+}
+
+fn apply_height_params(
+    tracks: Option<Res<SnowTracks>>,
+    materials: Option<ResMut<Assets<crate::render::terrain::material::TerrainMaterial>>>,
+    mut applied: Local<Option<Vec2>>,
+    mut logged: Local<Option<Vec2>>,
+) {
+    let (Some(tracks), Some(mut materials)) = (tracks, materials) else { return };
+    if !tracks.heightfield {
+        return;
+    }
+    let center = tracks.height_center;
+    if applied.is_some_and(|last| center.distance(last) < 4.0) {
+        return;
+    }
+    let mut updated = 0usize;
+    for (_, material) in materials.iter_mut() {
+        let params = &mut material.extension.tracks;
+        if params.height.w < 0.5 {
+            params.height = Vec4::new(1.0 / EXTENT, center.x, center.y, 1.0);
+        } else {
+            params.height.y = center.x;
+            params.height.z = center.y;
+        }
+        updated += 1;
+    }
+    if updated > 0 {
+        let should_log = logged.is_none_or(|last| center.distance(last) >= 32.0);
+        applied.replace(center);
+        if should_log {
+            logged.replace(center);
+            info!(
+                "snow tracks: heightfield center ({:.2}, {:.2}) published to {} terrain materials",
+                center.x, center.y, updated
+            );
+        }
     }
 }
 
@@ -229,13 +339,19 @@ fn update(
     if tracks.run != ride.run() {
         restart(&mut tracks, &gpu, ride.run());
     }
+    let height = tracks.heightfield;
+    let center = ride.state.position.xz();
+    if height {
+        tracks.height_center = center;
+    }
     let target = (ride.render_time.max(0.0) * RENDER_HZ) as u64;
     let n = target.saturating_sub(tracks.ticks).min(4);
     tracks.ticks = target;
     if n == 0 {
         return;
     }
-    let caster = frame_caster(&ride.render.contact);
+    let contact = ride.render.contact;
+    let caster = if height { None } else { frame_caster(&contact) };
     let triangles = caster.map(|_| {
         let (mut positions, mut tris) = (Vec::new(), Vec::new());
         for root in &roots {
@@ -256,22 +372,67 @@ fn update(
             let (vel, fragments) = crate::render::snow_tracks::raster::draw(positions, tris, &t);
             (disp_map(&vel), fragments)
         });
-        let mut changes = Changes::default();
-        let TrackSim { tiles, noise } = sim;
-        for _ in 0..n {
-            tiles.begin_frame(&mut changes);
-            if let (Some(c), Some((d, _))) = (caster, &disp) {
-                tiles.update(&c, d, noise, &mut changes);
+        let TrackSim { tiles, noise, heightfield } = sim;
+        let mut height_stamped = 0u64;
+        let mut height_carves = 0u64;
+        let mut height_clears = 0u64;
+        let mut height_uploads = 0usize;
+        let height_contact = (contact.active, contact.depth, contact.slip.length());
+        if let Some(field) = heightfield.as_mut() {
+            let before = field.carves;
+            let before_clears = field.clears;
+            for _ in 0..n {
+                field.set_center(center);
+                field.stamp(&contact);
             }
+            height_stamped = field.stamped_texels;
+            height_carves = field.carves - before;
+            height_clears = field.clears - before_clears;
+            height_uploads = queue_height_uploads(field, &uploads);
+        } else {
+            let mut changes = Changes::default();
+            for _ in 0..n {
+                tiles.begin_frame(&mut changes);
+                if let (Some(c), Some((d, _))) = (caster, &disp) {
+                    tiles.update(&c, d, noise, &mut changes);
+                }
+            }
+            queue_uploads(tiles, &changes, &uploads);
         }
-        queue_uploads(tiles, &changes, &uploads);
-        Passes { fragments: disp.map(|(_, f)| f), system_ms, task_ms: start.elapsed().as_secs_f32() * 1000.0 }
+        Passes {
+            fragments: disp.map(|(_, f)| f),
+            system_ms,
+            task_ms: start.elapsed().as_secs_f32() * 1000.0,
+            height_stamped,
+            height_carves,
+            height_clears,
+            height_uploads,
+            height_contact,
+        }
     });
+}
+
+fn queue_height_uploads(field: &mut Heightfield, uploads: &Mutex<Vec<Upload>>) -> usize {
+    let pending = field.take_uploads();
+    let count = pending.len();
+    if let Ok(mut q) = uploads.lock() {
+        q.extend(pending.into_iter().map(|u| Upload::Height { x: u.x, y: u.y, w: u.w, h: u.h, bytes: u.bytes }));
+    }
+    count
 }
 
 fn restart(tracks: &mut SnowTracks, gpu: &SnowTrackGpu, run: u32) {
     tracks.run = run;
     let Some(sim) = tracks.sim.settle() else { return };
+    if let Some(field) = sim.heightfield.as_mut() {
+        field.reset();
+        let uploads = queue_height_uploads(field, &gpu.uploads);
+        info!(
+            "snow tracks: the restart's heightfield run starts from untouched snow ({}x{} cleared in {} uploads)",
+            HEIGHT_SIZE, HEIGHT_SIZE, uploads
+        );
+        return;
+    }
     let mut changes = Changes::default();
     sim.tiles.restart(&mut changes);
     queue_uploads(&sim.tiles, &changes, &gpu.uploads);
@@ -295,10 +456,29 @@ fn finish(_main_thread: NonSendMarker, tracks: Option<ResMut<SnowTracks>>) {
     if let Some(f) = passes.fragments {
         tracks.fragments = f;
     }
+    tracks.height_stamped = passes.height_stamped;
+    tracks.height_carves += passes.height_carves;
+    tracks.height_clears += passes.height_clears;
+    tracks.height_uploads = passes.height_uploads as u64;
+    tracks.height_contact = passes.height_contact;
     let ms = passes.system_ms + passes.task_ms;
     tracks.update_ms = if tracks.update_ms == 0.0 { ms } else { tracks.update_ms + 0.05 * (ms - tracks.update_ms) };
     tracks.frames += 1;
-    if tracks.frames.is_multiple_of(300) {
+    if tracks.heightfield && (tracks.frames == 1 || tracks.frames.is_multiple_of(300)) {
+        info!(
+            "snow tracks heightfield: {:.2} ms/frame (smoothed), {} stamped texels, {} uploads, {} carve texels total, {} cell clears, contact {} depth {:.2} slip {:.2}, center ({:.2}, {:.2})",
+            tracks.update_ms,
+            tracks.height_stamped,
+            tracks.height_uploads,
+            tracks.height_carves,
+            tracks.height_clears,
+            tracks.height_contact.0,
+            tracks.height_contact.1,
+            tracks.height_contact.2,
+            tracks.height_center.x,
+            tracks.height_center.y
+        );
+    } else if !tracks.heightfield && tracks.frames.is_multiple_of(300) {
         info!(
             "snow tracks: {:.2} ms/frame (smoothed), {} VelDispMap fragments, {} slices in use",
             tracks.update_ms, tracks.fragments, slices
@@ -394,7 +574,11 @@ fn queue_uploads(tiles: &TileSystem, changes: &Changes, uploads: &Mutex<Vec<Uplo
 
 fn upload(gpu: Option<Res<SnowTrackGpu>>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>) {
     let Some(gpu) = gpu else { return };
-    let (Some(lookup), Some(tiles)) = (images.get(&gpu.lookup), images.get(&gpu.tiles)) else { return };
+    let (Some(lookup), Some(tiles), Some(height)) =
+        (images.get(&gpu.lookup), images.get(&gpu.tiles), images.get(&gpu.height))
+    else {
+        return;
+    };
     let Ok(mut pending) = gpu.uploads.lock() else { return };
     for u in pending.drain(..) {
         match u {
@@ -418,6 +602,19 @@ fn upload(gpu: Option<Res<SnowTrackGpu>>, images: Res<RenderAssets<GpuImage>>, q
                         texture: &tiles.texture,
                         mip_level: 0,
                         origin: Origin3d { x, y, z: layer },
+                        aspect: TextureAspect::All,
+                    },
+                    &bytes,
+                    TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
+                    Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                );
+            }
+            Upload::Height { x, y, w, h, bytes } => {
+                queue.write_texture(
+                    TexelCopyTextureInfo {
+                        texture: &height.texture,
+                        mip_level: 0,
+                        origin: Origin3d { x, y, z: 0 },
                         aspect: TextureAspect::All,
                     },
                     &bytes,
@@ -465,6 +662,8 @@ mod tests {
             spray: Vec3::new(-0.1, 0.0, 0.2),
             depth: 0.25,
             active: true,
+            landing_impulse: 0.75,
+            slip: Vec3::new(2.0, 0.0, -3.0),
         };
         assert!(frame_caster(&CasterContact { active: false, ..c }).is_none());
         let k = frame_caster(&c).expect("an active caster");

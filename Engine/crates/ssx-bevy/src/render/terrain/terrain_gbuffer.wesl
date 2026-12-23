@@ -24,11 +24,15 @@ struct TerrainParams {
 struct SnowTracks {
     tile: vec4<f32>,
     size: vec4<f32>,
+    height: vec4<f32>,
+    height_info: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(113) var<uniform> tracks: SnowTracks;
 @group(constants::MATERIAL_BIND_GROUP) @binding(114) var track_lookup: texture_2d<u32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(115) var track_tiles: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(116) var track_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(118) var track_height: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(119) var track_height_sampler: sampler;
 
 const NO_LAYER: u32 = 7u;
 const POWDER: u32 = 5u;
@@ -106,7 +110,49 @@ fn base_diffuse(k: u32, s: Surface, w: vec3<f32>) -> vec4<f32> {
     return sum;
 }
 
+fn height_at(p: vec2<f32>) -> vec2<f32> {
+    let uv = fract(p * tracks.height.x);
+    return textureSampleLevel(track_height, track_height_sampler, uv, 0.0).xy;
+}
+
+fn deformation_height(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    let px = p.xz;
+    let radial = saturate(1.0 - length(px - tracks.height.yz) / max(tracks.size.z, 0.001));
+    var h0 = vec2<f32>(0.0);
+    if radial > 0.0 {
+        h0 = height_at(px);
+    }
+    let pdx = dpdx(px);
+    let pdy = dpdy(px);
+    let h = h0.y - h0.x;
+    let dhds = dpdx(h);
+    let dhdt = dpdy(h);
+    let det = pdx.x * pdy.y - pdx.y * pdy.x;
+    var dhdx = 0.0;
+    var dhdz = 0.0;
+    if abs(det) > 1.0e-8 {
+        dhdx = (dhds * pdy.y - pdx.y * dhdt) / det;
+        dhdz = (pdx.x * dhdt - dhds * pdy.x) / det;
+    }
+    dhdx = clamp(dhdx, -4.0, 4.0);
+    dhdz = clamp(dhdz, -4.0, 4.0);
+    if radial <= 0.0 || h0.x + h0.y <= 0.0001 {
+        return vec3(0.0, 0.0, 1.0);
+    }
+    let view = normalize(view_bindings::view.world_position - p);
+    let mask = saturate((h0.x + h0.y) * 4.0) * radial;
+    let q = px - view.xz * (h0.x * tracks.height_info.w * mask);
+    let hc = height_at(q);
+    let f = saturate(4.0 * n.y - 0.6);
+    let k = tracks.height_info.y * f * radial;
+    let detail = mix(1.0, saturate(1.0 - tracks.height_info.z * (hc.x + hc.y)), radial);
+    return vec3(-dhdx * k, -dhdz * k, detail);
+}
+
 fn deformation(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    if tracks.height.w > 0.5 {
+        return deformation_height(n, p);
+    }
     let size = vec2<i32>(tracks.size.xy);
     let view = normalize(view_bindings::view.world_position - p);
     var tile_uv = p.xz * tracks.tile.x + tracks.tile.yz;

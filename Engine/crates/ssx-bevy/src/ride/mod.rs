@@ -209,6 +209,8 @@ pub struct CasterContact {
     pub spray: Vec3,
     pub depth: f32,
     pub active: bool,
+    pub landing_impulse: f32,
+    pub slip: Vec3,
 }
 
 impl Default for CasterContact {
@@ -222,6 +224,8 @@ impl Default for CasterContact {
             spray: Vec3::ZERO,
             depth: 0.0,
             active: false,
+            landing_impulse: 0.0,
+            slip: Vec3::ZERO,
         }
     }
 }
@@ -234,7 +238,18 @@ impl CasterContact {
             depth: s.depth_below_snow,
             spray: s.spray.carving,
         };
-        Self::write(held, trajectory_rotation(s), ground, snow)
+        let contact = Self::write(held, trajectory_rotation(s), ground, snow);
+        if contact.active {
+            let landing_impulse = if s.impact.impact_this_frame {
+                s.impact.impact_intensity.max(s.impact.impact_speed)
+            } else {
+                0.0
+            };
+            let slip = s.traj_velocity - s.ground_normal * s.traj_velocity.dot(s.ground_normal);
+            CasterContact { landing_impulse, slip, ..contact }
+        } else {
+            CasterContact { landing_impulse: 0.0, slip: Vec3::ZERO, ..contact }
+        }
     }
 
     fn write(held: CasterContact, orientation: Quat, ground: Option<(Vec3, Vec3)>, snow: SnowContact) -> CasterContact {
@@ -264,6 +279,8 @@ impl CasterContact {
             spray: a.spray + (b.spray - a.spray) * t,
             depth: a.depth + (b.depth - a.depth) * f,
             active: a.active && b.active,
+            landing_impulse: a.landing_impulse + (b.landing_impulse - a.landing_impulse) * f,
+            slip: a.slip + (b.slip - a.slip) * f,
         }
     }
 }
@@ -890,6 +907,8 @@ mod caster_tests {
             spray: Vec3::ZERO,
             depth: 0.2,
             active: true,
+            landing_impulse: 0.0,
+            slip: Vec3::ZERO,
         };
         let b = CasterContact {
             orientation: Quat::from_rotation_y(0.4),
@@ -900,6 +919,8 @@ mod caster_tests {
             spray: Vec3::new(4.0, 0.0, 0.0),
             depth: 0.4,
             active: true,
+            landing_impulse: 0.0,
+            slip: Vec3::ZERO,
         };
         assert_eq!(CasterContact::blend(&a, &b, 0.0, 0.0), a);
         let end = CasterContact::blend(&a, &b, 1.0, 1.0);
