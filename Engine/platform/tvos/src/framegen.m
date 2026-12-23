@@ -388,6 +388,8 @@ void avalanche_framegen_temporal_scaler_usage(void *scaler,
 void *avalanche_framegen_interpolator_create(void *device,
                                              int input_width,
                                              int input_height,
+                                             int output_width,
+                                             int output_height,
                                              int color_format,
                                              int output_format,
                                              int depth_format,
@@ -406,8 +408,8 @@ void *avalanche_framegen_interpolator_create(void *device,
         desc.requiresPrevColorTexture = requires_prev_color != 0 ? YES : NO;
         desc.inputWidth = (NSUInteger)input_width;
         desc.inputHeight = (NSUInteger)input_height;
-        desc.outputWidth = (NSUInteger)input_width;
-        desc.outputHeight = (NSUInteger)input_height;
+        desc.outputWidth = (NSUInteger)output_width;
+        desc.outputHeight = (NSUInteger)output_height;
         desc.depthTextureFormat = (MTLPixelFormat)depth_format;
         desc.motionTextureFormat = (MTLPixelFormat)motion_format;
         id<MTLFXFrameInterpolator> interp = [desc newFrameInterpolatorWithDevice:dev];
@@ -641,6 +643,7 @@ static void avalanche_commit_stage(id<MTLCommandQueue> q,
 void avalanche_framegen_frame_submit(void *queue,
                                      void *temporal,
                                      void *color,
+                                     void *prev_color,
                                      void *depth,
                                      void *motion,
                                      void *real_output,
@@ -683,8 +686,8 @@ void avalanche_framegen_frame_submit(void *queue,
                 avalanche_commit_stage(q, @"ssx_framegen_interp", 1, ^(id<MTLCommandBuffer> cb) {
                   avalanche_encode_interp_stage(cb,
                                                 interp,
-                                                color,
-                                                NULL,
+                                                real_output,
+                                                prev_color,
                                                 depth,
                                                 motion,
                                                 interp_output,
@@ -727,8 +730,8 @@ void avalanche_framegen_frame_submit(void *queue,
             if (interp != NULL) {
                 avalanche_encode_interp_stage(cb,
                                               interp,
-                                              color,
-                                              NULL,
+                                              real_output,
+                                              prev_color,
                                               depth,
                                               motion,
                                               interp_output,
@@ -880,6 +883,8 @@ void avalanche_framegen_temporal_scaler_take_gpu_stats(uint64_t *count,
 void *avalanche_framegen_interpolator_create(void *device,
                                              int input_width,
                                              int input_height,
+                                             int output_width,
+                                             int output_height,
                                              int color_format,
                                              int output_format,
                                              int depth_format,
@@ -889,6 +894,8 @@ void *avalanche_framegen_interpolator_create(void *device,
     (void)device;
     (void)input_width;
     (void)input_height;
+    (void)output_width;
+    (void)output_height;
     (void)color_format;
     (void)output_format;
     (void)depth_format;
@@ -945,6 +952,7 @@ void avalanche_framegen_interpolator_encode(void *interp,
 void avalanche_framegen_frame_submit(void *queue,
                                      void *temporal,
                                      void *color,
+                                     void *prev_color,
                                      void *depth,
                                      void *motion,
                                      void *real_output,
@@ -966,6 +974,7 @@ void avalanche_framegen_frame_submit(void *queue,
     (void)queue;
     (void)temporal;
     (void)color;
+    (void)prev_color;
     (void)depth;
     (void)motion;
     (void)real_output;

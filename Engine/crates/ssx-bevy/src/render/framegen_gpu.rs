@@ -143,27 +143,69 @@ struct MetalFxPresentPipelines {
     pipeline: CachedRenderPipelineId,
 }
 
-#[derive(Resource, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FiKind {
+    Real,
+    Interp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PresentFrame {
+    slot: usize,
+    kind: FiKind,
+}
+
+#[derive(Resource)]
 struct MetalFxGpu {
     scaler: usize,
     scaler_key: Option<(UVec2, UVec2)>,
-    spatial: usize,
-    spatial_key: Option<(UVec2, UVec2)>,
     interp: usize,
-    interp_key: Option<UVec2>,
+    interp_key: Option<(UVec2, UVec2)>,
+    /// The temporal-scaler-only output target.
     output: Option<OutputTarget>,
-    real_output: Option<OutputTarget>,
-    interp_1080: Option<OutputTarget>,
+    /// The frame-interpolation ping-pong targets (current and previous real frame, and the two interpolated frames).
+    real_out: [Option<OutputTarget>; 2],
+    interp_out: [Option<OutputTarget>; 2],
+    targets_key: Option<UVec2>,
+    fi_slot: usize,
+    fi_have_prev: bool,
+    fi_first_interp: bool,
+    queue: std::collections::VecDeque<PresentFrame>,
+    last_presented: Option<PresentFrame>,
     prev: Option<ViewState>,
     first: bool,
     upscale: bool,
     ready: bool,
-    real_ready: bool,
-    interp_ready: bool,
-    skipped_slow: bool,
     frames: u64,
     resets: u64,
     keep: Vec<Texture>,
+}
+
+impl Default for MetalFxGpu {
+    fn default() -> Self {
+        MetalFxGpu {
+            scaler: 0,
+            scaler_key: None,
+            interp: 0,
+            interp_key: None,
+            output: None,
+            real_out: [None, None],
+            interp_out: [None, None],
+            targets_key: None,
+            fi_slot: 0,
+            fi_have_prev: false,
+            fi_first_interp: true,
+            queue: std::collections::VecDeque::new(),
+            last_presented: None,
+            prev: None,
+            first: true,
+            upscale: false,
+            ready: false,
+            frames: 0,
+            resets: 0,
+            keep: Vec::new(),
+        }
+    }
 }
 
 struct OutputTarget {
@@ -493,25 +535,27 @@ fn scaler_gpu_stats() -> (u64, u64, u64) {
 }
 
 #[cfg(target_os = "tvos")]
-fn interp_create(device: *mut c_void, input: UVec2) -> usize {
+fn interp_create(device: *mut c_void, input: UVec2, output: UVec2) -> usize {
     // SAFETY: `device` is a live Metal object; the bridge checks availability and returns NULL on failure.
     unsafe {
         crate::render::framegen::ffi::avalanche_framegen_interpolator_create(
             device,
             input.x as i32,
             input.y as i32,
+            output.x as i32,
+            output.y as i32,
             RGBA16FLOAT,
             RGBA16FLOAT,
             DEPTH32FLOAT,
             RG16FLOAT,
             RGBA16FLOAT,
-            0,
+            1,
         ) as usize
     }
 }
 
 #[cfg(not(target_os = "tvos"))]
-fn interp_create(_device: *mut c_void, _input: UVec2) -> usize {
+fn interp_create(_device: *mut c_void, _input: UVec2, _output: UVec2) -> usize {
     0
 }
 
@@ -525,48 +569,17 @@ fn interp_destroy(interp: usize) {
 fn interp_destroy(_interp: usize) {}
 
 #[cfg(target_os = "tvos")]
-fn spatial_create(device: *mut c_void, input: UVec2, output: UVec2) -> usize {
-    // SAFETY: `device` is a live Metal object; the bridge checks availability and returns NULL on failure.
-    unsafe {
-        crate::render::framegen::ffi::avalanche_framegen_spatial_scaler_create(
-            device,
-            input.x as i32,
-            input.y as i32,
-            output.x as i32,
-            output.y as i32,
-            RGBA16FLOAT,
-            RGBA16FLOAT,
-        ) as usize
-    }
-}
-
-#[cfg(not(target_os = "tvos"))]
-fn spatial_create(_device: *mut c_void, _input: UVec2, _output: UVec2) -> usize {
-    0
-}
-
-#[cfg(target_os = "tvos")]
-fn spatial_destroy(scaler: usize) {
-    // SAFETY: the pointer came from the bridge and is destroyed once.
-    unsafe { crate::render::framegen::ffi::avalanche_framegen_spatial_scaler_destroy(scaler as *mut c_void) }
-}
-
-#[cfg(not(target_os = "tvos"))]
-fn spatial_destroy(_scaler: usize) {}
-
-#[cfg(target_os = "tvos")]
 #[allow(clippy::too_many_arguments)]
 fn frame_submit(
     queue: *mut c_void,
     scaler: usize,
     interp: usize,
-    spatial: usize,
     color: *mut c_void,
+    prev_color: *mut c_void,
     depth: *mut c_void,
     motion: *mut c_void,
     real_output: *mut c_void,
     interp_output: *mut c_void,
-    spatial_output: *mut c_void,
     delta_secs: f32,
     view: &ViewState,
     jitter: Vec2,
@@ -580,6 +593,7 @@ fn frame_submit(
             queue,
             scaler as *mut c_void,
             color,
+            prev_color,
             depth,
             motion,
             real_output,
@@ -596,8 +610,8 @@ fn frame_submit(
             view.fov,
             view.aspect,
             i32::from(interp_reset),
-            spatial as *mut c_void,
-            spatial_output,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
         );
     }
 }
@@ -608,13 +622,12 @@ fn frame_submit(
     _queue: *mut c_void,
     _scaler: usize,
     _interp: usize,
-    _spatial: usize,
     _color: *mut c_void,
+    _prev_color: *mut c_void,
     _depth: *mut c_void,
     _motion: *mut c_void,
     _real_output: *mut c_void,
     _interp_output: *mut c_void,
-    _spatial_output: *mut c_void,
     _delta_secs: f32,
     _view: &ViewState,
     _jitter: Vec2,
@@ -708,6 +721,32 @@ fn scaler_submit(
 ) {
 }
 
+fn reset_fi_state(gpu: &mut MetalFxGpu) {
+    gpu.fi_slot = 0;
+    gpu.fi_have_prev = false;
+    gpu.fi_first_interp = true;
+    gpu.queue.clear();
+    gpu.last_presented = None;
+    gpu.prev = None;
+    gpu.first = true;
+    gpu.keep.clear();
+}
+
+fn release_fi(gpu: &mut MetalFxGpu) {
+    if gpu.interp != 0 {
+        interp_destroy(gpu.interp);
+        gpu.interp = 0;
+        gpu.interp_key = None;
+    }
+    if gpu.real_out.iter().any(Option::is_some) || gpu.interp_out.iter().any(Option::is_some) {
+        info!("framegen: frame interpolation targets released");
+    }
+    gpu.real_out = [None, None];
+    gpu.interp_out = [None, None];
+    gpu.targets_key = None;
+    reset_fi_state(gpu);
+}
+
 fn prepare(
     mode: Option<Res<UpscaleMode>>,
     sizes: Option<Res<MetalFxSizes>>,
@@ -721,23 +760,22 @@ fn prepare(
     let active = mode.as_deref().is_some_and(|m| m.is_metalfx()) && sizes.as_ref().is_some_and(|s| s.active);
     if !active {
         if gpu.ready
-            || gpu.real_ready
-            || gpu.interp_ready
-            || gpu.real_output.is_some()
-            || gpu.interp_1080.is_some()
-            || !gpu.first
+            || gpu.scaler != 0
+            || gpu.interp != 0
+            || gpu.output.is_some()
+            || gpu.real_out.iter().any(Option::is_some)
         {
             info!("framegen: MetalFX prepare inactive (frame slots released)");
         }
+        if gpu.scaler != 0 {
+            scaler_destroy(gpu.scaler);
+            gpu.scaler = 0;
+            gpu.scaler_key = None;
+        }
+        release_fi(&mut gpu);
+        gpu.output = None;
         gpu.ready = false;
-        gpu.real_ready = false;
-        gpu.interp_ready = false;
-        gpu.skipped_slow = false;
         gpu.upscale = false;
-        gpu.real_output = None;
-        gpu.interp_1080 = None;
-        gpu.prev = None;
-        gpu.first = true;
         return;
     }
     let Some(sizes) = sizes else { return };
@@ -767,39 +805,11 @@ fn prepare(
         }
         return;
     }
-    if gpu.output.as_ref().is_none_or(|o| o.size != sizes.output) {
-        let previous = gpu.output.as_ref().map(|o| o.size);
-        gpu.output = OutputTarget::new(&device, sizes.output);
-        gpu.real_output = None;
-        gpu.interp_1080 = None;
-        gpu.ready = false;
-        gpu.real_ready = false;
-        gpu.interp_ready = false;
-        gpu.skipped_slow = false;
-        gpu.prev = None;
-        gpu.first = true;
-        info!(
-            "framegen: MetalFX output target {} -> {}x{} (ready {})",
-            previous.map_or_else(|| "none".to_string(), |s| format!("{}x{}", s.x, s.y)),
-            sizes.output.x,
-            sizes.output.y,
-            gpu.output.is_some()
-        );
-    }
     let key = (sizes.scene, sizes.output);
     let need_scaler = !fi || upscale;
     if need_scaler && (gpu.scaler == 0 || gpu.scaler_key != Some(key)) {
         let replaced = gpu.scaler_key;
-        if gpu.interp != 0 {
-            interp_destroy(gpu.interp);
-            gpu.interp = 0;
-            gpu.interp_key = None;
-        }
-        if gpu.spatial != 0 {
-            spatial_destroy(gpu.spatial);
-            gpu.spatial = 0;
-            gpu.spatial_key = None;
-        }
+        release_fi(&mut gpu);
         if gpu.scaler != 0 {
             scaler_destroy(gpu.scaler);
             gpu.scaler = 0;
@@ -820,15 +830,6 @@ fn prepare(
         }
         gpu.scaler = scaler;
         gpu.scaler_key = Some(key);
-        gpu.first = true;
-        gpu.ready = false;
-        gpu.real_ready = false;
-        gpu.interp_ready = false;
-        gpu.skipped_slow = false;
-        gpu.real_output = None;
-        gpu.interp_1080 = None;
-        gpu.prev = None;
-        gpu.keep.clear();
         let usage = scaler_usage(gpu.scaler);
         info!(
             "framegen: temporal scaler created {}x{} -> {}x{} (was {}; frame {}; resets {}) usage color {:#x}, depth {:#x}, motion {:#x}, output {:#x}",
@@ -848,12 +849,7 @@ fn prepare(
         scaler_destroy(gpu.scaler);
         gpu.scaler = 0;
         gpu.scaler_key = None;
-        gpu.prev = None;
-        gpu.first = true;
-        gpu.real_ready = false;
-        gpu.interp_ready = false;
-        gpu.real_output = None;
-        gpu.interp_1080 = None;
+        release_fi(&mut gpu);
         info!(
             "framegen: native-resolution path {}x{} -> {}x{}: temporal scaler released (no upscaling; the TV upscales)",
             key.0.x, key.0.y, key.1.x, key.1.y
@@ -861,19 +857,19 @@ fn prepare(
     }
     gpu.upscale = upscale;
     if fi {
-        if gpu.interp == 0 || gpu.interp_key != Some(sizes.scene) {
-            if gpu.interp != 0 {
-                interp_destroy(gpu.interp);
-                gpu.interp = 0;
-                gpu.interp_key = None;
-            }
-            let interp = interp_create(device_ptr, sizes.scene);
+        if gpu.output.is_some() {
+            gpu.output = None;
+            gpu.ready = false;
+        }
+        if gpu.interp == 0 || gpu.interp_key != Some(key) {
+            release_fi(&mut gpu);
+            let interp = interp_create(device_ptr, sizes.scene, sizes.output);
             if interp == 0 {
                 if !*warned_interp {
                     *warned_interp = true;
                     warn!(
-                        "framegen: MTLFXFrameInterpolator creation failed for {}x{}; falling back to the temporal scaler mode",
-                        sizes.scene.x, sizes.scene.y
+                        "framegen: MTLFXFrameInterpolator creation failed for {}x{} -> {}x{}; falling back to the temporal scaler mode",
+                        sizes.scene.x, sizes.scene.y, sizes.output.x, sizes.output.y
                     );
                 }
                 if let Some(support) = support.as_ref() {
@@ -881,103 +877,51 @@ fn prepare(
                 }
             } else {
                 gpu.interp = interp;
-                gpu.interp_key = Some(sizes.scene);
-                gpu.interp_ready = false;
-                gpu.real_ready = false;
-                gpu.prev = None;
+                gpu.interp_key = Some(key);
+                reset_fi_state(&mut gpu);
                 info!(
-                    "framegen: frame interpolator created {}x{} -> {}x{} (upscaling: {}; frame {}; resets {})",
-                    sizes.scene.x,
-                    sizes.scene.y,
-                    sizes.scene.x,
-                    sizes.scene.y,
-                    upscale,
-                    gpu.frames,
-                    gpu.resets
+                    "framegen: frame interpolator created input {}x{} -> output {}x{} (prev color explicit; upscaling {}; frame {}; resets {})",
+                    sizes.scene.x, sizes.scene.y, sizes.output.x, sizes.output.y, upscale, gpu.frames, gpu.resets
                 );
             }
         }
-        if upscale {
-            if gpu.spatial == 0 || gpu.spatial_key != Some(key) {
-                if gpu.spatial != 0 {
-                    spatial_destroy(gpu.spatial);
-                    gpu.spatial = 0;
-                    gpu.spatial_key = None;
-                }
-                let spatial = spatial_create(device_ptr, key.0, key.1);
-                if spatial == 0 {
-                    if !*warned_interp {
-                        *warned_interp = true;
-                        warn!(
-                            "framegen: MTLFXSpatialScaler creation failed for {}x{} -> {}x{}; falling back to the temporal scaler mode",
-                            key.0.x, key.0.y, key.1.x, key.1.y
-                        );
-                    }
-                    if let Some(support) = support.as_ref() {
-                        support.fail_interpolator();
-                    }
-                } else {
-                    gpu.spatial = spatial;
-                    gpu.spatial_key = Some(key);
-                    info!(
-                        "framegen: spatial scaler created {}x{} -> {}x{} (linear, interpolated-frame upscale; frame {}; resets {})",
-                        key.0.x, key.0.y, key.1.x, key.1.y, gpu.frames, gpu.resets
-                    );
-                }
-            }
-        } else if gpu.spatial != 0 {
-            spatial_destroy(gpu.spatial);
-            gpu.spatial = 0;
-            gpu.spatial_key = None;
-            info!("framegen: spatial scaler released (native resolution interpolation)");
-        }
-        if gpu.interp != 0 && (!upscale || gpu.spatial != 0) {
-            if gpu.real_output.as_ref().is_none_or(|o| o.size != sizes.output) {
-                gpu.real_output = OutputTarget::new(&device, sizes.output);
-                gpu.real_ready = false;
-                gpu.interp_ready = false;
-                info!(
-                    "framegen: real-frame {}x{} target (ready {})",
-                    sizes.output.x,
-                    sizes.output.y,
-                    gpu.real_output.is_some()
-                );
-            }
-            if gpu.interp_1080.as_ref().is_none_or(|o| o.size != sizes.scene) {
-                gpu.interp_1080 = OutputTarget::new(&device, sizes.scene);
-                gpu.interp_ready = false;
-                info!(
-                    "framegen: interpolated-frame {}x{} target (ready {})",
-                    sizes.scene.x,
-                    sizes.scene.y,
-                    gpu.interp_1080.is_some()
-                );
-            }
+        if gpu.interp != 0 && gpu.targets_key != Some(sizes.output) {
+            gpu.real_out = [OutputTarget::new(&device, sizes.output), OutputTarget::new(&device, sizes.output)];
+            gpu.interp_out = [OutputTarget::new(&device, sizes.output), OutputTarget::new(&device, sizes.output)];
+            gpu.targets_key = Some(sizes.output);
+            reset_fi_state(&mut gpu);
+            info!(
+                "framegen: frame interpolation ping-pong targets {}x{} (real {} interp {})",
+                sizes.output.x,
+                sizes.output.y,
+                gpu.real_out.iter().all(Option::is_some),
+                gpu.interp_out.iter().all(Option::is_some)
+            );
         }
     } else {
-        if gpu.interp != 0 {
-            interp_destroy(gpu.interp);
-            gpu.interp = 0;
-            gpu.interp_key = None;
-            gpu.interp_ready = false;
-            info!("framegen: frame interpolator released (temporal scaler mode)");
+        if gpu.interp != 0 || gpu.targets_key.is_some() {
+            release_fi(&mut gpu);
+            info!("framegen: frame interpolation released (temporal scaler mode)");
         }
-        if gpu.spatial != 0 {
-            spatial_destroy(gpu.spatial);
-            gpu.spatial = 0;
-            gpu.spatial_key = None;
-            info!("framegen: spatial scaler released (temporal scaler mode)");
+        if gpu.output.as_ref().is_none_or(|o| o.size != sizes.output) {
+            let previous = gpu.output.as_ref().map(|o| o.size);
+            gpu.output = OutputTarget::new(&device, sizes.output);
+            gpu.ready = false;
+            gpu.first = true;
+            gpu.prev = None;
+            info!(
+                "framegen: MetalFX output target {} -> {}x{} (ready {})",
+                previous.map_or_else(|| "none".to_string(), |s| format!("{}x{}", s.x, s.y)),
+                sizes.output.x,
+                sizes.output.y,
+                gpu.output.is_some()
+            );
         }
-        if gpu.real_output.take().is_some() || gpu.interp_1080.take().is_some() {
-            info!("framegen: frame interpolation targets released (temporal scaler mode)");
-        }
-        gpu.real_ready = false;
-        gpu.interp_ready = false;
-        gpu.skipped_slow = false;
     }
 }
 fn encode(
     mode: Option<Res<UpscaleMode>>,
+    cadence: Option<Res<crate::render::framegen::FrameCadence>>,
     queue: Res<RenderQueue>,
     mut gpu: ResMut<MetalFxGpu>,
     pending: Res<MetalFxPendingJob>,
@@ -992,7 +936,8 @@ fn encode(
     }
     let mut prof = profile.as_deref_mut();
     if mode.is_interpolated() {
-        encode_interpolated(&mut gpu, job, &queue, &mut warned, prof.as_deref_mut());
+        let want_interp = cadence.as_ref().is_none_or(|c| c.interpolate);
+        encode_interpolated(&mut gpu, job, &queue, &mut warned, want_interp, prof.as_deref_mut());
         if let Some(p) = prof.as_deref_mut() {
             p.encode_ms = started.elapsed().as_secs_f32() * 1000.0;
         }
@@ -1134,45 +1079,31 @@ fn encode_interpolated(
     mut job: MetalFxJob,
     queue: &RenderQueue,
     warned: &mut bool,
+    want_interp: bool,
     mut profile: Option<&mut FrameGenProfile>,
 ) {
     let need_upscale = gpu.upscale;
-    if gpu.interp == 0 || (need_upscale && (gpu.spatial == 0 || gpu.scaler == 0)) {
+    let targets_ready = gpu.targets_key == Some(job.output_size)
+        && gpu.real_out.iter().all(Option::is_some)
+        && gpu.interp_out.iter().all(Option::is_some);
+    if gpu.interp == 0 || (need_upscale && gpu.scaler == 0) || !targets_ready {
         if !*warned {
             *warned = true;
             warn!(
-                "framegen: frame interpolation encode skipped: interpolator missing or upscaler unavailable (upscale {})",
-                need_upscale
+                "framegen: frame interpolation encode skipped: interpolator {}, upscaler {}, targets {} (input {}x{}, output {}x{})",
+                gpu.interp != 0,
+                !need_upscale || gpu.scaler != 0,
+                targets_ready,
+                job.input_size.x,
+                job.input_size.y,
+                job.output_size.x,
+                job.output_size.y
             );
         }
         return;
     }
-    let output_size = gpu.output.as_ref().filter(|o| o.size == job.output_size).map(|o| o.size);
-    let Some(output_size) = output_size else {
-        if !*warned {
-            *warned = true;
-            warn!("framegen: frame interpolation encode skipped: the output target is missing or resized");
-        }
-        return;
-    };
     let input_size = job.input_size;
-    let targets_ready = gpu.real_output.as_ref().is_some_and(|o| o.size == output_size)
-        && gpu.interp_1080.as_ref().is_some_and(|o| o.size == input_size);
-    if !targets_ready {
-        if !*warned {
-            *warned = true;
-            warn!(
-                "framegen: frame interpolation encode skipped: targets missing or resized (real {}, interp {}, input {}x{}, output {}x{})",
-                gpu.real_output.as_ref().is_some_and(|o| o.size == output_size),
-                gpu.interp_1080.as_ref().is_some_and(|o| o.size == input_size),
-                input_size.x,
-                input_size.y,
-                output_size.x,
-                output_size.y
-            );
-        }
-        return;
-    }
+    let output_size = job.output_size;
     let queue_ptr = raw_queue(queue);
     if queue_ptr.is_null() {
         if !*warned {
@@ -1188,130 +1119,65 @@ fn encode_interpolated(
         }
         return;
     };
-    let real_out_ptr =
-        gpu.real_output.as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
-    let interp_1080_ptr =
-        gpu.interp_1080.as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
-    let spatial_out_ptr = if need_upscale {
-        gpu.output.as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture))
-    } else {
-        core::ptr::null_mut()
-    };
+    let slot = gpu.fi_slot;
+    let prev_slot = 1 - slot;
     let color_ptr = raw_texture(&color);
     let depth_ptr = raw_texture(&depth);
     let motion_ptr = raw_texture(&motion);
+    let real_slot_ptr =
+        gpu.real_out[slot].as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
+    let real_prev_ptr =
+        gpu.real_out[prev_slot].as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
+    let interp_ptr =
+        gpu.interp_out[slot].as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
     if color_ptr.is_null()
         || depth_ptr.is_null()
         || motion_ptr.is_null()
-        || real_out_ptr.is_null()
-        || interp_1080_ptr.is_null()
-        || (need_upscale && spatial_out_ptr.is_null())
+        || real_slot_ptr.is_null()
+        || real_prev_ptr.is_null()
+        || interp_ptr.is_null()
     {
         if !*warned {
             *warned = true;
-            warn!(
-                "framegen: frame interpolation encode skipped: raw MTLTexture pointer missing (color {}, depth {}, motion {}, real {}, interp {}, output {})",
-                color_ptr.is_null(),
-                depth_ptr.is_null(),
-                motion_ptr.is_null(),
-                real_out_ptr.is_null(),
-                interp_1080_ptr.is_null(),
-                spatial_out_ptr.is_null()
-            );
+            warn!("framegen: frame interpolation encode skipped: raw MTLTexture pointer missing");
         }
         return;
     }
+    // Bevy's motion vectors are `(current - previous)` UV deltas (y down); MetalFX wants the offset to the previous
+    // pixel in input pixels, so the sign flips and the delta scales by the depth/motion size.
     let scale = Vec2::new(-(input_size.x as f32), -(input_size.y as f32));
-    let mut real_reasons: Vec<&'static str> = Vec::new();
+    let mut cut_reasons: Vec<&'static str> = Vec::new();
     if job.reset {
-        real_reasons.push("requested");
+        cut_reasons.push("requested");
     }
     if gpu.first {
-        real_reasons.push("first frame");
+        cut_reasons.push("first frame");
     }
     if let Some(previous) = gpu.prev.as_ref() {
         if let Some(reason) = previous.discontinuity_reason(&job.view) {
-            real_reasons.push(reason);
+            cut_reasons.push(reason);
         }
     } else if !gpu.first {
-        real_reasons.push("no previous view");
+        cut_reasons.push("no previous view");
     }
-    let real_reset = !real_reasons.is_empty();
-    let submit_real_only = |gpu: &MetalFxGpu| {
-        if need_upscale {
-            scaler_submit(
-                queue_ptr,
-                gpu.scaler,
-                color_ptr,
-                depth_ptr,
-                motion_ptr,
-                real_out_ptr,
-                job.jitter,
-                real_reset,
-                scale,
-            );
-        } else {
-            frame_submit(
-                queue_ptr,
-                0,
-                0,
-                0,
-                color_ptr,
-                depth_ptr,
-                motion_ptr,
-                real_out_ptr,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-                job.delta_secs,
-                &job.view,
-                job.jitter,
-                scale,
-                real_reset,
-                false,
-            );
+    let cut = !cut_reasons.is_empty();
+    let have_prev = gpu.fi_have_prev;
+    let interpolate = want_interp && have_prev;
+    let interp_reset = cut || !interpolate || gpu.fi_first_interp;
+    let mut reasons = cut_reasons;
+    if !interpolate {
+        if !want_interp {
+            reasons.push("paused");
+        } else if !have_prev {
+            reasons.push("first frame");
         }
-    };
-    if !gpu.real_ready {
-        submit_real_only(gpu);
-        gpu.real_ready = true;
-        gpu.interp_ready = false;
-        gpu.skipped_slow = false;
-        gpu.first = false;
-        gpu.ready = false;
-        gpu.prev = Some(job.view);
-        gpu.keep = vec![color, depth, motion];
-        info!(
-            "framegen: frame interpolation first heavy frame: real {}x{} -> {}x{} (upscale {}; reset {}); no interpolated frame yet",
-            input_size.x, input_size.y, output_size.x, output_size.y, need_upscale, real_reset
-        );
-        return;
-    }
-    if job.delta_secs > 0.05 {
-        submit_real_only(gpu);
-        gpu.real_ready = true;
-        gpu.interp_ready = false;
-        gpu.first = false;
-        gpu.ready = false;
-        gpu.prev = Some(job.view);
-        gpu.keep = vec![color, depth, motion];
-        if !gpu.skipped_slow {
-            gpu.skipped_slow = true;
-            info!(
-                "framegen: frame interpolation skipped on a slow frame (dt {:.4} s > 0.05 s): real {}x{} -> {}x{} only (upscale {})",
-                job.delta_secs, input_size.x, input_size.y, output_size.x, output_size.y, need_upscale
-            );
-        }
-        return;
-    }
-    gpu.skipped_slow = false;
-    let mut reasons = real_reasons;
-    if !gpu.interp_ready {
+    } else if gpu.fi_first_interp {
         reasons.push("first interpolation");
     }
-    let reset = !reasons.is_empty();
+    let log_reset = cut || (interpolate && interp_reset);
     gpu.first = false;
     gpu.frames += 1;
-    let log_now = reset || gpu.frames <= 3 || gpu.frames.is_multiple_of(300);
+    let log_now = log_reset || gpu.frames <= 3 || gpu.frames.is_multiple_of(300);
     let profiling = profile.is_some();
     let (raw_cmds, raw_sum_ns, raw_max_ns) =
         if log_now || profiling { frame_gpu_stats() } else { (0, 0, 0) };
@@ -1325,10 +1191,10 @@ fn encode_interpolated(
             p.stage_ms[i] = *max_ns as f32 * 1e-6;
         }
     }
-    if reset {
+    if log_reset {
         gpu.resets += 1;
         info!(
-            "framegen: interpolated reset #{} on frame {} ({}): real {}x{} -> {}x{} + interpolated {}x{} -> {}x{} (upscale {}), dt {:.4} s, jitter ({:.2}, {:.2}), motion scale ({:.0}, {:.0}); raw MetalFX GPU {} cmds avg {:.2} max {:.2} ms",
+            "framegen: interpolated reset #{} on frame {} ({}): input {}x{} -> output {}x{} (upscale {}; interp {}), dt {:.4} s, jitter ({:.2}, {:.2}), motion scale ({:.0}, {:.0}); raw MetalFX GPU {} cmds avg {:.2} max {:.2} ms",
             gpu.resets,
             gpu.frames,
             reasons.join(" + "),
@@ -1336,11 +1202,8 @@ fn encode_interpolated(
             input_size.y,
             output_size.x,
             output_size.y,
-            input_size.x,
-            input_size.y,
-            output_size.x,
-            output_size.y,
             need_upscale,
+            interpolate,
             job.delta_secs,
             job.jitter.x,
             job.jitter.y,
@@ -1352,18 +1215,15 @@ fn encode_interpolated(
         );
     } else if log_now {
         info!(
-            "framegen: interpolated encode frame {} ({} resets so far): real {}x{} -> {}x{} + interpolated {}x{} -> {}x{} (upscale {}), dt {:.4} s, jitter ({:.2}, {:.2}); raw MetalFX GPU {} cmds avg {:.2} max {:.2} ms",
+            "framegen: interpolated encode frame {} ({} resets so far): input {}x{} -> output {}x{} (upscale {}; interp {}), dt {:.4} s, jitter ({:.2}, {:.2}); raw MetalFX GPU {} cmds avg {:.2} max {:.2} ms",
             gpu.frames,
             gpu.resets,
             input_size.x,
             input_size.y,
             output_size.x,
             output_size.y,
-            input_size.x,
-            input_size.y,
-            output_size.x,
-            output_size.y,
             need_upscale,
+            interpolate,
             job.delta_secs,
             job.jitter.x,
             job.jitter.y,
@@ -1375,24 +1235,32 @@ fn encode_interpolated(
     frame_submit(
         queue_ptr,
         if need_upscale { gpu.scaler } else { 0 },
-        gpu.interp,
-        if need_upscale { gpu.spatial } else { 0 },
+        if interpolate { gpu.interp } else { 0 },
         color_ptr,
+        real_prev_ptr,
         depth_ptr,
         motion_ptr,
-        real_out_ptr,
-        interp_1080_ptr,
-        spatial_out_ptr,
-        job.delta_secs,
+        real_slot_ptr,
+        interp_ptr,
+        job.delta_secs.max(0.001),
         &job.view,
         job.jitter,
         scale,
-        real_reset,
-        reset,
+        cut,
+        interp_reset,
     );
-    gpu.real_ready = true;
-    gpu.interp_ready = true;
-    gpu.ready = false;
+    gpu.fi_have_prev = true;
+    gpu.fi_slot = prev_slot;
+    if interpolate {
+        gpu.queue.push_back(PresentFrame { slot, kind: FiKind::Interp });
+        gpu.fi_first_interp = false;
+    } else {
+        gpu.fi_first_interp = true;
+    }
+    gpu.queue.push_back(PresentFrame { slot, kind: FiKind::Real });
+    while gpu.queue.len() > 2 {
+        gpu.queue.pop_front();
+    }
     gpu.prev = Some(job.view);
     gpu.keep = vec![color, depth, motion];
 }
@@ -1418,7 +1286,7 @@ fn present(
     mode: Option<Res<UpscaleMode>>,
     cadence: Option<Res<crate::render::framegen::FrameCadence>>,
     mut report: PresentProfile,
-    gpu: Option<Res<MetalFxGpu>>,
+    gpu: Option<ResMut<MetalFxGpu>>,
     ui: Option<Res<crate::ui::gpu::UiGpu>>,
     edr: Option<Res<EdrConfig>>,
     fade: Option<Res<ScreenFade>>,
@@ -1436,48 +1304,41 @@ fn present(
     if !mode.is_metalfx() {
         return;
     }
-    let (Some(gpu), Some(pipelines)) = (gpu, pipelines) else { return };
+    let (Some(mut gpu), Some(pipelines)) = (gpu, pipelines) else { return };
     let fi = mode.is_interpolated();
     let cadence = cadence.as_deref().copied().unwrap_or_default();
     let (scene_view, scene_size, source) = if fi {
-        if cadence.heavy {
-            match gpu.real_output.as_ref().filter(|_| gpu.real_ready) {
-                Some(real) => (&real.view, real.size, "real heavy"),
+        let chosen = match gpu.queue.pop_front() {
+            Some(item) => {
+                gpu.last_presented = Some(item);
+                item
+            }
+            None => match gpu.last_presented {
+                Some(item) => item,
                 None => {
                     if !log.waiting {
                         log.waiting = true;
                         info!(
-                            "framegen: FI present waiting on a heavy tick for the previous 4K real frame (real {}, interp {}, frame {})",
-                            gpu.real_ready,
-                            gpu.interp_ready,
+                            "framegen: FI present waiting for the first frame (interpolator {}, frames {})",
+                            gpu.interp != 0,
                             gpu.frames
                         );
                     }
                     return;
                 }
-            }
-        } else if gpu.interp_ready {
-            let interpolated = if gpu.upscale { gpu.output.as_ref() } else { gpu.interp_1080.as_ref() };
-            match interpolated {
-                Some(output) => (&output.view, output.size, "interpolated light"),
-                None => return,
-            }
-        } else if gpu.real_ready {
-            match gpu.real_output.as_ref() {
-                Some(real) => (&real.view, real.size, "real light fallback"),
-                None => return,
-            }
-        } else {
-            if !log.waiting {
-                log.waiting = true;
-                info!(
-                    "framegen: FI present waiting on a light tick for the first 4K frame (real {}, interp {}, frame {})",
-                    gpu.real_ready,
-                    gpu.interp_ready,
-                    gpu.frames
-                );
-            }
-            return;
+            },
+        };
+        let target = match chosen.kind {
+            FiKind::Real => gpu.real_out[chosen.slot].as_ref(),
+            FiKind::Interp => gpu.interp_out[chosen.slot].as_ref(),
+        };
+        match target {
+            Some(output) => (
+                &output.view,
+                output.size,
+                if chosen.kind == FiKind::Real { "real" } else { "interpolated" },
+            ),
+            None => return,
         }
     } else {
         if gpu.scaler == 0 || !gpu.ready {
@@ -1526,7 +1387,7 @@ fn present(
             log.ts_logged = true;
             first
         }
-        "interpolated light" => {
+        "interpolated" => {
             let first = !log.interp_logged;
             log.interp_logged = true;
             first
@@ -1555,12 +1416,12 @@ fn present(
     }
     if trace_enabled() {
         info!(
-            "framegen trace: present source={source} heavy={} cadence_frame={} encode_frames={} real_ready={} interp_ready={} scene={}x{}",
+            "framegen trace: present source={source} heavy={} cadence_frame={} encode_frames={} queued={} have_prev={} scene={}x{}",
             cadence.heavy,
             cadence.count,
             gpu.frames,
-            gpu.real_ready,
-            gpu.interp_ready,
+            gpu.queue.len(),
+            gpu.fi_have_prev,
             scene_size.x,
             scene_size.y
         );

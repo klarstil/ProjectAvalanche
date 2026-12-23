@@ -18,7 +18,7 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::camera::CameraOutputMode;
 use bevy::render::{RenderApp, RenderStartup};
-use bevy::time::{Fixed, Virtual};
+use bevy::time::{Real, Virtual};
 
 use crate::render::post::{GamePostCamera, UpscaleMode};
 
@@ -168,9 +168,10 @@ pub struct MetalFxPresentCamera;
 #[extract_app(RenderApp)]
 pub struct MetalFxUiCamera;
 
-/// The frame cadence of the 30 Hz render / 60 Hz presentation mode: `heavy` on updates that consumed a fixed step
-/// (the level camera renders a new scene), `heavy == false` on light ticks (present the pre-computed interpolated
-/// frame). Outside frame interpolation `heavy` is always true.
+/// The deterministic 30 Hz render / 60 Hz presentation cadence. `heavy` alternates every update (the level camera
+/// renders a new scene on heavy ticks and the interpolated frame is presented on light ticks), independent of Bevy's
+/// fixed-step accumulation so a hitch cannot produce consecutive heavy frames. `interpolate` is false while the game
+/// is paused (`heavy` is then true every tick). Outside frame interpolation `heavy` is always true.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct FrameCadence {
@@ -178,12 +179,22 @@ pub struct FrameCadence {
     pub count: u64,
     pub delta_secs: f32,
     pub active: bool,
-    last_elapsed_ns: u64,
+    pub interpolate: bool,
+    phase: u8,
+    since_heavy: f32,
 }
 
 impl Default for FrameCadence {
     fn default() -> Self {
-        FrameCadence { heavy: true, count: 0, delta_secs: 1.0 / 30.0, active: false, last_elapsed_ns: 0 }
+        FrameCadence {
+            heavy: true,
+            count: 0,
+            delta_secs: 1.0 / 30.0,
+            active: false,
+            interpolate: false,
+            phase: 0,
+            since_heavy: 0.0,
+        }
     }
 }
 
@@ -237,10 +248,10 @@ impl Plugin for FrameGenPlugin {
             ExtractComponentPlugin::<MetalFxUiCamera>::default(),
         ));
         app.add_systems(Startup, (spawn_metalfx_present_camera, spawn_metalfx_ui_camera))
-            .add_systems(PreUpdate, (resolve_upscale, follow_jitter).chain())
+            .add_systems(PreUpdate, resolve_upscale)
             .add_systems(
                 Update,
-                (follow_cadence, follow_fi_camera, follow_ui_camera, follow_present_camera).chain(),
+                (follow_cadence, follow_fi_camera, follow_jitter, follow_ui_camera, follow_present_camera).chain(),
             );
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -300,15 +311,24 @@ pub fn jitter_offset(index: u32) -> Vec2 {
     Vec2::new(halton(index, 2) - 0.5, halton(index, 3) - 0.5)
 }
 
+/// MetalFX's `jitterOffsetX/Y` is the image-space pixel shift applied to the rendered frame, while Bevy's
+/// `TemporalJitter::offset` shifts the projection frustum (the image moves the opposite way).
+pub fn metal_jitter(offset: Vec2) -> Vec2 {
+    -offset
+}
+
 fn follow_jitter(
     mode: Option<Res<UpscaleMode>>,
+    cadence: Option<Res<FrameCadence>>,
     mut cameras: Query<(Entity, Option<&mut TemporalJitter>), With<GamePostCamera>>,
     mut commands: Commands,
     mut count: Local<u32>,
 ) {
     let active = mode.is_some_and(|m| m.is_metalfx());
     if active {
-        *count = count.wrapping_add(1).max(1);
+        if cadence.as_ref().is_none_or(|c| c.heavy) {
+            *count = count.wrapping_add(1).max(1);
+        }
         let offset = jitter_offset(*count);
         for (entity, jitter) in &mut cameras {
             match jitter {
@@ -328,39 +348,54 @@ fn follow_jitter(
     }
 }
 
+fn step_cadence(cadence: FrameCadence, fi: bool, paused: bool, dt: f32) -> FrameCadence {
+    if !fi {
+        return FrameCadence {
+            heavy: true,
+            count: cadence.count + 1,
+            delta_secs: 1.0 / 60.0,
+            active: false,
+            interpolate: false,
+            phase: 0,
+            since_heavy: 0.0,
+        };
+    }
+    let started = !cadence.active;
+    let heavy = paused || cadence.phase % 2 == 0;
+    let mut since_heavy = cadence.since_heavy + dt;
+    let delta_secs = if heavy {
+        if started || since_heavy <= 0.0 {
+            1.0 / 30.0
+        } else {
+            since_heavy
+        }
+    } else {
+        cadence.delta_secs
+    };
+    if heavy {
+        since_heavy = 0.0;
+    }
+    FrameCadence {
+        heavy,
+        count: cadence.count + 1,
+        delta_secs,
+        active: true,
+        interpolate: !paused,
+        phase: if paused { 0 } else { cadence.phase.wrapping_add(1) },
+        since_heavy,
+    }
+}
+
 fn follow_cadence(
     mode: Option<Res<UpscaleMode>>,
-    fixed: Option<Res<Time<Fixed>>>,
+    real: Option<Res<Time<Real>>>,
     virtual_time: Option<Res<Time<Virtual>>>,
     mut cadence: ResMut<FrameCadence>,
 ) {
     let fi = mode.is_some_and(|m| m.is_interpolated());
     let paused = virtual_time.as_ref().is_some_and(|v| v.is_paused() || v.relative_speed() == 0.0);
-    let Some(fixed) = fixed else {
-        let next = FrameCadence {
-            heavy: true,
-            count: cadence.count + 1,
-            delta_secs: 1.0 / 30.0,
-            active: fi,
-            ..*cadence
-        };
-        if *cadence != next {
-            *cadence = next;
-        }
-        return;
-    };
-    let timestep_ns = (fixed.timestep().as_nanos() as u64).max(1);
-    let timestep_s = fixed.timestep().as_secs_f32();
-    let elapsed_ns = fixed.elapsed().as_nanos() as u64;
-    let steps = elapsed_ns.saturating_sub(cadence.last_elapsed_ns) / timestep_ns;
-    let heavy = !fi || paused || steps > 0;
-    let next = FrameCadence {
-        heavy,
-        count: if heavy { cadence.count + 1 } else { cadence.count },
-        delta_secs: if heavy { steps.max(1) as f32 * timestep_s } else { cadence.delta_secs },
-        active: fi,
-        last_elapsed_ns: elapsed_ns,
-    };
+    let dt = real.as_ref().map_or(1.0 / 60.0, |t| t.delta_secs()).clamp(0.0, 0.5);
+    let next = step_cadence(*cadence, fi, paused, dt);
     if *cadence != next {
         *cadence = next;
     }
@@ -578,6 +613,8 @@ pub(crate) mod ffi {
             device: *mut c_void,
             input_width: i32,
             input_height: i32,
+            output_width: i32,
+            output_height: i32,
             color_format: i32,
             output_format: i32,
             depth_format: i32,
@@ -585,22 +622,13 @@ pub(crate) mod ffi {
             ui_format: i32,
             requires_prev_color: i32,
         ) -> *mut c_void;
-        pub fn avalanche_framegen_spatial_scaler_create(
-            device: *mut c_void,
-            input_width: i32,
-            input_height: i32,
-            output_width: i32,
-            output_height: i32,
-            color_format: i32,
-            output_format: i32,
-        ) -> *mut c_void;
-        pub fn avalanche_framegen_spatial_scaler_destroy(scaler: *mut c_void);
         pub fn avalanche_framegen_interpolator_destroy(interp: *mut c_void);
         #[allow(clippy::too_many_arguments)]
         pub fn avalanche_framegen_frame_submit(
             queue: *mut c_void,
             temporal: *mut c_void,
             color: *mut c_void,
+            prev_color: *mut c_void,
             depth: *mut c_void,
             motion: *mut c_void,
             real_output: *mut c_void,
@@ -739,5 +767,32 @@ mod tests {
         }
         // Halton(1, 2) = 0.5 → 0.0; Halton(1, 3) = 1/3 → -1/6.
         assert!((first.x).abs() < 1e-6 && (first.y + 1.0 / 6.0).abs() < 1e-6);
+        assert_eq!(metal_jitter(first), -first);
+    }
+
+    #[test]
+    fn the_cadence_alternates_heavy_and_light_independent_of_frame_time() {
+        let mut cadence = FrameCadence::default();
+        let mut heavies = Vec::new();
+        for i in 0..10 {
+            cadence = step_cadence(cadence, true, false, if i == 5 { 0.09 } else { 1.0 / 60.0 });
+            heavies.push(cadence.heavy);
+            assert!(cadence.interpolate);
+        }
+        assert_eq!(
+            heavies,
+            vec![true, false, true, false, true, false, true, false, true, false],
+            "a slow frame does not produce consecutive heavy frames"
+        );
+        let mut cadence = FrameCadence::default();
+        for _ in 0..6 {
+            cadence = step_cadence(cadence, false, false, 1.0 / 60.0);
+            assert!(cadence.heavy && !cadence.interpolate && !cadence.active);
+        }
+        let mut cadence = FrameCadence::default();
+        for _ in 0..4 {
+            cadence = step_cadence(cadence, true, true, 1.0 / 60.0);
+            assert!(cadence.heavy && !cadence.interpolate, "a paused game renders real frames");
+        }
     }
 }

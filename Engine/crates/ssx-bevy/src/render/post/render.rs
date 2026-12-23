@@ -754,7 +754,7 @@ fn post_rest(
                 rest.size,
                 sizes.output,
                 extracted,
-                jitter.map_or(Vec2::ZERO, |j| j.offset),
+                jitter.map_or(Vec2::ZERO, |j| crate::render::framegen::metal_jitter(j.offset)),
                 cadence.as_ref().map_or(1.0 / 30.0, |c| c.delta_secs),
                 reset.is_some_and(|r| r.0),
             );
