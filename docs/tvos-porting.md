@@ -1091,10 +1091,11 @@ render-attachment surface); GPU-optimization and optimize-blit toggles pending d
 
 **What tvOS 27 does.** `CAMetalLayer` presents extended-linear content in Display P3 (`UIScreen.currentEDRHeadroom`
 reports the headroom; `CALayer.preferredDynamicRange` is the tvOS 26+ opt-in) and `AVDisplayManager` switches the TV
-to an HDR mode for a 3840×2160 PQ/BT.2020 HEVC criterion (when `isDisplayCriteriaMatchingEnabled`). MetalFX
-(`MTLFXTemporalScaler`, `MTLFXFrameInterpolator`) is available from tvOS 27.2 (`supportsDevice:` gates it per device);
-there is still no timestamp query inside encoders, but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a
-whole-frame GPU time.
+to an HDR mode for a 1920×1080 PQ/BT.2020 HEVC criterion (a hint; the display criterion requires Match Content). The
+drawable itself is 1920×1080 (patched winit T59 sets the view's `contentScaleFactor` to 1) so the TV performs the 4K
+upscale and the renderer never targets 3840×2160. MetalFX (`MTLFXTemporalScaler`, `MTLFXFrameInterpolator`) is
+available from tvOS 27.2 (`supportsDevice:` gates it per device); there is still no timestamp query inside encoders,
+but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
 
 **Workaround / architecture (code-proven, device pending).**
 - **Surface and color space (`bevy_render` T57, `wgpu-hal` T56):** tvOS with EDR enabled prefers `Rgba16Float` and
@@ -1120,23 +1121,40 @@ whole-frame GPU time.
   `MotionVectorPrepass` is added to the level camera only when the resolved mode is MetalFX, and the
   terrain/object/character prepass fragments write velocity with Bevy's `calculate_motion_vector` (Bevy stores
   `current − previous` UV delta; the render path flips the sign and scales by the input size for MetalFX's pixel
-  delta convention). The 60 Hz temporal scaler path renders the scene (no UI or fade) to the `Rgba16Float`
-  render-height target, captures the scene/depth/motion textures in `post_rest`, commits an
-  `MTLFXTemporalScaler` command buffer on wgpu's `MTLCommandQueue` in `NextFrameImages` (after wgpu submission)
-  into a 4K output texture, and the 60 Hz `MetalFxPresentCamera` pass composites that output with the isolated UI
-  texture and `ScreenFade` (`render/post/metalfx_present.wgsl`). History resets on the first frame, resizes and
-  render-side camera discontinuities; the frame interpolator (30 Hz render / 60 Hz cached present, `color_prev` /
-  `color_interp`, `FrameCadence`) stays opt-in (`SSX_FRAMEGEN=1`) and device-gated. The device scaler encode/present
-  path itself has not been run on the Apple TV since this wiring landed; Metal Debugger/System Trace checks remain.
-- **Thermals (PR-5):** `main.m` observes `NSProcessInfoThermalStateDidChangeNotification`; `render/thermal.rs`
-  drives a staged governor (`SSX_THERMAL=log` default logs only; `SSX_THERMAL=govern` sheds in order): after 1 s hot
-  (`Serious`/`Critical` or rolling whole-frame GPU > 14.5 ms), particles are multiplied first (0.65 at 1080p), then
-  the render/upscaler height steps 1080 → 900 → 810 (`RenderScale` target and `MetalFxSizes.scene`, so the MetalFX
-  scaler recreates for the new input size), with a 0.5 emission multiplier at 810p; recovery walks back in reverse
-  after 3 s cool (`Nominal` and GPU < 12.5 ms). `perf.tsv` carries `thermal` and `render_h` columns; the detailed
-  overlay adds a `thermal <state> · <height>p` line.
-- **Budget matrix:** see the merged plan's §9 and `docs/tvos-flags.md`; device numbers are pending on the physical
-  Apple TV (swapchain `Rgba16Float` drawables ≈ +95 MiB, `color_prev`/`color_interp` ≈ 16 MiB each at 1080p).
+  delta convention); the interpolator's jitter is converted to MetalFX's image-space pixel shift. The renderer caps
+  presentation at 1080p and lets the TV upscale to 4K: winit T59 makes the window and drawable 1920x1080, `hdr.m`
+  requests a 1920x1080 HEVC PQ/BT.2020 60 Hz display criterion (a hint), and `render_scale` keeps the scene/output at
+  1080p (only the MetalFX path may drop to 900p under the governor and MetalFX-upscale back to 1080p).
+  `SSX_UPSCALE=metalfx-fg` runs frame interpolation at the current render resolution: the interpolator follows
+  Apple's sample contract (`requiresPrevColorTexture` YES with explicit ping-pong `prevColorTexture` over two real
+  1080p slots; descriptor input = depth/motion render size, output = 1080p), so at native 1080p it runs without a
+  temporal scaler and a 900p fallback runs the temporal scaler (900→1080) for real frames and the interpolator
+  (depth/motion 900 → output 1080) for the interpolated frame, with no spatial scaler. Heavy and light ticks
+  alternate deterministically (30 Hz render / 60 Hz present, independent of `Time<Fixed>`); each heavy encode pushes
+  `[interpolated, real]` to a present queue and the 60 Hz `MetalFxPresentCamera` pass consumes one frame per tick
+  and composites it with the isolated UI and `ScreenFade` (`render/post/metalfx_present.wgsl`). A slow frame does not
+  reset history: resets happen only on cuts, the first frame and resizes. Paused games render real frames without
+  interpolation. The encoder logs `framegen:` lines with scaler/texture dimensions, upscale on/off, reset reason,
+  combined raw MetalFX GPU time and the selected present source, and simulator runs verify the unsupported fallback
+  (`requested metalfx-fg -> active off`).
+- **Instrumentation:** wgpu labels its scene/present command buffers and encoders; the raw MetalFX path labels its
+  command buffers (`ssx_framegen_frame`, `ssx_framegen_temporal`, `ssx_framegen_real`, `ssx_framegen_interp`,
+  `ssx_framegen_copy_real`). `SSX_FRAMEGEN_TSV` / `SSX_FRAMEGEN_PROFILE` split the raw work into per-stage labeled
+  command buffers with completion handlers and write a per-frame TSV (presented source, heavy tick, drawable/render
+  sizes, present interval, drawable acquire wait, encode/present CPU ms, wgpu GPU ms, raw MetalFX GPU ms, reset
+  reason, per-stage GPU ms). `SSX_METAL_CAPTURE` captures a `.gputrace` from `SSX_METAL_CAPTURE_FRAME` for
+  `SSX_METAL_CAPTURE_FRAMES` frames; `SSX_METAL_HUD=1` puts `MetalHudEnabled` into the built Info.plist.
+- **Thermals / dynamic resolution (PR-5):** `main.m` observes `NSProcessInfoThermalStateDidChangeNotification`;
+  `render/thermal.rs` defaults to `govern` (use `SSX_THERMAL=log` for diagnostics, `off` to disable). A 3 s warmup
+  after each level load ignores the load hitch and single outliers. Sustained hot conditions (`Serious`/`Critical`,
+  smoothed frame time > 18 ms for 1 s, or GPU > 22 ms) multiply particles first (0.65), then — only when the MetalFX
+  temporal scaler is available — drop the render from 1080p to 900p (jumping straight to 900p above 24 ms/frame) and
+  restore in reverse after 3 s cool (frame < 16.8 ms, GPU < 18 ms). `perf.tsv` carries `thermal` and `render_h`
+  (the actual rendered height, published by the display path as `ActiveRenderHeight`); the detailed overlay adds a
+  `thermal <state> · <height>p` line. MetalFX encode skips a job whose scaler/interpolator size key no longer matches
+  the target, so a resolution transition cannot feed mismatched textures.
+- **Budget matrix:** see the merged plan's §9 and `docs/tvos-flags.md`; output is capped at 1080p (the TV upscales to
+  4K), with 900p only as the governor fallback.
 
 **Rule.** Gate HDR/MetalFX on runtime capability and keep the SDR 60 Hz path as both default and fallback; measure the
 `phys_footprint` ceiling on the device before flipping any opt-in default.

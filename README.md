@@ -193,19 +193,23 @@ The platform notes, the app shell and the full device checklist are in `Engine/p
 `docs/tvos-porting.md`.
 
 **HDR, MetalFX and thermals.** The tvOS build opts into HDR/EDR output when the OS supports it (`SSX_EDR=0` forces
-the SDR 8-bit path): an `Rgba16Float` extended-linear Display P3 swapchain (the Apple TV is asked for a 3840×2160
-PQ TV mode), an EDR display mapper over the unchanged SSX code-space look, an isolated linear UI texture, and a
-hardware GPU timing source (Metal command-buffer completion handlers, whole-frame). `SSX_UPSCALE=metalfx|metalfx-fg`
-selects MetalFX temporal upscaling / frame interpolation (tvOS 27.2+; `SSX_FRAMEGEN=1` while opt-in), and the
-thermal governor (`SSX_THERMAL=log|govern`) logs `NSProcessInfo.thermalState` and can step the render height down
-(1080 → 900 → 810). FIFO present pacing is the sole pacer on tvOS (`bevy_framepace` and `SSX_FPS_CAP` are gone;
-`SSX_PRESENT_MIN_MS` remains opt-in). The full flag list is in `docs/tvos-flags.md`.
+the SDR 8-bit path): an `Rgba16Float` extended-linear Display P3 swapchain, a 1920×1080 window and Metal drawable
+(`winit` T59, so the TV performs the 4K upscale and the renderer never targets 3840×2160), an EDR display mapper over
+the unchanged SSX code-space look, an isolated linear UI texture, and a hardware GPU timing source (Metal
+command-buffer completion handlers, whole-frame). `SSX_UPSCALE=metalfx|metalfx-fg` selects MetalFX temporal
+upscaling / frame interpolation (tvOS 27.2+; frame interpolation uses explicit ping-pong previous-color textures and
+alternates 30 Hz render / 60 Hz present). The thermal governor (`SSX_THERMAL=log|govern`, default `govern`) logs
+`NSProcessInfo.thermalState` and, after a 3 s level-load warmup, sheds particles and then drops the MetalFX render
+from 1080p to 900p only when the MetalFX scaler is available (no 810p). FIFO present pacing is the sole pacer on tvOS
+(`bevy_framepace` and `SSX_FPS_CAP` are gone; `SSX_PRESENT_MIN_MS` remains opt-in). The full flag list is in
+`docs/tvos-flags.md`.
 
 ### Measured on the Apple TV
 
 Numbers from a physical **Apple TV 4K (4th generation, Apple A19 GPU, 8 GB unified memory, tvOS 27.2.1 24K157)**
-on 2026-12-22. The game renders at 1920×1080 and presents at 3840×2160 with a 60 fps cap and the 512 px texture
-cap. The signed IPA was 4.1 GB (Personal Team, `--no-extended-va`); the staged data carried 3051 prebaked ASTC
+on 2026-12-22 (before the 2026-12-23 1080p-drawable change: those runs rendered at 1920×1080 and presented at
+3840×2160; the current build presents at 1920×1080 and lets the TV upscale). They used a 60 fps cap and the 512 px
+texture cap. The signed IPA was 4.1 GB (Personal Team, `--no-extended-va`); the staged data carried 3051 prebaked ASTC
 entries (527.7 MiB), and reusing an unchanged prebake cache took 8.4 s. The device reported `BC yes, ASTC yes,
 ASTC HDR yes` and at the time selected **BC** as the texture target (the prebaked ASTC cache was bypassed unless
 `SSX_TEXTURE_FORMAT=astc`; since the PR-5 ASTC fix tvOS honours the prebaked ASTC_LDR cache by default and
@@ -238,7 +242,8 @@ Across all runs `devicectl` found no `JetsamEvent` for the app. Those runs preda
 carried no GPU times because Metal reported no timestamp queries inside encoders. Since T55 the
 `MTLCommandBuffer` completion handler (`GPUStartTime`/`GPUEndTime`) fills `perf.tsv`'s `gpu_frame`/`gpu_p95` and the
 overlay's `Detailed` GPU line with whole-frame completion times (the per-pass columns stay 0); the device
-measurement of the HDR/EDR + MetalFX path is still pending.
+measurement of the 1080p-drawable + HDR/EDR + MetalFX frame-interpolation path is still pending (`SSX_FRAMEGEN_TSV`,
+`SSX_METAL_CAPTURE` and `SSX_METAL_HUD=1` provide the profiling instrumentation for it).
 
 ## SSX 2012 DLC, title update and level 15
 

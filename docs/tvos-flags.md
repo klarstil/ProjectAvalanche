@@ -21,10 +21,16 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 | `SSX_EDR_PAPER_WHITE` | positive number (default `1.15`) | `1.15` | The SDR white level of the EDR display mapper (SDR content sits at `paper_white` linear; highlights use headroom above it). |
 | `SSX_EDR_KNEE` | `0.05`–`0.95` (default `0.80`) | `0.80` | Where the EDR highlight shoulder starts. |
 | `SSX_HDR_UI` | `0`, `off`, `false` disables; anything else enables | on (when EDR is on) | Isolated linear-premultiplied `Rgba16Float` UI texture composited over the linear scene; `0` keeps the legacy `Rgba8Unorm` UI path. |
-| `SSX_UPSCALE` | `off`, `fsr`, `metalfx`, `metalfx-fg` | `off` | The single low-resolution upscaler: `fsr` (FSR 1 EASU/RCAS; disabled under EDR), `metalfx` (MetalFX temporal scaler), `metalfx-fg` (temporal scaler + frame interpolator). FSR and MetalFX are never scheduled together. |
-| `SSX_FRAMEGEN` | `0`, `off`, `false`; `1`, `on`, `true`; `auto` (default) | `auto` (off until the PR-3 device gate passes) | MetalFX frame generation opt-in; also disabled on a fixed clock (`--record`/benchmark/screenshots). |
-| `SSX_FRAMEGEN_RENDER_HEIGHT` | lines `540`–`2160` (default `1080`) | `1080` | The internal render height fed to the temporal scaler/frame interpolator. |
-| `SSX_THERMAL` | `off`, `log` (default), `govern` | `log` | Thermal governor: `log` logs `NSProcessInfo.thermalState`/GPU transitions, `govern` sheds render resolution (1080 → 900 → 810) when hot or GPU > 14.5 ms, `off` disables. |
+| `SSX_UPSCALE` | `off`, `fsr`, `metalfx`, `metalfx-fg` | `off` | MetalFX mode. The renderer never upscales above 1080p (the TV upscales 1080p to 4K): `metalfx-fg` interpolates at the current render resolution (1080p native, or 900p upscaled to 1080p under the governor); `metalfx`/`fsr` only upscale a 900p fallback to 1080p. |
+| `SSX_FRAMEGEN` | `0`, `off`, `false`; `1`, `on`, `true`; `auto` (default) | `auto` | MetalFX frame-generation switch: `auto` enables frame interpolation when `SSX_UPSCALE=metalfx-fg` is requested and the interpolator is supported; `0` turns interpolation off (`metalfx-fg` resolves to `metalfx`), `1` forces the supported path. Also disabled on a fixed clock (`--record`/benchmark/screenshots). |
+| `SSX_FRAMEGEN_RENDER_HEIGHT` | lines `540`–`2160` (default `1080`) | `1080` | Legacy internal render-height hint; the tvOS renderer is capped at 1080p (desktop builds may still use lower values). |
+| `SSX_SNOW_TRACKS` | `off`, `heightfield` | unset (tile system) | `off` disables snow tracks; `heightfield` selects the 2048² `Rg16Float` toroidal `[depth, berm]` heightfield (256 m cell, 0.125 m texel, 40 m rider falloff, 2-sample 1-step POM + screen-derivative normals) stamped from `CasterContact` (including landing impulse and tangent slip) instead of the tile/lookup system. Logs the mode, center material publishes, and periodic stamp/upload/carve/contact timing. |
+| `SSX_THERMAL` | `off`, `log`, `govern` (default) | `govern` | Dynamic pacing governor: `govern` sheds particle emission first, then (only when the MetalFX temporal scaler is available) drops the render from 1080p to 900p when the smoothed frame time exceeds 18 ms (jumping straight to 900p above 24 ms) or GPU time exceeds 22 ms, or the thermal state is `Serious`/`Critical`. A 3 s warmup after each level load ignores the load hitch; recovery requires 3 s cool (frame < 16.8 ms, GPU < 18 ms). `log` only logs transitions, `off` disables. Never renders above 1080p or below 900p. |
+| `SSX_FRAMEGEN_TSV` | path (relative to the app's Caches folder or absolute) | unset (off) | Profiling story: writes a per-frame TSV (presented source, heavy tick, drawable and render sizes, present interval, drawable acquire wait, encode/present CPU ms, wgpu whole-frame GPU ms, raw MetalFX GPU ms, reset reason, per-stage MetalFX GPU ms) and switches the raw MetalFX command buffers to one labeled command buffer per stage. |
+| `SSX_FRAMEGEN_PROFILE` | set to any value | unset (off) | Splits the raw MetalFX command buffers into labeled per-stage command buffers with completion handlers (same as `SSX_FRAMEGEN_TSV` without the TSV file). |
+| `SSX_METAL_CAPTURE` | `.gputrace` path | unset (off) | Starts an `MTLCaptureManager` GPU trace at `SSX_METAL_CAPTURE_FRAME` (default 120) for `SSX_METAL_CAPTURE_FRAMES` (default 10) MetalFX frames. |
+| `SSX_METAL_CAPTURE_FRAME`, `SSX_METAL_CAPTURE_FRAMES` | non-negative integers | `120`, `10` | Capture start frame and frame count for `SSX_METAL_CAPTURE`. |
+| `SSX_METAL_HUD` | `1`, `on`, `true`, `yes` | unset (off) | Read by `tvos-bundler xcode`/`build-device` when rendering `Info.plist`: sets `MetalHudEnabled` to true for the Metal Performance HUD (the app can also set `MTL_HUD_ENABLED=1`, `MTL_HUD_LOG_ENABLED=1`, `MTL_HUD_ENCODER_TIMING_ENABLED=1` in its environment). |
 | `SSX_ODR` | `off`, `0`, `false` (case-sensitive) | unset (auto) | Skips passing `--odr-index` to the game on tvOS, so a staged `GameData/Odr/index.tsv` is not requested. |
 | `SSX_GAME_CENTER` | `off`, `0`, `false` (case-sensitive) | unset (on when the app carries the Game Center entitlement) | Skips `GKLocalPlayer` authentication and achievement reporting in the app shell (`src/main.m`). |
 | `SSX_ICLOUD` | `off`, `0`, `false` (case-sensitive) | unset (on when the app carries the iCloud key-value entitlement) | Skips the `NSUbiquitousKeyValueStore` merge/push; the local `NSUserDefaults` save mirror stays on. |
@@ -42,9 +48,11 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
   `presentDrawable:afterMinimumDuration:` cadence (`T52`).
 - **EDR/HDR.** With `SSX_EDR` on (the default on tvOS), `bevy_render` chooses an `Rgba16Float` surface with the
   extended-linear Display P3 color space (or extended-linear sRGB when P3 is unavailable); `wgpu-hal` T56 maps
-  `ExtendedDisplayP3` to `kCGColorSpaceExtendedLinearDisplayP3` and sets `CALayer.preferredDynamicRange`; the main-thread
-  shell (`Engine/platform/tvos/src/hdr.m`) asks `AVDisplayManager` for a 3840×2160 HEVC PQ BT.2020 60 Hz display
-  criterion and polls `UIScreen.currentEDRHeadroom`/`isDisplayModeSwitchInProgress` into lock-free atomics. The 3-D post
+  `ExtendedDisplayP3` to `kCGColorSpaceExtendedLinearDisplayP3` and sets `CALayer.preferredDynamicRange`; `winit` T59
+  sets the tvOS view's `contentScaleFactor` to 1 so the window physical size and Metal drawable are 1920×1080 (the TV
+  performs the 4K upscale); the main-thread shell (`Engine/platform/tvos/src/hdr.m`) asks `AVDisplayManager` for a
+  1920×1080 HEVC PQ BT.2020 60 Hz display criterion (a hint) and polls
+  `UIScreen.currentEDRHeadroom`/`isDisplayModeSwitchInProgress` into lock-free atomics. The 3-D post
   chain renders the code-space SSX look unchanged and adds the EDR shoulder from the pre-Hable scene
   (`render/post/edr.wesl`); the isolated linear UI texture (`SSX_HDR_UI`) and the 2-D `edr_encode` pass composite in
   linear Display P3. `SSX_EDR=0` forces the SDR 8-bit path.
@@ -52,20 +60,42 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
   `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` in a completion handler. The perf table's `gpu_frame`/`gpu_p95` and the
   overlay's `Detailed` GPU number are whole-frame completion times (`views`/`cull`/`shadow`/`main`/`post` stay 0), and
   the benchmark report says "measured (whole-frame completion)". `WGPU_METAL_GPU_TIMING=0` turns the handlers off.
-- **Upscaling / frame generation.** `SSX_UPSCALE` selects exactly one path (`off`, `fsr`, `metalfx`, `metalfx-fg`);
-  FSR is disabled under EDR, and `SSX_FRAMEGEN=1` opts into the MetalFX frame interpolator once the device gate has
-  passed (it stays off on a fixed clock). The MetalFX bridge is `Engine/platform/tvos/src/framegen.m` (tvOS 27.2+,
-  runtime `supportsDevice:` check; the startup log names the supported scalers). MetalFX requests resolve at runtime:
-  unsupported platforms, `SSX_EDR=0`, or a failed scaler creation log `framegen: upscale requested metalfx -> active
-  off` and run the existing `off` path; `metalfx-fg` without `SSX_FRAMEGEN=1` or an interpolator resolves to
-  `metalfx`.
+- **Upscaling / frame generation.** The renderer caps output at 1080p and lets the TV upscale to 4K; the HDR display
+  criterion therefore requests 1920x1080 HEVC PQ/BT.2020 at 60 Hz. `SSX_UPSCALE=metalfx-fg` enables frame
+  interpolation at the current render resolution: at native 1080p the interpolator runs without a temporal scaler,
+  while a 900p governor fallback runs the temporal scaler (900→1080) for real frames and the interpolator
+  (depth/motion 900, output 1080) for the interpolated frame; no spatial scaler is used. The interpolator follows
+  Apple's sample contract: `requiresPrevColorTexture` is YES with an explicit ping-pong `prevColorTexture` (two real
+  slots at output size), jitter is passed in image-space pixels, and history resets only on cuts, the first frame and
+  resizes. Heavy and light ticks alternate deterministically (30 Hz render / 60 Hz present, independent of
+  `Time<Fixed>`); each heavy encode queues the interpolated then real frame and the 60 Hz present pass consumes one
+  frame per tick, so a hitch cannot skip frames or reset history. `SSX_FRAMEGEN=auto` (the default) enables
+  interpolation when `metalfx-fg` is requested and the interpolator is supported (`SSX_FRAMEGEN=0` resolves
+  `metalfx-fg` to `metalfx`; it also stays off on a fixed clock). The MetalFX bridge is
+  `Engine/platform/tvos/src/framegen.m` (tvOS 27.2+, runtime `supportsDevice:` check; the startup log names the
+  supported scalers). Unsupported platforms, `SSX_EDR=0`, or a failed scaler creation log `framegen: upscale requested
+  metalfx -> active off` and run the existing `off` path.
+- **Command-buffer labels and profiling.** wgpu labels its scene/present command buffers and encoders; the raw
+  MetalFX path labels its command buffers (`ssx_framegen_frame`, `ssx_framegen_temporal`, `ssx_framegen_real`,
+  `ssx_framegen_interp`, `ssx_framegen_copy_real`) so the Metal Performance HUD and Instruments attribute cost.
+  `SSX_FRAMEGEN_TSV`/`SSX_FRAMEGEN_PROFILE` split the raw work into per-stage command buffers with completion
+  handlers and write the per-frame profiling TSV (`acquire_ms` is the drawable wait measured around `prepare_windows`).
+  `SSX_METAL_CAPTURE` captures a GPU trace of consecutive frames.
 - **Textures.** tvOS now defaults to the prebaked **ASTC_LDR** cache (`SSX_TEXTURE_FORMAT=bc` is the escape hatch);
   `SSX_TEXTURE_FORMAT=astc|rgba` still overrides.
-- **Thermals.** `Engine/platform/tvos/src/main.m` observes `NSProcessInfoThermalStateDidChangeNotification`;
-  `SSX_THERMAL=log` (default) logs state/GPU/headroom changes, `govern` sheds particles first and then the render
-  height 1080 → 900 → 810 after 1 s hot (`Serious`/`Critical` or the rolling GPU completion time above 14.5 ms),
-  restoring in reverse after 3 s cool. `perf.tsv` reports `thermal` (0–3) and `render_h`, and the detailed overlay
-  shows the thermal state and render height.
+- **Snow tracks.** The tile/lookup system stays the default. `SSX_SNOW_TRACKS=heightfield` selects the rider-centred
+  heightfield A/B path: a 2048² `Rg16Float` `[depth, berm]` map stamped from `CasterContact` (depth, spray, landing
+  impulse, tangent slip), uploaded as dirty rectangles, shaded with screen-derivative normals and a 2-sample 1-step POM
+  plus untouched-snow early-out inside a 40 m falloff. The shader switches on `SnowTrackParams.height.w`; the periodic
+  log reports stamped texels, uploads, carve texels, cell clears, contact state and ms/frame. `SSX_SNOW_TRACKS=off`
+  keeps both disabled.
+- **Thermals / dynamic resolution.** `Engine/platform/tvos/src/main.m` observes
+  `NSProcessInfoThermalStateDidChangeNotification`; the governor defaults to `govern`: after a 3 s warmup grace that
+  ignores the level-load hitch and single outliers, particles shed first (0.65 emission), then (only when the MetalFX
+  temporal scaler is available) the render drops from 1080p to 900p with MetalFX upscaling back to 1080p (the TV
+  upscales to 4K) and 0.5 emission; a steady 60 Hz (frame < 16.8 ms, GPU < 18 ms) restores in reverse after 3 s cool.
+  `perf.tsv` reports `thermal` and `render_h` (the actual height the display path renders at — `ActiveRenderHeight`);
+  the detailed overlay shows the thermal state and render height.
 
 ### `SSX_PRESENT_MIN_MS`
 
