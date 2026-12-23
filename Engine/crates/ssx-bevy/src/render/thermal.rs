@@ -14,6 +14,12 @@ static THERMAL_STATE: AtomicU8 = AtomicU8::new(0);
 static GPU_MS_MILLI: AtomicU64 = AtomicU64::new(0);
 static EMISSION_MILLI: AtomicU32 = AtomicU32::new(1000);
 
+/// The render height the display path actually renders at (1080p native, or the 900p MetalFX fallback). Written by
+/// the display's render-scale system and read by `perf.tsv`, so the table records the real height rather than the
+/// governor's requested one.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActiveRenderHeight(pub u32);
+
 /// The particle emission multiplier the governor asks for (1.0 nominal, shed in order with the resolution steps).
 pub fn emission_scale() -> f32 {
     EMISSION_MILLI.load(Ordering::Relaxed) as f32 / 1000.0
@@ -99,10 +105,13 @@ impl ThermalMode {
 pub struct ThermalGovernor {
     pub mode: ThermalMode,
     pub state: ThermalState,
-    /// Shed stage: 0 full, 1 particles shed, 2 render height 900, 3 render height 810.
+    /// Shed stage: 0 full, 1 particles shed, 2/3 the 900p MetalFX render fallback.
     pub shed: u8,
     pub gpu_ms: f32,
     pub frame_ms: f32,
+    /// Remaining warmup grace after a level load, during which the load hitch is ignored.
+    pub warmup: f32,
+    last_run: Option<u32>,
     hot_secs: f32,
     cool_secs: f32,
 }
@@ -115,6 +124,8 @@ impl Default for ThermalGovernor {
             shed: 0,
             gpu_ms: 0.0,
             frame_ms: 0.0,
+            warmup: WARMUP_SECS,
+            last_run: None,
             hot_secs: 0.0,
             cool_secs: 0.0,
         }
@@ -141,15 +152,26 @@ impl ThermalGovernor {
         emission_for_shed(self.shed)
     }
 
-    /// Advance the governor's shed stage by `dt` seconds: particles first, then 1080 → 900 → 810, restoring in
-    /// reverse order with hysteresis. Returns the stage/state before the tick when it changed.
-    fn tick(&mut self, state: ThermalState, gpu: f32, frame: f32, dt: f32) -> Option<(ThermalState, u8)> {
+    /// Advance the governor's shed stage by `dt` seconds: particles first, then the 900p MetalFX fallback, restoring
+    /// in reverse order with hysteresis. `can_downscale` is false when the MetalFX upscaler is unavailable (then only
+    /// particles may be shed). Returns the stage/state before the tick when it changed.
+    fn tick(&mut self, state: ThermalState, gpu: f32, frame: f32, dt: f32, can_downscale: bool) -> Option<(ThermalState, u8)> {
         let before = (self.state, self.shed);
         self.state = state;
         self.gpu_ms = gpu;
         self.frame_ms = frame;
         if self.mode != ThermalMode::Govern {
             self.shed = 0;
+            self.hot_secs = 0.0;
+            self.cool_secs = 0.0;
+            return (before != (self.state, self.shed)).then_some(before);
+        }
+        if !can_downscale && self.shed > 1 {
+            self.shed = 1;
+        }
+        let max_shed = if can_downscale { 3 } else { 1 };
+        if self.warmup > 0.0 {
+            self.warmup = (self.warmup - dt.max(0.0)).max(0.0);
             self.hot_secs = 0.0;
             self.cool_secs = 0.0;
             return (before != (self.state, self.shed)).then_some(before);
@@ -162,11 +184,11 @@ impl ThermalGovernor {
             if self.hot_secs >= SHED_SECS {
                 self.hot_secs = 0.0;
                 let target = if state >= ThermalState::Critical || frame > FRAME_JUMP_MS || gpu > GPU_JUMP_MS {
-                    3
+                    max_shed
                 } else {
-                    (self.shed + 1).min(3)
+                    (self.shed + 1).min(max_shed)
                 };
-                self.shed = self.shed.max(target);
+                self.shed = self.shed.max(target).min(max_shed);
             }
         } else if cool {
             self.hot_secs = 0.0;
@@ -187,7 +209,9 @@ pub struct ThermalPlugin;
 
 impl Plugin for ThermalPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ThermalGovernor>().add_systems(Update, governor);
+        app.init_resource::<ThermalGovernor>()
+            .init_resource::<ActiveRenderHeight>()
+            .add_systems(Update, governor);
     }
 }
 
@@ -195,12 +219,26 @@ const GPU_LIMIT_MS: f32 = 22.0;
 const GPU_COOL_MS: f32 = 18.0;
 const GPU_JUMP_MS: f32 = 26.0;
 const FRAME_LIMIT_MS: f32 = 18.0;
-const FRAME_COOL_MS: f32 = 17.0;
+const FRAME_COOL_MS: f32 = 16.8;
 const FRAME_JUMP_MS: f32 = 24.0;
 const SHED_SECS: f32 = 1.0;
 const RECOVER_SECS: f32 = 3.0;
+const WARMUP_SECS: f32 = 3.0;
 
-fn governor(real: Option<Res<Time<Real>>>, mut gov: ResMut<ThermalGovernor>) {
+fn governor(
+    real: Option<Res<Time<Real>>>,
+    ride: Option<Res<crate::ride::Ride>>,
+    metalfx: Option<Res<crate::render::framegen::FrameGenState>>,
+    mut gov: ResMut<ThermalGovernor>,
+) {
+    let run = ride.as_ref().map(|r| r.run());
+    if gov.last_run != run {
+        gov.last_run = run;
+        gov.warmup = WARMUP_SECS;
+        gov.frame_ms = 0.0;
+        gov.hot_secs = 0.0;
+        gov.cool_secs = 0.0;
+    }
     let state = thermal_state();
     let gpu = gpu_ms();
     let mut dt = 0.0;
@@ -213,19 +251,24 @@ fn governor(real: Option<Res<Time<Real>>>, mut gov: ResMut<ThermalGovernor>) {
             dt = d;
         }
     }
-    let changed = gov.tick(state, gpu, frame, dt);
+    let can_downscale = metalfx.as_ref().is_some_and(|s| {
+        s.resolved() && !s.failed() && s.support().temporal_scaler && crate::render::edr::enabled()
+    });
+    let changed = gov.tick(state, gpu, frame, dt, can_downscale);
     EMISSION_MILLI.store((gov.emission_scale() * 1000.0).round() as u32, Ordering::Relaxed);
-    if let Some((was_state, _was_shed)) = changed {
+    if let Some((was_state, was_shed)) = changed {
         info!(
-            "thermal: state {} (was {}), GPU {:.2} ms, frame {:.2} ms, render height {} (step {}), emission {:.2}, EDR headroom {:.2}",
+            "thermal: state {} (was {}), GPU {:.2} ms, frame {:.2} ms, render height {} (step {}; was {}), emission {:.2}, EDR headroom {:.2}, downscale {}",
             state.name(),
             was_state.name(),
             gpu,
             frame,
             gov.render_height(),
             gov.scale_step(),
+            was_shed,
             gov.emission_scale(),
-            crate::render::edr::headroom()
+            crate::render::edr::headroom(),
+            can_downscale
         );
     }
 }
@@ -241,6 +284,8 @@ mod tests {
             shed,
             gpu_ms: 0.0,
             frame_ms: 0.0,
+            warmup: 0.0,
+            last_run: None,
             hot_secs: 0.0,
             cool_secs: 0.0,
         }
@@ -262,12 +307,12 @@ mod tests {
     #[test]
     fn the_governor_sheds_particles_before_resolution_and_recovers_in_reverse() {
         let mut g = governor(ThermalMode::Govern, ThermalState::Nominal, 0);
-        assert!(g.tick(ThermalState::Nominal, 10.0, 16.5, 5.0).is_none(), "cool and nominal: no shed");
+        assert!(g.tick(ThermalState::Nominal, 10.0, 16.5, 5.0, true).is_none(), "cool and nominal: no shed");
         let mut changes = Vec::new();
         for _ in 0..4 {
             for _ in 0..10 {
                 let shed_before = g.shed;
-                g.tick(ThermalState::Serious, 11.0, 16.5, 0.11);
+                g.tick(ThermalState::Serious, 11.0, 16.5, 0.11, true);
                 if g.shed != shed_before {
                     changes.push((g.state, g.shed, g.render_height(), g.emission_scale()));
                 }
@@ -286,7 +331,7 @@ mod tests {
         for _ in 0..4 {
             for _ in 0..30 {
                 let shed_before = g.shed;
-                g.tick(ThermalState::Nominal, 10.0, 16.5, 0.11);
+                g.tick(ThermalState::Nominal, 10.0, 16.5, 0.11, true);
                 if g.shed != shed_before {
                     recovered.push((g.shed, g.render_height(), g.emission_scale()));
                 }
@@ -303,12 +348,12 @@ mod tests {
     fn missed_frame_pacing_sheds_to_900p() {
         let mut g = governor(ThermalMode::Govern, ThermalState::Nominal, 0);
         for _ in 0..10 {
-            g.tick(ThermalState::Nominal, 16.5, 16.68, 0.11);
+            g.tick(ThermalState::Nominal, 16.5, 16.68, 0.11, true);
         }
         assert_eq!(g.shed, 0, "a steady 60 Hz frame never sheds");
         let mut g = governor(ThermalMode::Govern, ThermalState::Nominal, 0);
         for _ in 0..12 {
-            g.tick(ThermalState::Nominal, 12.0, 30.0, 0.1);
+            g.tick(ThermalState::Nominal, 12.0, 30.0, 0.1, true);
         }
         assert_eq!((g.shed, g.render_height()), (3, 900), "a 33 ms frame drops to 900p");
     }
@@ -316,7 +361,39 @@ mod tests {
     #[test]
     fn log_mode_never_sheds() {
         let mut g = governor(ThermalMode::Log, ThermalState::Serious, 0);
-        assert!(g.tick(ThermalState::Critical, 20.0, 33.0, 10.0).is_some());
+        assert!(g.tick(ThermalState::Critical, 20.0, 33.0, 10.0, true).is_some());
         assert_eq!((g.shed, g.render_height(), g.emission_scale()), (0, 1080, 1.0));
+    }
+
+    #[test]
+    fn the_level_load_warmup_ignores_the_initial_hitch() {
+        let mut g = governor(ThermalMode::Govern, ThermalState::Nominal, 0);
+        g.warmup = WARMUP_SECS;
+        for _ in 0..15 {
+            g.tick(ThermalState::Nominal, 12.0, 145.0, 0.1, true);
+        }
+        assert_eq!(g.shed, 0, "the load hitch during the warmup grace does not shed");
+        for _ in 0..30 {
+            g.tick(ThermalState::Nominal, 12.0, 30.0, 0.1, true);
+        }
+        assert_eq!(g.shed, 3, "sustained missed frames after the warmup shed to 900p");
+    }
+
+    #[test]
+    fn the_fallback_is_capped_at_particles_without_a_metal_upscaler() {
+        let mut g = governor(ThermalMode::Govern, ThermalState::Critical, 0);
+        for _ in 0..40 {
+            g.tick(ThermalState::Critical, 30.0, 33.0, 0.1, false);
+        }
+        assert_eq!((g.shed, g.render_height()), (1, 1080), "no 900p render without MetalFX");
+    }
+
+    #[test]
+    fn a_single_slow_frame_does_not_shed() {
+        let mut g = governor(ThermalMode::Govern, ThermalState::Nominal, 0);
+        for i in 0..60 {
+            g.tick(ThermalState::Nominal, 12.0, if i == 30 { 60.0 } else { 16.5 }, 1.0 / 60.0, true);
+        }
+        assert_eq!(g.shed, 0, "one outlier frame is not sustained missed pacing");
     }
 }

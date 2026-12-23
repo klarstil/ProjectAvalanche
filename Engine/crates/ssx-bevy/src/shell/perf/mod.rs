@@ -242,6 +242,7 @@ struct WindowInputs<'w, 's> {
     diagnostics: Res<'w, DiagnosticsStore>,
     track: Option<Res<'w, TrackStats>>,
     thermal: Option<Res<'w, crate::render::thermal::ThermalGovernor>>,
+    active_height: Option<Res<'w, crate::render::thermal::ActiveRenderHeight>>,
     counts: Counts<'w>,
     exit: MessageWriter<'w, AppExit>,
     _marker: std::marker::PhantomData<&'s ()>,
@@ -322,7 +323,8 @@ fn frame_end(mut s: ResMut<PerfState>, mut w: WindowInputs) {
         let sh = w.shared.lock();
         (sh.render_entities, sh.pipelines)
     };
-    let (thermal_state, render_h) = w.thermal.as_ref().map_or((0u8, 0u32), |t| (t.state as u8, t.render_height()));
+    let (thermal_state, gov_height) = w.thermal.as_ref().map_or((0u8, 0u32), |t| (t.state as u8, t.render_height()));
+    let render_h = w.active_height.as_ref().filter(|a| a.0 > 0).map_or(gov_height, |a| a.0);
     let line = format!(
         "{t:.1}\t{scene}\t{n}\t{ft:.2}\t{ft50:.2}\t{ft95:.2}\t{ft99:.2}\t{ftmax:.2}\t{main:.2}\t{main95:.2}\t{rend:.2}\t\
          {rend95:.2}\t{}\t{gf:.2}\t{gf95:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{}\t{created}\t\

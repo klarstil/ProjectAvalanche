@@ -101,6 +101,7 @@ fn follow(
     mut targets: Query<&mut RenderTarget, FollowingTargets>,
     mut present: Query<&mut Camera, With<PresentCamera>>,
     mut sprites: Query<(&mut Sprite, &mut Visibility), With<PresentSprite>>,
+    mut active_height: Option<ResMut<crate::render::thermal::ActiveRenderHeight>>,
     mut logged_window: Local<bool>,
 ) {
     let Ok(window) = windows.single() else { return };
@@ -138,6 +139,12 @@ fn follow(
         }
     };
     let size = render_size((physical.x, physical.y), render_height).map(|(w, h)| UVec2::new(w, h));
+    if let Some(a) = active_height.as_deref_mut() {
+        let actual = size.map_or(physical.y, |s| s.y);
+        if a.0 != actual {
+            a.0 = actual;
+        }
+    }
     let mut replaced = None;
     if let Some(size) = size
         && size != scale.size

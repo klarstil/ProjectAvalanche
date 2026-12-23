@@ -964,6 +964,16 @@ fn encode(
         }
         return;
     };
+    if gpu.scaler_key != Some((job.input_size, job.output_size)) {
+        if !*warned {
+            *warned = true;
+            warn!(
+                "framegen: MetalFX encode skipped: scaler {:?} does not match the job's {}x{} -> {}x{}",
+                gpu.scaler_key, job.input_size.x, job.input_size.y, job.output_size.x, job.output_size.y
+            );
+        }
+        return;
+    }
     let queue_ptr = raw_queue(&queue);
     if queue_ptr.is_null() {
         if !*warned {
@@ -1083,15 +1093,17 @@ fn encode_interpolated(
     mut profile: Option<&mut FrameGenProfile>,
 ) {
     let need_upscale = gpu.upscale;
+    let key_ok = gpu.interp_key == Some((job.input_size, job.output_size));
     let targets_ready = gpu.targets_key == Some(job.output_size)
         && gpu.real_out.iter().all(Option::is_some)
         && gpu.interp_out.iter().all(Option::is_some);
-    if gpu.interp == 0 || (need_upscale && gpu.scaler == 0) || !targets_ready {
+    if gpu.interp == 0 || !key_ok || (need_upscale && gpu.scaler == 0) || !targets_ready {
         if !*warned {
             *warned = true;
             warn!(
-                "framegen: frame interpolation encode skipped: interpolator {}, upscaler {}, targets {} (input {}x{}, output {}x{})",
+                "framegen: frame interpolation encode skipped: interpolator {}, key {}, upscaler {}, targets {} (input {}x{}, output {}x{})",
                 gpu.interp != 0,
+                key_ok,
                 !need_upscale || gpu.scaler != 0,
                 targets_ready,
                 job.input_size.x,
