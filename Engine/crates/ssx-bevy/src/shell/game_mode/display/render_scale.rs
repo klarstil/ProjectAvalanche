@@ -101,9 +101,22 @@ fn follow(
     mut targets: Query<&mut RenderTarget, FollowingTargets>,
     mut present: Query<&mut Camera, With<PresentCamera>>,
     mut sprites: Query<(&mut Sprite, &mut Visibility), With<PresentSprite>>,
+    mut logged_window: Local<bool>,
 ) {
     let Ok(window) = windows.single() else { return };
     let physical = window.physical_size();
+    if !*logged_window {
+        *logged_window = true;
+        let logical = window.size();
+        info!(
+            "display: window physical {}x{}, logical {}x{}, scale factor {:.2}",
+            physical.x,
+            physical.y,
+            logical.x,
+            logical.y,
+            window.scale_factor()
+        );
+    }
     // tvOS renders and presents at 1080p and lets the TV upscale to 4K; only the MetalFX path may drop to 900p and
     // upscale back to 1080p under the thermal governor while still pacing at 60 Hz. Desktop keeps its configured
     // render height.

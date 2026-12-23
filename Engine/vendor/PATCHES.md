@@ -49,7 +49,7 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `rav1d` 1.1.0 | T17, T18, T39, T40, T46 |
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24, T47 (tests), T48 |
 | `gilrs-core` 0.6.8 | T21, T35, T36, T45, T47, T48 (the Wine check), T49 |
-| `winit` 0.30.13 | T25, T26, T41, T43, T45 |
+| `winit` 0.30.13 | T25, T26, T41, T43, T45, T59 |
 | `bevy_render` 0.20.0 | T27, T57 |
 | `bevy_core_pipeline` 0.20.0 | T28 |
 | `bevy_asset` 0.20.0 | T29 |
@@ -682,6 +682,23 @@ format, and logs the chosen format/color space/present mode. Desktop behavior is
 
 Reserved for a `wgpu-hal` drawable/present hook if the 30 Hz render → 60 Hz cached-present design ever needs one (not
 used with the cached-present pacing).
+
+## T59 — tvOS presents at a 1080p drawable (`winit`, vendored for it)
+
+**Why.** tvOS reports the screen as 1920x1080 points at `nativeScale` 2, so the view's `contentScaleFactor` was 2 and
+the window's physical size and `CAMetalLayer` drawable were 3840x2160. Bevy configured the surface from the window's
+physical size, so the app upscaled to 4K itself (the MetalFX scalers ran 1080p/900p → 3840x2160) even though the TV
+does the 4K upscale. `AVDisplayManager.preferredDisplayCriteria` is only a hint and cannot guarantee 1080p output;
+the drawable itself must be 1080p.
+
+**What.** `src/platform_impl/ios/view.rs`:
+- `WinitView::new` sets `contentScaleFactor = 1.0` on tvOS before the platform-specific override, so the logical
+  bounds stay 1920x1080 points while the physical/window size and drawable become 1920x1080. iOS and macOS are
+  unchanged.
+- `layoutSubviews` reports the `WindowEvent::Resized` size using the view's own `contentScaleFactor` on tvOS (the
+  screen's `nativeScale` on iOS), so Bevy learns the 1920x1080 physical size instead of 3840x2160.
+
+The physical size flows to Bevy's `Window`, `ExtractedWindow` and wgpu's `SurfaceConfiguration`.
 
 ## Tests of the patched crates
 

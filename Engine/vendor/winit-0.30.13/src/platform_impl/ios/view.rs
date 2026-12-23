@@ -90,6 +90,11 @@ declare_class!(
             let screen = window.screen();
             let screen_space = screen.coordinateSpace();
             let screen_frame = self.convertRect_toCoordinateSpace(window_bounds, &screen_space);
+            // Project Avalanche patch T59: report the size in the view's own scale (on tvOS `contentScaleFactor` is
+            // 1, so the physical size matches the 1920x1080 drawable rather than the screen's 2x native scale).
+            #[cfg(target_os = "tvos")]
+            let scale_factor = self.contentScaleFactor();
+            #[cfg(not(target_os = "tvos"))]
             let scale_factor = screen.scale();
             let size = crate::dpi::LogicalSize {
                 width: screen_frame.size.width as f64,
@@ -408,6 +413,12 @@ impl WinitView {
         // Project Avalanche patch T25: tvOS has no multi-touch.
         #[cfg(not(target_os = "tvos"))]
         this.setMultipleTouchEnabled(true);
+
+        // Project Avalanche patch T59: on tvOS render and present at 1920x1080 and let the TV upscale to 4K. The
+        // view's logical bounds stay 1920x1080 points, but `contentScaleFactor = 1` makes the window's physical size
+        // and the CAMetalLayer drawable 1920x1080 instead of 3840x2160.
+        #[cfg(target_os = "tvos")]
+        this.setContentScaleFactor(1.0);
 
         if let Some(scale_factor) = window_attributes.platform_specific.scale_factor {
             this.setContentScaleFactor(scale_factor as _);
