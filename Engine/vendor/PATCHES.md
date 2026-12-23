@@ -697,6 +697,9 @@ the drawable itself must be 1080p.
   unchanged.
 - `layoutSubviews` reports the `WindowEvent::Resized` size using the view's own `contentScaleFactor` on tvOS (the
   screen's `nativeScale` on iOS), so Bevy learns the 1920x1080 physical size instead of 3840x2160.
+- `window.rs` sends the creation-time `ScaleFactorChanged`/`Resized` events on tvOS even though `contentScaleFactor` is
+  1: the window's frame is the full screen bounds (T43) while Bevy's configured size is the desktop default, so the
+  initial `Resized` keeps the first frames from rendering at 1600x900 until `layoutSubviews` runs.
 
 The physical size flows to Bevy's `Window`, `ExtractedWindow` and wgpu's `SurfaceConfiguration`.
 

@@ -545,7 +545,10 @@ impl Window {
         // event on window creation if the DPI factor != 1.0
         let scale_factor = view.contentScaleFactor();
         let scale_factor = scale_factor as f64;
-        if scale_factor != 1.0 {
+        // Project Avalanche patch T59: on tvOS `contentScaleFactor` is 1 and the frame is the full screen bounds
+        // (T43), so Bevy's configured window size differs from the actual one; send the initial `Resized` here
+        // instead of waiting for the first `layoutSubviews`.
+        if scale_factor != 1.0 || cfg!(target_os = "tvos") {
             let bounds = view.bounds();
             let screen = window.screen();
             let screen_space = screen.coordinateSpace();
