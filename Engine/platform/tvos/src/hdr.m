@@ -1,7 +1,8 @@
 // Project Avalanche tvOS patch (HDR/EDR, T56 host side).
 //
 // The main-thread bridge for the tvOS HDR/EDR output:
-// - asks the window's `AVDisplayManager` for a 3840x2160 HEVC / BT.2020 / PQ display criterion (`60 Hz`),
+// - asks the window's `AVDisplayManager` for a 1920x1080 HEVC / BT.2020 / PQ display criterion (`60 Hz`) so the
+//   renderer stays at 1080p and the TV performs the 4K upscaling,
 // - watches `AVDisplayManagerModeSwitchStartNotification` / `EndNotification` (and `isDisplayModeSwitchInProgress`)
 //   and forwards the state as `avalanche_tvos_set_display_switching(int)` (implemented in Rust, `apps/game/src/tvos.rs`),
 // - polls `UIScreen.mainScreen.currentEDRHeadroom` and forwards it as `avalanche_tvos_set_edr_headroom(float)`.
@@ -141,7 +142,7 @@ void avalanche_tvos_hdr_start(void) {
     });
 }
 
-/// Asks the Apple TV for an HDR display mode (3840x2160 HEVC PQ/BT.2020 at 60 Hz) once the window and its
+/// Asks the Apple TV for a 1080p HDR display mode (1920x1080 HEVC PQ/BT.2020 at 60 Hz) once the window and its
 /// `AVDisplayManager` exist and criteria matching is enabled. Retried by the main-thread poller: `SSX_EDR` is read
 /// before winit creates the window, so the first attempt has no manager to talk to.
 static void AvalancheTryRequestHdrDisplay(void) {
@@ -169,7 +170,7 @@ static void AvalancheTryRequestHdrDisplay(void) {
             (__bridge NSString *)kCMFormatDescriptionYCbCrMatrix_ITU_R_2020,
     };
     CMVideoFormatDescriptionRef description = NULL;
-    OSStatus status = CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCMVideoCodecType_HEVC, 3840, 2160,
+    OSStatus status = CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCMVideoCodecType_HEVC, 1920, 1080,
                                                      (__bridge CFDictionaryRef)extensions, &description);
     if (status != noErr || description == NULL) {
         gHdrDone = YES;
@@ -182,7 +183,7 @@ static void AvalancheTryRequestHdrDisplay(void) {
         if (criteria != nil) {
             manager.preferredDisplayCriteria = criteria;
             gHdrDone = YES;
-            NSLog(@"[Project Avalanche] EDR: requested 3840x2160 HEVC PQ/BT.2020 at 60 Hz");
+            NSLog(@"[Project Avalanche] EDR: requested 1920x1080 HEVC PQ/BT.2020 at 60 Hz (TV upscales to 4K)");
         }
     }
     CFRelease(description);

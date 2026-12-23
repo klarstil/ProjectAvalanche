@@ -36,6 +36,10 @@ impl UpscaleMode {
         matches!(self, UpscaleMode::MetalFxTemporal | UpscaleMode::MetalFxTemporalInterpolated)
     }
 
+    pub fn is_interpolated(self) -> bool {
+        self == UpscaleMode::MetalFxTemporalInterpolated
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             UpscaleMode::Off => "off",

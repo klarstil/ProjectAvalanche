@@ -16,7 +16,9 @@ use bevy::render::renderer::RenderDevice;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::camera::CameraOutputMode;
 use bevy::render::{RenderApp, RenderStartup};
+use bevy::time::{Fixed, Virtual};
 
 use crate::render::post::{GamePostCamera, UpscaleMode};
 
@@ -64,15 +66,16 @@ impl Default for FrameGenConfig {
 }
 
 impl FrameGenConfig {
-    /// The frame generator runs only when supported, permitted and on a free-running clock. The automatic mode stays
-    /// off until the PR-3 device verification gate passes; `SSX_FRAMEGEN=1` opts in.
+    /// The frame generator runs when supported, permitted and on a free-running clock. In `auto` (the default),
+    /// frame interpolation is enabled whenever the interpolator is supported; `SSX_FRAMEGEN=0` disables it and
+    /// `SSX_FRAMEGEN=1` forces the supported path.
     pub fn enabled(self, support: FrameGenSupport) -> bool {
-        if self.fixed_clock || !support.frame_interpolator && !support.temporal_scaler {
+        if self.fixed_clock || !support.frame_interpolator {
             return false;
         }
         match self.setting {
-            FrameGenSetting::On => support.any(),
-            FrameGenSetting::Off | FrameGenSetting::Auto => false,
+            FrameGenSetting::On | FrameGenSetting::Auto => support.any(),
+            FrameGenSetting::Off => false,
         }
     }
 }
@@ -82,6 +85,7 @@ pub struct FrameGenState {
     pub config: FrameGenConfig,
     support: Arc<OnceLock<FrameGenSupport>>,
     failure: Arc<AtomicBool>,
+    interp_failure: Arc<AtomicBool>,
 }
 
 impl FrameGenState {
@@ -101,27 +105,34 @@ impl FrameGenState {
         self.failure.load(Ordering::Acquire)
     }
 
-    /// The upscale mode the render path runs: the requested mode when MetalFX is available, otherwise the
-    /// fallback (`off`, or `fsr` when requested). MetalFX is an EDR-path feature (linear Display P3 `Rgba16Float`).
+    pub fn interp_failed(&self) -> bool {
+        self.interp_failure.load(Ordering::Acquire)
+    }
+
+    /// The active mode of the MetalFX path. Output is capped at 1080p (the TV upscales to 4K); at native 1080p the
+    /// render path skips the temporal/spatial scalers, while a 900p fallback upscales to 1080p. FSR is unchanged.
     pub fn active_upscale(&self, requested: UpscaleMode, edr_enabled: bool) -> UpscaleMode {
         match requested {
             UpscaleMode::Off => UpscaleMode::Off,
             UpscaleMode::Fsr => UpscaleMode::Fsr,
-            UpscaleMode::MetalFxTemporal | UpscaleMode::MetalFxTemporalInterpolated => {
+            UpscaleMode::MetalFxTemporal => {
+                if !self.resolved() || self.failed() || !edr_enabled || !self.support().temporal_scaler {
+                    return UpscaleMode::Off;
+                }
+                UpscaleMode::MetalFxTemporal
+            }
+            UpscaleMode::MetalFxTemporalInterpolated => {
+                let support = self.support();
                 if !self.resolved() || self.failed() || !edr_enabled {
                     return UpscaleMode::Off;
                 }
-                let support = self.support();
-                if !support.temporal_scaler {
-                    return UpscaleMode::Off;
+                if support.frame_interpolator && self.config.enabled(support) && !self.interp_failed() {
+                    return UpscaleMode::MetalFxTemporalInterpolated;
                 }
-                match requested {
-                    UpscaleMode::MetalFxTemporalInterpolated
-                        if support.frame_interpolator && self.config.enabled(support) =>
-                    {
-                        UpscaleMode::MetalFxTemporalInterpolated
-                    }
-                    _ => UpscaleMode::MetalFxTemporal,
+                if support.temporal_scaler {
+                    UpscaleMode::MetalFxTemporal
+                } else {
+                    UpscaleMode::Off
                 }
             }
         }
@@ -151,7 +162,30 @@ pub struct FrameGenReset(pub bool);
 #[extract_app(RenderApp)]
 pub struct MetalFxPresentCamera;
 
-/// The frame interpolator's 4K output/UI present uses the same camera (`MetalFxTemporalInterpolated`).
+/// The 60 Hz 2-D UI camera of the MetalFX path: it owns `ui::UiCamera` while a level is active, draws the isolated
+/// UI texture every tick (also on frame-generation light ticks) and writes no scene.
+#[derive(Component, Clone, Copy, Default, ExtractComponent)]
+#[extract_app(RenderApp)]
+pub struct MetalFxUiCamera;
+
+/// The frame cadence of the 30 Hz render / 60 Hz presentation mode: `heavy` on updates that consumed a fixed step
+/// (the level camera renders a new scene), `heavy == false` on light ticks (present the pre-computed interpolated
+/// frame). Outside frame interpolation `heavy` is always true.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct FrameCadence {
+    pub heavy: bool,
+    pub count: u64,
+    pub delta_secs: f32,
+    pub active: bool,
+    last_elapsed_ns: u64,
+}
+
+impl Default for FrameCadence {
+    fn default() -> Self {
+        FrameCadence { heavy: true, count: 0, delta_secs: 1.0 / 30.0, active: false, last_elapsed_ns: 0 }
+    }
+}
 
 /// MetalFX present uniform (`render/post/metalfx_present.wgsl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -172,12 +206,15 @@ impl Plugin for FrameGenPlugin {
         config.fixed_clock = self.fixed_clock;
         let support = Arc::new(OnceLock::new());
         let failure = Arc::new(AtomicBool::new(false));
+        let interp_failure = Arc::new(AtomicBool::new(false));
         let state = FrameGenState {
             config,
             support: Arc::clone(&support),
             failure: Arc::clone(&failure),
+            interp_failure: Arc::clone(&interp_failure),
         };
         let render_support = support;
+        let render_interp_failure = interp_failure.clone();
         let requested = app
             .world()
             .get_resource::<UpscaleMode>()
@@ -188,22 +225,32 @@ impl Plugin for FrameGenPlugin {
         app.insert_resource(UpscaleRequest(requested));
         app.insert_resource(FrameGenReset::default());
         app.insert_resource(MetalFxSizes::default());
+        app.insert_resource(FrameCadence::default());
         if requested.is_metalfx() {
             app.insert_resource(UpscaleMode::Off);
         }
         app.add_plugins((
             ExtractResourcePlugin::<MetalFxSizes>::default(),
             ExtractResourcePlugin::<FrameGenReset>::default(),
+            ExtractResourcePlugin::<FrameCadence>::default(),
             ExtractComponentPlugin::<MetalFxPresentCamera>::default(),
+            ExtractComponentPlugin::<MetalFxUiCamera>::default(),
         ));
-        app.add_systems(Startup, spawn_metalfx_present_camera)
+        app.add_systems(Startup, (spawn_metalfx_present_camera, spawn_metalfx_ui_camera))
             .add_systems(PreUpdate, (resolve_upscale, follow_jitter).chain())
-            .add_systems(Update, follow_present_camera);
+            .add_systems(
+                Update,
+                (follow_cadence, follow_fi_camera, follow_ui_camera, follow_present_camera).chain(),
+            );
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render
-            .insert_resource(FrameGenSupportState { support: render_support, failure })
+            .insert_resource(FrameGenSupportState {
+                support: render_support,
+                failure,
+                interp_failure: render_interp_failure,
+            })
             .add_systems(RenderStartup, probe_support);
         crate::render::framegen_gpu::build(render);
     }
@@ -281,12 +328,109 @@ fn follow_jitter(
     }
 }
 
+fn follow_cadence(
+    mode: Option<Res<UpscaleMode>>,
+    fixed: Option<Res<Time<Fixed>>>,
+    virtual_time: Option<Res<Time<Virtual>>>,
+    mut cadence: ResMut<FrameCadence>,
+) {
+    let fi = mode.is_some_and(|m| m.is_interpolated());
+    let paused = virtual_time.as_ref().is_some_and(|v| v.is_paused() || v.relative_speed() == 0.0);
+    let Some(fixed) = fixed else {
+        let next = FrameCadence {
+            heavy: true,
+            count: cadence.count + 1,
+            delta_secs: 1.0 / 30.0,
+            active: fi,
+            ..*cadence
+        };
+        if *cadence != next {
+            *cadence = next;
+        }
+        return;
+    };
+    let timestep_ns = (fixed.timestep().as_nanos() as u64).max(1);
+    let timestep_s = fixed.timestep().as_secs_f32();
+    let elapsed_ns = fixed.elapsed().as_nanos() as u64;
+    let steps = elapsed_ns.saturating_sub(cadence.last_elapsed_ns) / timestep_ns;
+    let heavy = !fi || paused || steps > 0;
+    let next = FrameCadence {
+        heavy,
+        count: if heavy { cadence.count + 1 } else { cadence.count },
+        delta_secs: if heavy { steps.max(1) as f32 * timestep_s } else { cadence.delta_secs },
+        active: fi,
+        last_elapsed_ns: elapsed_ns,
+    };
+    if *cadence != next {
+        *cadence = next;
+    }
+}
+
+fn follow_fi_camera(
+    mode: Option<Res<UpscaleMode>>,
+    cadence: Res<FrameCadence>,
+    mut cameras: Query<&mut Camera, With<GamePostCamera>>,
+) {
+    let light = mode.is_some_and(|m| m.is_interpolated()) && !cadence.heavy;
+    for mut camera in &mut cameras {
+        if camera.is_active != !light {
+            camera.is_active = !light;
+        }
+    }
+}
+
+fn follow_ui_camera(
+    mut commands: Commands,
+    mode: Option<Res<UpscaleMode>>,
+    levels: Query<(Entity, Has<crate::ui::UiCamera>), With<GamePostCamera>>,
+    mut ui_cams: Query<(Entity, &mut Camera, Has<crate::ui::UiCamera>), With<MetalFxUiCamera>>,
+) {
+    let active = mode.is_some_and(|m| m.is_metalfx()) && !levels.is_empty();
+    let level = levels.iter().next();
+    for (ui_entity, mut camera, ui_has) in &mut ui_cams {
+        if camera.is_active != active {
+            camera.is_active = active;
+        }
+        match (active, level) {
+            (true, Some((level_entity, level_ui))) => {
+                if !ui_has {
+                    commands.entity(ui_entity).insert(crate::ui::UiCamera);
+                }
+                if level_ui {
+                    commands.entity(level_entity).remove::<crate::ui::UiCamera>();
+                }
+            }
+            (false, level) => {
+                if ui_has {
+                    commands.entity(ui_entity).remove::<crate::ui::UiCamera>();
+                }
+                if let Some((level_entity, level_ui)) = level
+                    && !level_ui
+                {
+                    commands.entity(level_entity).insert(crate::ui::UiCamera);
+                }
+            }
+            (true, None) => {}
+        }
+    }
+}
+
 fn follow_present_camera(
     mode: Option<Res<UpscaleMode>>,
     level: Query<(), With<GamePostCamera>>,
     mut cameras: Query<&mut Camera, With<MetalFxPresentCamera>>,
+    mut logged: Local<Option<bool>>,
 ) {
     let active = mode.is_some_and(|m| m.is_metalfx()) && !level.is_empty();
+    if *logged != Some(active) {
+        let previous = *logged;
+        *logged = Some(active);
+        if active {
+            info!("framegen: MetalFX present camera active (level camera present)");
+        } else if previous == Some(true) {
+            info!("framegen: MetalFX present camera inactive (no level camera)");
+        }
+    }
     for mut camera in &mut cameras {
         if camera.is_active != active {
             camera.is_active = active;
@@ -312,10 +456,30 @@ fn spawn_metalfx_present_camera(mut commands: Commands, existing: Query<(), With
     ));
 }
 
+fn spawn_metalfx_ui_camera(mut commands: Commands, existing: Query<(), With<MetalFxUiCamera>>) {
+    if !existing.is_empty() {
+        return;
+    }
+    commands.spawn((
+        Camera2d,
+        Camera {
+            order: 100,
+            clear_color: bevy::camera::ClearColorConfig::None,
+            output_mode: CameraOutputMode::Skip,
+            is_active: false,
+            ..default()
+        },
+        bevy::core_pipeline::tonemapping::Tonemapping::None,
+        Msaa::Off,
+        MetalFxUiCamera,
+    ));
+}
+
 #[derive(Resource)]
 pub(crate) struct FrameGenSupportState {
     support: Arc<OnceLock<FrameGenSupport>>,
     failure: Arc<AtomicBool>,
+    interp_failure: Arc<AtomicBool>,
 }
 
 impl FrameGenSupportState {
@@ -323,6 +487,12 @@ impl FrameGenSupportState {
     /// fallback (`active_upscale` reads `failed`).
     pub(crate) fn fail(&self) {
         self.failure.store(true, Ordering::Release);
+    }
+
+    /// The frame interpolator could not be created or used: the main world falls back from interpolated to the
+    /// temporal-scaler-only mode.
+    pub(crate) fn fail_interpolator(&self) {
+        self.interp_failure.store(true, Ordering::Release);
     }
 }
 
@@ -399,6 +569,62 @@ pub(crate) mod ffi {
             motion: *mut u64,
             output: *mut u64,
         );
+        pub fn avalanche_framegen_temporal_scaler_take_gpu_stats(
+            count: *mut u64,
+            sum_ns: *mut u64,
+            max_ns: *mut u64,
+        );
+        pub fn avalanche_framegen_interpolator_create(
+            device: *mut c_void,
+            input_width: i32,
+            input_height: i32,
+            color_format: i32,
+            output_format: i32,
+            depth_format: i32,
+            motion_format: i32,
+            ui_format: i32,
+            requires_prev_color: i32,
+        ) -> *mut c_void;
+        pub fn avalanche_framegen_spatial_scaler_create(
+            device: *mut c_void,
+            input_width: i32,
+            input_height: i32,
+            output_width: i32,
+            output_height: i32,
+            color_format: i32,
+            output_format: i32,
+        ) -> *mut c_void;
+        pub fn avalanche_framegen_spatial_scaler_destroy(scaler: *mut c_void);
+        pub fn avalanche_framegen_interpolator_destroy(interp: *mut c_void);
+        #[allow(clippy::too_many_arguments)]
+        pub fn avalanche_framegen_frame_submit(
+            queue: *mut c_void,
+            temporal: *mut c_void,
+            color: *mut c_void,
+            depth: *mut c_void,
+            motion: *mut c_void,
+            real_output: *mut c_void,
+            jitter_x: f32,
+            jitter_y: f32,
+            temporal_reset: i32,
+            motion_scale_x: f32,
+            motion_scale_y: f32,
+            interp: *mut c_void,
+            interp_output: *mut c_void,
+            delta_time: f32,
+            near_plane: f32,
+            far_plane: f32,
+            fov_degrees: f32,
+            aspect: f32,
+            interp_reset: i32,
+            spatial: *mut c_void,
+            spatial_output: *mut c_void,
+        );
+        pub fn avalanche_framegen_frame_take_gpu_stats(
+            count: *mut u64,
+            sum_ns: *mut u64,
+            max_ns: *mut u64,
+        );
     }
 }
 
@@ -415,19 +641,24 @@ mod tests {
             config: FrameGenConfig { setting, render_height: 1080, fixed_clock },
             support: support_cell,
             failure: Arc::new(AtomicBool::new(false)),
+            interp_failure: Arc::new(AtomicBool::new(false)),
         }
     }
 
     #[test]
-    fn frame_generation_waits_for_the_capability_and_the_opt_in() {
+    fn frame_generation_follows_the_capability_and_the_clock() {
         let support = FrameGenSupport { temporal_scaler: true, frame_interpolator: true, metal4_fx: false };
+        let temporal_only = FrameGenSupport { temporal_scaler: true, frame_interpolator: false, metal4_fx: false };
         let mut cfg = FrameGenConfig { setting: FrameGenSetting::On, render_height: 1080, fixed_clock: false };
         assert!(cfg.enabled(support));
         cfg.fixed_clock = true;
         assert!(!cfg.enabled(support));
         cfg.fixed_clock = false;
         cfg.setting = FrameGenSetting::Auto;
-        assert!(!cfg.enabled(support), "auto stays off until the device verification gate passes");
+        assert!(cfg.enabled(support), "auto enables frame generation when the interpolator is supported");
+        assert!(!cfg.enabled(temporal_only), "frame interpolation still needs the interpolator");
+        cfg.setting = FrameGenSetting::Off;
+        assert!(!cfg.enabled(support));
         cfg.setting = FrameGenSetting::On;
         assert!(!cfg.enabled(FrameGenSupport::default()));
     }
@@ -435,6 +666,7 @@ mod tests {
     #[test]
     fn the_active_upscale_falls_back_without_the_probe_or_edr() {
         let temporal_only = FrameGenSupport { temporal_scaler: true, frame_interpolator: false, metal4_fx: true };
+        let interp_only = FrameGenSupport { temporal_scaler: false, frame_interpolator: true, metal4_fx: true };
         let both = FrameGenSupport { temporal_scaler: true, frame_interpolator: true, metal4_fx: true };
         for requested in [UpscaleMode::MetalFxTemporal, UpscaleMode::MetalFxTemporalInterpolated] {
             assert_eq!(state(None, FrameGenSetting::On, false).active_upscale(requested, true), UpscaleMode::Off);
@@ -457,19 +689,38 @@ mod tests {
             "no interpolator: temporal scaler only"
         );
         assert_eq!(
+            state(Some(interp_only), FrameGenSetting::On, false)
+                .active_upscale(UpscaleMode::MetalFxTemporalInterpolated, true),
+            UpscaleMode::MetalFxTemporalInterpolated,
+            "native 1080p interpolation needs no temporal scaler"
+        );
+        assert_eq!(
             state(Some(both), FrameGenSetting::On, false)
                 .active_upscale(UpscaleMode::MetalFxTemporalInterpolated, true),
             UpscaleMode::MetalFxTemporalInterpolated
         );
         assert_eq!(
+            state(Some(both), FrameGenSetting::Auto, false)
+                .active_upscale(UpscaleMode::MetalFxTemporalInterpolated, true),
+            UpscaleMode::MetalFxTemporalInterpolated,
+            "the default auto setting enables frame interpolation when supported"
+        );
+        assert_eq!(
             state(Some(both), FrameGenSetting::Off, false)
                 .active_upscale(UpscaleMode::MetalFxTemporalInterpolated, true),
             UpscaleMode::MetalFxTemporal,
-            "frame generation stays opt-in"
+            "SSX_FRAMEGEN=0 disables frame interpolation"
         );
         let failed = state(Some(both), FrameGenSetting::On, false);
         failed.failure.store(true, Ordering::Release);
         assert_eq!(failed.active_upscale(UpscaleMode::MetalFxTemporal, true), UpscaleMode::Off);
+        let interp_failed = state(Some(both), FrameGenSetting::On, false);
+        interp_failed.interp_failure.store(true, Ordering::Release);
+        assert_eq!(
+            interp_failed.active_upscale(UpscaleMode::MetalFxTemporalInterpolated, true),
+            UpscaleMode::MetalFxTemporal,
+            "a failed interpolator falls back to the temporal scaler"
+        );
     }
 
     #[test]

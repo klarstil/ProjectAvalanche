@@ -509,7 +509,14 @@ fn replay<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn ui_pass(
-    view: ViewQuery<(&ViewTarget, Has<crate::render::post::GamePostCamera>), With<UiCamera>>,
+    view: ViewQuery<
+        (
+            &ViewTarget,
+            Has<crate::render::post::GamePostCamera>,
+            Has<crate::render::framegen::MetalFxUiCamera>,
+        ),
+        With<UiCamera>,
+    >,
     frame: Option<Res<UiFrame>>,
     mode: Option<Res<crate::render::post::UpscaleMode>>,
     pipelines: Option<Res<UiPipelines>>,
@@ -517,10 +524,11 @@ fn ui_pass(
     composited: Option<Res<super::IsUiTextureComposited>>,
     cache: Res<PipelineCache>,
     mut binds: Local<BindGroupCache>,
+    mut level_log: Local<bool>,
     mut ctx: RenderContext,
 ) {
     let (Some(frame), Some(p)) = (frame, pipelines) else { return };
-    let (target, is_level) = view.into_inner();
+    let (target, is_level, is_metalfx_ui) = view.into_inner();
     let gpu = &*gpu;
     let Some(t) = gpu.targets.as_ref().filter(|t| t.size == frame.viewport) else { return };
     let (Some(buffer), Some(draws_group)) = (&gpu.frame, &gpu.draws_group) else {
@@ -528,9 +536,16 @@ fn ui_pass(
     };
     let get = |id: CachedRenderPipelineId| cache.get_render_pipeline(id).cloned();
     let hdr = crate::render::edr::hdr_ui_enabled();
-    let skip_scene_composite = hdr
-        && (composited.as_ref().is_some_and(|c| !c.0)
-            || (is_level && mode.as_ref().is_some_and(|m| m.is_metalfx())));
+    let level_metalfx = is_metalfx_ui || (is_level && mode.as_ref().is_some_and(|m| m.is_metalfx()));
+    if level_metalfx != *level_log {
+        *level_log = level_metalfx;
+        if level_metalfx {
+            info!("framegen: HDR UI pass drawing into the isolated UI texture only (scene composite deferred to MetalFX present)");
+        } else if hdr {
+            info!("framegen: HDR UI pass composites into the scene again");
+        }
+    }
+    let skip_scene_composite = hdr && (composited.as_ref().is_some_and(|c| !c.0) || level_metalfx);
     let legacy_out = if hdr {
         None
     } else {

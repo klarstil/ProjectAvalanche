@@ -104,9 +104,25 @@ fn follow(
 ) {
     let Ok(window) = windows.single() else { return };
     let physical = window.physical_size();
-    let render_height = match thermal.as_ref() {
-        Some(t) if t.scale_step() > 0 => Some(display.settings.render_height.unwrap_or(1080).min(t.render_height())),
-        _ => display.settings.render_height,
+    // tvOS renders and presents at 1080p and lets the TV upscale to 4K; only the MetalFX path may drop to 900p and
+    // upscale back to 1080p under the thermal governor while still pacing at 60 Hz. Desktop keeps its configured
+    // render height.
+    let metalfx_mode = mode.as_ref().is_some_and(|m| m.is_metalfx());
+    let render_height = if cfg!(target_os = "tvos") {
+        let native_cap = (physical.y != 1080).then_some(1080u32);
+        if metalfx_mode {
+            match thermal.as_ref() {
+                Some(t) if t.scale_step() > 0 => Some(t.render_height().min(1080)),
+                _ => native_cap,
+            }
+        } else {
+            native_cap
+        }
+    } else {
+        match thermal.as_ref() {
+            Some(t) if t.scale_step() > 0 => Some(display.settings.render_height.unwrap_or(1080).min(t.render_height())),
+            _ => display.settings.render_height,
+        }
     };
     let size = render_size((physical.x, physical.y), render_height).map(|(w, h)| UVec2::new(w, h));
     let mut replaced = None;

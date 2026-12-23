@@ -716,8 +716,10 @@ fn post_rest(
     handoff: Res<PostHandoff>,
     mode: Option<Res<super::UpscaleMode>>,
     sizes: Option<Res<crate::render::framegen::MetalFxSizes>>,
+    cadence: Option<Res<crate::render::framegen::FrameCadence>>,
     pending: Option<Res<crate::render::framegen_gpu::MetalFxPendingJob>>,
     reset: Option<Res<crate::render::framegen::FrameGenReset>>,
+    mut capture_warned: Local<bool>,
     mut binds: Local<BindGroupCache>,
     mut ctx: RenderContext,
 ) {
@@ -740,7 +742,10 @@ fn post_rest(
     if mode.as_deref().is_some_and(|m| m.is_metalfx()) {
         let depth = prepass.and_then(|p| p.depth.as_ref()).map(|d| d.texture.texture.clone());
         let motion = prepass.and_then(|p| p.motion_vectors.as_ref()).map(|m| m.texture.texture.clone());
+        let (has_pending, has_sizes, has_depth, has_motion) =
+            (pending.is_some(), sizes.is_some(), depth.is_some(), motion.is_some());
         if let (Some(pending), Some(sizes), Some(depth), Some(motion)) = (pending, sizes, depth, motion) {
+            *capture_warned = false;
             crate::render::framegen_gpu::queue_job(
                 &pending,
                 rest.destination_texture.clone(),
@@ -750,7 +755,19 @@ fn post_rest(
                 sizes.output,
                 extracted,
                 jitter.map_or(Vec2::ZERO, |j| j.offset),
+                cadence.as_ref().map_or(1.0 / 30.0, |c| c.delta_secs),
                 reset.is_some_and(|r| r.0),
+            );
+        } else if !*capture_warned {
+            *capture_warned = true;
+            warn!(
+                "framegen: MetalFX capture skipped (pending job {}, sizes {}, prepass depth {}, motion {}; view {}x{})",
+                has_pending,
+                has_sizes,
+                has_depth,
+                has_motion,
+                rest.size.x,
+                rest.size.y
             );
         }
     }
