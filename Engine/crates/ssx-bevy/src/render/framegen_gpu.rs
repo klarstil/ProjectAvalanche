@@ -10,9 +10,13 @@
 //! path is on; the simulator and SDR runs keep the existing RenderScale/PresentCamera path.
 
 use core::ffi::c_void;
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use bevy::app::SubApp;
 use bevy::core_pipeline::tonemapping::tonemapping;
+use bevy::ecs::system::SystemParam;
 use bevy::core_pipeline::upscaling::upscaling;
 use bevy::core_pipeline::{Core2d, Core2dSystems};
 use bevy::prelude::*;
@@ -44,6 +48,89 @@ const RG16FLOAT: i32 = 65;
 fn trace_enabled() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TRACE.get_or_init(|| std::env::var_os("SSX_FRAMEGEN_TRACE").is_some())
+}
+
+fn profile_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("SSX_FRAMEGEN_TSV")
+        .filter(|v| !v.is_empty())
+        .map(|p| {
+            let path = std::path::PathBuf::from(p);
+            if path.is_absolute() {
+                path
+            } else {
+                ssx_assets::setup::app_dir().join(path)
+            }
+        })
+}
+
+/// The per-frame profiling story written when `SSX_FRAMEGEN_TSV=<path>` is set. The render path records the encode
+/// CPU time, reset reason and raw MetalFX GPU totals; `present` adds the present interval, the drawable acquire wait
+/// and the presented source. Only the profiling runs open the file.
+#[derive(Resource)]
+struct FrameGenProfile {
+    out: std::io::BufWriter<std::fs::File>,
+    last_present: Option<Instant>,
+    encode_ms: f32,
+    present_ms: f32,
+    reset: String,
+    frame: u64,
+    raw_gpu_ms: f32,
+    stage_ms: [f32; 3],
+}
+
+/// The drawable acquire wait (`prepare_windows` on the render thread), read by `present` for the profile TSV.
+static ACQUIRE_NS: AtomicU64 = AtomicU64::new(0);
+static ACQUIRE_START_NS: AtomicU64 = AtomicU64::new(0);
+
+static CLOCK: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn acquire_begin() {
+    let t = CLOCK.get_or_init(Instant::now).elapsed().as_nanos() as u64;
+    ACQUIRE_START_NS.store(t, Ordering::Relaxed);
+}
+
+pub(crate) fn acquire_end() {
+    let start = ACQUIRE_START_NS.load(Ordering::Relaxed);
+    if start == 0 {
+        return;
+    }
+    let t = CLOCK.get_or_init(Instant::now).elapsed().as_nanos() as u64;
+    ACQUIRE_START_NS.store(0, Ordering::Relaxed);
+    ACQUIRE_NS.store(t.saturating_sub(start), Ordering::Relaxed);
+}
+
+fn last_acquire_ms() -> f32 {
+    ACQUIRE_NS.load(Ordering::Relaxed) as f32 * 1e-6
+}
+
+fn init_profile(render: &mut SubApp) {
+    let Some(path) = profile_path() else { return };
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match std::fs::File::create(&path) {
+        Ok(file) => {
+            let mut out = std::io::BufWriter::new(file);
+            let _ = writeln!(
+                out,
+                "t\tframe\tpresented\theavy\tdrawable_w\tdrawable_h\trender_w\trender_h\tpresent_interval_ms\tacquire_ms\tencode_ms\tpresent_ms\tgpu_wgpu_ms\tgpu_raw_fx_ms\treset\tstage_real_ms\tstage_interp_ms\tstage_spatial_ms"
+            );
+            render.insert_resource(FrameGenProfile {
+                out,
+                last_present: None,
+                encode_ms: 0.0,
+                present_ms: 0.0,
+                reset: String::new(),
+                frame: 0,
+                raw_gpu_ms: 0.0,
+                stage_ms: [0.0; 3],
+            });
+            info!("framegen: per-frame profile TSV {}", path.display());
+        }
+        Err(e) => warn!("framegen: cannot create SSX_FRAMEGEN_TSV {}: {e}", path.display()),
+    }
 }
 
 #[derive(Resource, Default)]
@@ -227,6 +314,7 @@ pub(crate) fn queue_job(
 }
 
 pub(crate) fn build(render: &mut SubApp) {
+    init_profile(render);
     render
         .init_resource::<MetalFxGpu>()
         .init_resource::<MetalFxPendingJob>()
@@ -556,6 +644,25 @@ fn frame_gpu_stats() -> (u64, u64, u64) {
 }
 
 #[cfg(target_os = "tvos")]
+fn stage_gpu_stats() -> [(u64, u64, u64); 3] {
+    let (mut counts, mut sums, mut maxes) = ([0u64; 3], [0u64; 3], [0u64; 3]);
+    // SAFETY: the out pointers are valid stack references; the bridge drains its per-stage GPU gauges.
+    unsafe {
+        crate::render::framegen::ffi::avalanche_framegen_take_stage_gpu_stats(
+            counts.as_mut_ptr(),
+            sums.as_mut_ptr(),
+            maxes.as_mut_ptr(),
+        );
+    }
+    [(counts[0], sums[0], maxes[0]), (counts[1], sums[1], maxes[1]), (counts[2], sums[2], maxes[2])]
+}
+
+#[cfg(not(target_os = "tvos"))]
+fn stage_gpu_stats() -> [(u64, u64, u64); 3] {
+    [(0, 0, 0); 3]
+}
+
+#[cfg(target_os = "tvos")]
 #[allow(clippy::too_many_arguments)]
 fn scaler_submit(
     queue: *mut c_void,
@@ -874,15 +981,21 @@ fn encode(
     queue: Res<RenderQueue>,
     mut gpu: ResMut<MetalFxGpu>,
     pending: Res<MetalFxPendingJob>,
+    mut profile: Option<ResMut<FrameGenProfile>>,
     mut warned: Local<bool>,
 ) {
+    let started = Instant::now();
     let Some(mut job) = pending.take() else { return };
     let mode = mode.as_deref().copied().unwrap_or_default();
     if !mode.is_metalfx() {
         return;
     }
+    let mut prof = profile.as_deref_mut();
     if mode.is_interpolated() {
-        encode_interpolated(&mut gpu, job, &queue, &mut warned);
+        encode_interpolated(&mut gpu, job, &queue, &mut warned, prof.as_deref_mut());
+        if let Some(p) = prof.as_deref_mut() {
+            p.encode_ms = started.elapsed().as_secs_f32() * 1000.0;
+        }
         return;
     }
     if gpu.scaler == 0 {
@@ -957,9 +1070,19 @@ fn encode(
     gpu.first = false;
     gpu.frames += 1;
     let log_now = reset || gpu.frames <= 3 || gpu.frames.is_multiple_of(300);
-    let (scaler_cmds, scaler_sum_ns, scaler_max_ns) = if log_now { scaler_gpu_stats() } else { (0, 0, 0) };
+    let profiling = prof.is_some();
+    let (scaler_cmds, scaler_sum_ns, scaler_max_ns) =
+        if log_now || profiling { scaler_gpu_stats() } else { (0, 0, 0) };
     let scaler_avg_ms = if scaler_cmds > 0 { scaler_sum_ns as f64 / scaler_cmds as f64 * 1e-6 } else { 0.0 };
     let scaler_max_ms = scaler_max_ns as f64 * 1e-6;
+    if let Some(p) = prof.as_deref_mut() {
+        p.reset = reasons.join(" + ");
+        p.raw_gpu_ms = scaler_max_ms as f32;
+        let stages = stage_gpu_stats();
+        for (i, (_, _, max_ns)) in stages.iter().enumerate() {
+            p.stage_ms[i] = *max_ns as f32 * 1e-6;
+        }
+    }
     if reset {
         gpu.resets += 1;
         info!(
@@ -1006,7 +1129,13 @@ fn encode(
     gpu.ready = true;
 }
 
-fn encode_interpolated(gpu: &mut MetalFxGpu, mut job: MetalFxJob, queue: &RenderQueue, warned: &mut bool) {
+fn encode_interpolated(
+    gpu: &mut MetalFxGpu,
+    mut job: MetalFxJob,
+    queue: &RenderQueue,
+    warned: &mut bool,
+    mut profile: Option<&mut FrameGenProfile>,
+) {
     let need_upscale = gpu.upscale;
     if gpu.interp == 0 || (need_upscale && (gpu.spatial == 0 || gpu.scaler == 0)) {
         if !*warned {
@@ -1183,9 +1312,19 @@ fn encode_interpolated(gpu: &mut MetalFxGpu, mut job: MetalFxJob, queue: &Render
     gpu.first = false;
     gpu.frames += 1;
     let log_now = reset || gpu.frames <= 3 || gpu.frames.is_multiple_of(300);
-    let (raw_cmds, raw_sum_ns, raw_max_ns) = if log_now { frame_gpu_stats() } else { (0, 0, 0) };
+    let profiling = profile.is_some();
+    let (raw_cmds, raw_sum_ns, raw_max_ns) =
+        if log_now || profiling { frame_gpu_stats() } else { (0, 0, 0) };
     let raw_avg_ms = if raw_cmds > 0 { raw_sum_ns as f64 / raw_cmds as f64 * 1e-6 } else { 0.0 };
     let raw_max_ms = raw_max_ns as f64 * 1e-6;
+    if let Some(p) = profile.as_deref_mut() {
+        p.reset = reasons.join(" + ");
+        p.raw_gpu_ms = raw_max_ms as f32;
+        let stages = stage_gpu_stats();
+        for (i, (_, _, max_ns)) in stages.iter().enumerate() {
+            p.stage_ms[i] = *max_ns as f32 * 1e-6;
+        }
+    }
     if reset {
         gpu.resets += 1;
         info!(
@@ -1257,6 +1396,12 @@ fn encode_interpolated(gpu: &mut MetalFxGpu, mut job: MetalFxJob, queue: &Render
     gpu.prev = Some(job.view);
     gpu.keep = vec![color, depth, motion];
 }
+#[derive(SystemParam)]
+struct PresentProfile<'w> {
+    sizes: Option<Res<'w, MetalFxSizes>>,
+    profile: Option<ResMut<'w, FrameGenProfile>>,
+}
+
 #[derive(Default)]
 struct PresentLog {
     waiting: bool,
@@ -1272,6 +1417,7 @@ fn present(
     view: ViewQuery<&ViewTarget, With<MetalFxPresentCamera>>,
     mode: Option<Res<UpscaleMode>>,
     cadence: Option<Res<crate::render::framegen::FrameCadence>>,
+    mut report: PresentProfile,
     gpu: Option<Res<MetalFxGpu>>,
     ui: Option<Res<crate::ui::gpu::UiGpu>>,
     edr: Option<Res<EdrConfig>>,
@@ -1285,6 +1431,7 @@ fn present(
     mut log: Local<PresentLog>,
     mut ctx: RenderContext,
 ) {
+    let started = Instant::now();
     let mode = mode.as_deref().copied().unwrap_or_default();
     if !mode.is_metalfx() {
         return;
@@ -1454,6 +1601,38 @@ fn present(
     pass.set_pipeline(&pipeline);
     pass.set_bind_group(0, &group, &[]);
     pass.draw(0..3, 0..1);
+    if let Some(p) = report.profile.as_deref_mut() {
+        let now = Instant::now();
+        let interval = p
+            .last_present
+            .map_or(0.0, |last| now.duration_since(last).as_secs_f32() * 1000.0);
+        p.last_present = Some(now);
+        p.frame += 1;
+        p.present_ms = started.elapsed().as_secs_f32() * 1000.0;
+        let t = CLOCK.get_or_init(Instant::now).elapsed().as_secs_f32();
+        let drawable = report.sizes.as_ref().map_or(scene_size, |s| s.output);
+        let render = report.sizes.as_ref().map_or(scene_size, |s| s.scene);
+        let reset = if p.reset.is_empty() { "-".to_string() } else { p.reset.clone() };
+        let _ = writeln!(
+            p.out,
+            "{t:.3}\t{}\t{source}\t{}\t{}\t{}\t{}\t{}\t{interval:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{reset}\t{:.3}\t{:.3}\t{:.3}",
+            p.frame,
+            cadence.heavy,
+            drawable.x,
+            drawable.y,
+            render.x,
+            render.y,
+            last_acquire_ms(),
+            p.encode_ms,
+            p.present_ms,
+            crate::render::thermal::gpu_ms(),
+            p.raw_gpu_ms,
+            p.stage_ms[0],
+            p.stage_ms[1],
+            p.stage_ms[2]
+        );
+        let _ = p.out.flush();
+    }
 }
 
 #[cfg(test)]

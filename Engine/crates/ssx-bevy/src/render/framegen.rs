@@ -625,6 +625,11 @@ pub(crate) mod ffi {
             sum_ns: *mut u64,
             max_ns: *mut u64,
         );
+        pub fn avalanche_framegen_take_stage_gpu_stats(
+            counts: *mut u64,
+            sums: *mut u64,
+            maxes: *mut u64,
+        );
     }
 }
 

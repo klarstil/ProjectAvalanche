@@ -27,6 +27,10 @@
 	{{GAME_CENTER_BOOL}}
 	<key>AvalancheICloudEnabled</key>
 	{{ICLOUD_BOOL}}
+	<!-- Metal Performance HUD for debug runs: the bundler sets this from SSX_METAL_HUD=1; the app can also pass
+	     MTL_HUD_ENABLED=1 / MTL_HUD_LOG_ENABLED=1 / MTL_HUD_ENCODER_TIMING_ENABLED=1 in its environment. -->
+	<key>MetalHudEnabled</key>
+	{{METAL_HUD_BOOL}}
 	<!-- The app is an arm64 tvOS app; the Apple TV 4K (A19) is arm64. -->
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>

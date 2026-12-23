@@ -182,6 +182,7 @@ impl Xcode {
             // tell the app shell those capabilities are off instead of letting it ask GameKit or iCloud for nothing.
             ("GAME_CENTER_BOOL", plist_bool(self.game_center && self.config == Config::Device).to_string()),
             ("ICLOUD_BOOL", plist_bool(self.icloud && self.config == Config::Device).to_string()),
+            ("METAL_HUD_BOOL", plist_bool(metal_hud_requested()).to_string()),
         ];
         let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let rendered = crate::template::render(&project, &values)?;
@@ -271,6 +272,14 @@ pub fn staticlib_path(engine: &Path, triple: &str, package: &str) -> PathBuf {
 /// The `bundleIdPrefix` of a bundle id: everything before the last component.
 fn bundle_prefix(bundle_id: &str) -> String {
     bundle_id.rsplit_once('.').map_or_else(|| bundle_id.to_string(), |(head, _)| head.to_string())
+}
+
+/// Whether to put `MetalHudEnabled` into the built Info.plist (`SSX_METAL_HUD=1`).
+fn metal_hud_requested() -> bool {
+    matches!(
+        std::env::var("SSX_METAL_HUD").ok().as_deref().map(str::trim),
+        Some("1" | "on" | "true" | "yes")
+    )
 }
 
 /// The Info.plist boolean the app shell reads: `<true/>` or `<false/>`.
@@ -370,6 +379,7 @@ mod tests {
             ("BUILD", "1"),
             ("GAME_CENTER_BOOL", plist_bool(true)),
             ("ICLOUD_BOOL", plist_bool(false)),
+            ("METAL_HUD_BOOL", plist_bool(false)),
         ];
         let out = crate::template::render(&text, &values).unwrap();
         assert!(out.contains("<string>ProjectAvalanche</string>"));
@@ -377,6 +387,7 @@ mod tests {
         assert!(out.contains("MicroGamepad"));
         assert!(out.contains("<key>AvalancheGameCenterEnabled</key>\n\t<true/>"));
         assert!(out.contains("<key>AvalancheICloudEnabled</key>\n\t<false/>"));
+        assert!(out.contains("<key>MetalHudEnabled</key>\n\t<false/>"));
     }
 
     #[test]

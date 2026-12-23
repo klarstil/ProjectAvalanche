@@ -15,6 +15,9 @@
 #define AVALANCHE_HAVE_METALFX 0
 #endif
 
+// The per-stage GPU durations of the raw MetalFX command buffers (0 real/temporal, 1 interpolator, 2 spatial).
+#define AVALANCHE_FX_STAGES 3
+
 typedef struct AvalancheMetalFxSupport {
     int temporal_scaler;
     int frame_interpolator;
@@ -25,6 +28,7 @@ typedef struct AvalancheMetalFxSupport {
 
 #include <stdint.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <simd/simd.h>
 
 static _Atomic uint64_t avalanche_scaler_gpu_count = 0;
@@ -33,6 +37,103 @@ static _Atomic uint64_t avalanche_scaler_gpu_max_ns = 0;
 static _Atomic uint64_t avalanche_frame_gpu_count = 0;
 static _Atomic uint64_t avalanche_frame_gpu_sum_ns = 0;
 static _Atomic uint64_t avalanche_frame_gpu_max_ns = 0;
+
+static _Atomic uint64_t avalanche_stage_gpu_count[AVALANCHE_FX_STAGES] = {0};
+static _Atomic uint64_t avalanche_stage_gpu_sum_ns[AVALANCHE_FX_STAGES] = {0};
+static _Atomic uint64_t avalanche_stage_gpu_max_ns[AVALANCHE_FX_STAGES] = {0};
+
+static int avalanche_profiling(void) {
+    static _Atomic int state = -1;
+    int current = atomic_load(&state);
+    if (current < 0) {
+        const char *profile = getenv("SSX_FRAMEGEN_PROFILE");
+        const char *tsv = getenv("SSX_FRAMEGEN_TSV");
+        int on = (profile != NULL && profile[0] != '\0') || (tsv != NULL && tsv[0] != '\0');
+        atomic_store(&state, on ? 1 : 0);
+        return on;
+    }
+    return current > 0;
+}
+
+static void avalanche_note_stage_ns(int stage, uint64_t ns) {
+    if (stage < 0 || stage >= AVALANCHE_FX_STAGES) {
+        return;
+    }
+    atomic_fetch_add(&avalanche_stage_gpu_count[stage], 1);
+    atomic_fetch_add(&avalanche_stage_gpu_sum_ns[stage], ns);
+    uint64_t previous = atomic_load(&avalanche_stage_gpu_max_ns[stage]);
+    while (ns > previous && !atomic_compare_exchange_weak(&avalanche_stage_gpu_max_ns[stage], &previous, ns)) {
+    }
+}
+
+void avalanche_framegen_take_stage_gpu_stats(uint64_t *counts,
+                                             uint64_t *sums,
+                                             uint64_t *maxes) {
+    for (int i = 0; i < AVALANCHE_FX_STAGES; i++) {
+        if (counts != NULL) {
+            counts[i] = atomic_exchange(&avalanche_stage_gpu_count[i], 0);
+        }
+        if (sums != NULL) {
+            sums[i] = atomic_exchange(&avalanche_stage_gpu_sum_ns[i], 0);
+        }
+        if (maxes != NULL) {
+            maxes[i] = atomic_exchange(&avalanche_stage_gpu_max_ns[i], 0);
+        }
+    }
+}
+
+// An optional `MTLCaptureManager` hook: `SSX_METAL_CAPTURE=<path>` captures `SSX_METAL_CAPTURE_FRAMES` frames
+// (default 10) starting at `SSX_METAL_CAPTURE_FRAME` (default 120) to a `.gputrace` document.
+static void avalanche_capture_tick(id<MTLDevice> device) {
+    static int initialized = 0;
+    static int enabled = 0;
+    static int start = 120;
+    static int frames = 10;
+    static int frame = 0;
+    static NSURL *url = nil;
+    if (!initialized) {
+        initialized = 1;
+        const char *path = getenv("SSX_METAL_CAPTURE");
+        if (path != NULL && path[0] != '\0') {
+            enabled = 1;
+            NSString *string = [NSString stringWithUTF8String:path];
+            url = [NSURL fileURLWithPath:string];
+            const char *s = getenv("SSX_METAL_CAPTURE_FRAME");
+            if (s != NULL && s[0] != '\0') {
+                start = atoi(s);
+            }
+            const char *n = getenv("SSX_METAL_CAPTURE_FRAMES");
+            if (n != NULL && n[0] != '\0') {
+                frames = atoi(n);
+            }
+        }
+    }
+    if (!enabled) {
+        return;
+    }
+    frame++;
+    if (@available(tvOS 13.0, *)) {
+        MTLCaptureManager *manager = [MTLCaptureManager sharedCaptureManager];
+        if (frame == start) {
+            [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
+            MTLCaptureDescriptor *descriptor = [[MTLCaptureDescriptor alloc] init];
+            descriptor.captureObject = device;
+            descriptor.destination = MTLCaptureDestinationGPUTraceDocument;
+            descriptor.outputURL = url;
+            NSError *error = nil;
+            if ([manager startCaptureWithDescriptor:descriptor error:&error]) {
+                NSLog(@"[Project Avalanche] Metal capture started at frame %d -> %@", frame, url.path);
+            } else {
+                NSLog(@"[Project Avalanche] Metal capture failed at frame %d: %@", frame, error);
+                enabled = 0;
+            }
+        } else if (frame >= start + frames && manager.isCapturing) {
+            [manager stopCapture];
+            NSLog(@"[Project Avalanche] Metal capture stopped at frame %d", frame);
+            enabled = 0;
+        }
+    }
+}
 
 static void avalanche_note_gpu_sample(_Atomic uint64_t *count,
                                       _Atomic uint64_t *sum_ns,
@@ -219,10 +320,12 @@ void avalanche_framegen_temporal_scaler_submit(void *queue,
     }
     id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)queue;
     @autoreleasepool {
+        avalanche_capture_tick(q.device);
         id<MTLCommandBuffer> cb = [q commandBuffer];
         if (cb == nil) {
             return;
         }
+        cb.label = @"ssx_framegen_temporal";
         avalanche_framegen_temporal_scaler_encode(scaler,
                                                   (__bridge void *)cb,
                                                   color,
@@ -411,6 +514,130 @@ void avalanche_framegen_interpolator_encode(void *interp,
     }
 }
 
+static void avalanche_encode_temporal_stage(id<MTLCommandBuffer> cb,
+                                            void *temporal,
+                                            void *color,
+                                            void *depth,
+                                            void *motion,
+                                            void *real_output,
+                                            float jitter_x,
+                                            float jitter_y,
+                                            int reset,
+                                            float motion_scale_x,
+                                            float motion_scale_y) {
+    if (@available(tvOS 27.2, *)) {
+        if (temporal != NULL) {
+            id<MTLFXTemporalScaler> s = (__bridge id<MTLFXTemporalScaler>)temporal;
+            s.colorTexture = (__bridge id<MTLTexture>)color;
+            s.depthTexture = (__bridge id<MTLTexture>)depth;
+            s.motionTexture = (__bridge id<MTLTexture>)motion;
+            s.outputTexture = (__bridge id<MTLTexture>)real_output;
+            s.jitterOffsetX = jitter_x;
+            s.jitterOffsetY = jitter_y;
+            s.motionVectorScaleX = motion_scale_x;
+            s.motionVectorScaleY = motion_scale_y;
+            s.reset = reset != 0 ? YES : NO;
+            s.depthReversed = YES;
+            [s encodeToCommandBuffer:cb];
+            return;
+        }
+        if (color != NULL && real_output != NULL && color != real_output) {
+            id<MTLTexture> src = (__bridge id<MTLTexture>)color;
+            id<MTLTexture> dst = (__bridge id<MTLTexture>)real_output;
+            if (src.width == dst.width && src.height == dst.height) {
+                id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+                blit.label = @"ssx_framegen_copy_real";
+                [blit copyFromTexture:src
+                          sourceSlice:0
+                          sourceLevel:0
+                         sourceOrigin:MTLOriginMake(0, 0, 0)
+                           sourceSize:MTLSizeMake(src.width, src.height, 1)
+                            toTexture:dst
+                     destinationSlice:0
+                     destinationLevel:0
+                    destinationOrigin:MTLOriginMake(0, 0, 0)];
+                [blit endEncoding];
+            }
+        }
+    }
+}
+
+static void avalanche_encode_interp_stage(id<MTLCommandBuffer> cb,
+                                          void *interp,
+                                          void *color,
+                                          void *prev_color,
+                                          void *depth,
+                                          void *motion,
+                                          void *interp_output,
+                                          float delta_time,
+                                          float near_plane,
+                                          float far_plane,
+                                          float fov_degrees,
+                                          float aspect,
+                                          float jitter_x,
+                                          float jitter_y,
+                                          int reset,
+                                          float motion_scale_x,
+                                          float motion_scale_y) {
+    avalanche_framegen_interpolator_encode(interp,
+                                           (__bridge void *)cb,
+                                           color,
+                                           prev_color,
+                                           depth,
+                                           motion,
+                                           NULL,
+                                           interp_output,
+                                           delta_time,
+                                           near_plane,
+                                           far_plane,
+                                           fov_degrees,
+                                           aspect,
+                                           jitter_x,
+                                           jitter_y,
+                                           reset,
+                                           0,
+                                           motion_scale_x,
+                                           motion_scale_y);
+}
+
+static void avalanche_encode_spatial_stage(id<MTLCommandBuffer> cb,
+                                           void *spatial,
+                                           void *input,
+                                           void *output) {
+    if (@available(tvOS 27.2, *)) {
+        if (spatial != NULL && output != NULL) {
+            id<MTLFXSpatialScaler> sp = (__bridge id<MTLFXSpatialScaler>)spatial;
+            sp.colorTexture = (__bridge id<MTLTexture>)input;
+            sp.inputContentWidth = sp.inputWidth;
+            sp.inputContentHeight = sp.inputHeight;
+            sp.outputTexture = (__bridge id<MTLTexture>)output;
+            [sp encodeToCommandBuffer:cb];
+        }
+    }
+}
+
+static void avalanche_commit_stage(id<MTLCommandQueue> q,
+                                   NSString *label,
+                                   int stage,
+                                   void (^encode)(id<MTLCommandBuffer>)) {
+    id<MTLCommandBuffer> cb = [q commandBuffer];
+    if (cb == nil) {
+        return;
+    }
+    cb.label = label;
+    encode(cb);
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+      CFTimeInterval start = buffer.GPUStartTime;
+      CFTimeInterval end = buffer.GPUEndTime;
+      if (start > 0.0 && end >= start) {
+          uint64_t ns = (uint64_t)((end - start) * 1e9);
+          avalanche_note_stage_ns(stage, ns);
+          avalanche_note_frame_gpu_ns(ns);
+      }
+    }];
+    [cb commit];
+}
+
 void avalanche_framegen_frame_submit(void *queue,
                                      void *temporal,
                                      void *color,
@@ -437,68 +664,86 @@ void avalanche_framegen_frame_submit(void *queue,
     }
     id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)queue;
     @autoreleasepool {
+        avalanche_capture_tick(q.device);
+        if (avalanche_profiling()) {
+            avalanche_commit_stage(q, @"ssx_framegen_real", 0, ^(id<MTLCommandBuffer> cb) {
+              avalanche_encode_temporal_stage(cb,
+                                              temporal,
+                                              color,
+                                              depth,
+                                              motion,
+                                              real_output,
+                                              jitter_x,
+                                              jitter_y,
+                                              temporal_reset,
+                                              motion_scale_x,
+                                              motion_scale_y);
+            });
+            if (interp != NULL) {
+                avalanche_commit_stage(q, @"ssx_framegen_interp", 1, ^(id<MTLCommandBuffer> cb) {
+                  avalanche_encode_interp_stage(cb,
+                                                interp,
+                                                color,
+                                                NULL,
+                                                depth,
+                                                motion,
+                                                interp_output,
+                                                delta_time,
+                                                near_plane,
+                                                far_plane,
+                                                fov_degrees,
+                                                aspect,
+                                                jitter_x,
+                                                jitter_y,
+                                                interp_reset,
+                                                motion_scale_x,
+                                                motion_scale_y);
+                });
+                if (spatial != NULL && spatial_output != NULL) {
+                    avalanche_commit_stage(q, @"ssx_framegen_spatial", 2, ^(id<MTLCommandBuffer> cb) {
+                      avalanche_encode_spatial_stage(cb, spatial, interp_output, spatial_output);
+                    });
+                }
+            }
+            return;
+        }
         id<MTLCommandBuffer> cb = [q commandBuffer];
         if (cb == nil) {
             return;
         }
+        cb.label = @"ssx_framegen_frame";
         if (@available(tvOS 27.2, *)) {
-            if (temporal != NULL) {
-                id<MTLFXTemporalScaler> s = (__bridge id<MTLFXTemporalScaler>)temporal;
-                s.colorTexture = (__bridge id<MTLTexture>)color;
-                s.depthTexture = (__bridge id<MTLTexture>)depth;
-                s.motionTexture = (__bridge id<MTLTexture>)motion;
-                s.outputTexture = (__bridge id<MTLTexture>)real_output;
-                s.jitterOffsetX = jitter_x;
-                s.jitterOffsetY = jitter_y;
-                s.motionVectorScaleX = motion_scale_x;
-                s.motionVectorScaleY = motion_scale_y;
-                s.reset = temporal_reset != 0 ? YES : NO;
-                s.depthReversed = YES;
-                [s encodeToCommandBuffer:cb];
-            } else if (color != NULL && real_output != NULL && color != real_output) {
-                id<MTLTexture> src = (__bridge id<MTLTexture>)color;
-                id<MTLTexture> dst = (__bridge id<MTLTexture>)real_output;
-                if (src.width == dst.width && src.height == dst.height) {
-                    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-                    [blit copyFromTexture:src
-                              sourceSlice:0
-                              sourceLevel:0
-                             sourceOrigin:MTLOriginMake(0, 0, 0)
-                               sourceSize:MTLSizeMake(src.width, src.height, 1)
-                                toTexture:dst
-                         destinationSlice:0
-                         destinationLevel:0
-                        destinationOrigin:MTLOriginMake(0, 0, 0)];
-                    [blit endEncoding];
-                }
-            }
+            avalanche_encode_temporal_stage(cb,
+                                            temporal,
+                                            color,
+                                            depth,
+                                            motion,
+                                            real_output,
+                                            jitter_x,
+                                            jitter_y,
+                                            temporal_reset,
+                                            motion_scale_x,
+                                            motion_scale_y);
             if (interp != NULL) {
-                avalanche_framegen_interpolator_encode(interp,
-                                                       (__bridge void *)cb,
-                                                       color,
-                                                       NULL,
-                                                       depth,
-                                                       motion,
-                                                       NULL,
-                                                       interp_output,
-                                                       delta_time,
-                                                       near_plane,
-                                                       far_plane,
-                                                       fov_degrees,
-                                                       aspect,
-                                                       jitter_x,
-                                                       jitter_y,
-                                                       interp_reset,
-                                                       0,
-                                                       motion_scale_x,
-                                                       motion_scale_y);
+                avalanche_encode_interp_stage(cb,
+                                              interp,
+                                              color,
+                                              NULL,
+                                              depth,
+                                              motion,
+                                              interp_output,
+                                              delta_time,
+                                              near_plane,
+                                              far_plane,
+                                              fov_degrees,
+                                              aspect,
+                                              jitter_x,
+                                              jitter_y,
+                                              interp_reset,
+                                              motion_scale_x,
+                                              motion_scale_y);
                 if (spatial != NULL && spatial_output != NULL) {
-                    id<MTLFXSpatialScaler> sp = (__bridge id<MTLFXSpatialScaler>)spatial;
-                    sp.colorTexture = (__bridge id<MTLTexture>)interp_output;
-                    sp.inputContentWidth = sp.inputWidth;
-                    sp.inputContentHeight = sp.inputHeight;
-                    sp.outputTexture = (__bridge id<MTLTexture>)spatial_output;
-                    [sp encodeToCommandBuffer:cb];
+                    avalanche_encode_spatial_stage(cb, spatial, interp_output, spatial_output);
                 }
             }
         }
@@ -773,6 +1018,22 @@ void avalanche_framegen_frame_take_gpu_stats(uint64_t *count,
     }
     if (max_ns != NULL) {
         *max_ns = 0;
+    }
+}
+
+void avalanche_framegen_take_stage_gpu_stats(uint64_t *counts,
+                                             uint64_t *sums,
+                                             uint64_t *maxes) {
+    for (int i = 0; i < AVALANCHE_FX_STAGES; i++) {
+        if (counts != NULL) {
+            counts[i] = 0;
+        }
+        if (sums != NULL) {
+            sums[i] = 0;
+        }
+        if (maxes != NULL) {
+            maxes[i] = 0;
+        }
     }
 }
 

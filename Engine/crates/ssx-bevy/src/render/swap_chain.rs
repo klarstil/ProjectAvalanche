@@ -59,7 +59,17 @@ impl Plugin for SwapChainPlugin {
             )
             .add_systems(
                 NextFrameImages,
-                (release_images.run_if(ending), (prepare_windows, note_taken).chain().run_if(take_next)),
+                (
+                    release_images.run_if(ending),
+                    (
+                        crate::render::framegen_gpu::acquire_begin,
+                        prepare_windows,
+                        crate::render::framegen_gpu::acquire_end,
+                        note_taken,
+                    )
+                        .chain()
+                        .run_if(take_next),
+                ),
             );
     }
 }
