@@ -2,8 +2,9 @@
 //!
 //! The app shell (`Engine/platform/tvos/src/main.m`) observes `NSProcessInfoThermalStateDidChangeNotification` and calls
 //! [`note_thermal_state`]; the Rust entry point (`apps/game/src/tvos.rs`) forwards it. The governor logs transitions by
-//! default (`SSX_THERMAL=log`), or sheds resolution (`SSX_THERMAL=govern`) when the A19 runs `Serious`/`Critical` or a
-//! rolling whole-frame GPU completion time exceeds 14.5 ms.
+//! The frame is rendered at 1080p by default and presented at 1080p (the TV upscales to 4K). The governor defaults to
+//! `govern`: it sheds particle emission and, only if pacing still misses 60 Hz, drops the render to 900p and lets the
+//! MetalFX upscaler bring it back to 1080p. `SSX_THERMAL=log` only logs; `off` disables.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicU32, Ordering};
 
@@ -79,8 +80,8 @@ pub fn gpu_ms() -> f32 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThermalMode {
     Off,
-    #[default]
     Log,
+    #[default]
     Govern,
 }
 
@@ -88,8 +89,8 @@ impl ThermalMode {
     fn from_env() -> ThermalMode {
         match std::env::var("SSX_THERMAL").as_deref().map(str::trim) {
             Ok("off") | Ok("0") | Ok("false") => ThermalMode::Off,
-            Ok("govern") | Ok("g") => ThermalMode::Govern,
-            _ => ThermalMode::Log,
+            Ok("log") | Ok("l") => ThermalMode::Log,
+            _ => ThermalMode::Govern,
         }
     }
 }
@@ -101,6 +102,7 @@ pub struct ThermalGovernor {
     /// Shed stage: 0 full, 1 particles shed, 2 render height 900, 3 render height 810.
     pub shed: u8,
     pub gpu_ms: f32,
+    pub frame_ms: f32,
     hot_secs: f32,
     cool_secs: f32,
 }
@@ -112,6 +114,7 @@ impl Default for ThermalGovernor {
             state: thermal_state(),
             shed: 0,
             gpu_ms: 0.0,
+            frame_ms: 0.0,
             hot_secs: 0.0,
             cool_secs: 0.0,
         }
@@ -119,20 +122,18 @@ impl Default for ThermalGovernor {
 }
 
 impl ThermalGovernor {
-    /// The render resolution step: 0 = 1080p, 1 = 900p, 2 = 810p.
+    /// Render height: 1080p normally, 900p only when shedding (upscaled back to 1080p for presentation).
     pub fn render_height(self) -> u32 {
         match self.shed {
             0 | 1 => 1080,
-            2 => 900,
-            _ => 810,
+            _ => 900,
         }
     }
 
     pub fn scale_step(self) -> u8 {
         match self.shed {
             0 | 1 => 0,
-            2 => 1,
-            _ => 2,
+            _ => 1,
         }
     }
 
@@ -142,24 +143,29 @@ impl ThermalGovernor {
 
     /// Advance the governor's shed stage by `dt` seconds: particles first, then 1080 → 900 → 810, restoring in
     /// reverse order with hysteresis. Returns the stage/state before the tick when it changed.
-    fn tick(&mut self, state: ThermalState, gpu: f32, dt: f32) -> Option<(ThermalState, u8)> {
+    fn tick(&mut self, state: ThermalState, gpu: f32, frame: f32, dt: f32) -> Option<(ThermalState, u8)> {
         let before = (self.state, self.shed);
         self.state = state;
         self.gpu_ms = gpu;
+        self.frame_ms = frame;
         if self.mode != ThermalMode::Govern {
             self.shed = 0;
             self.hot_secs = 0.0;
             self.cool_secs = 0.0;
             return (before != (self.state, self.shed)).then_some(before);
         }
-        let hot = state >= ThermalState::Serious || gpu > GPU_LIMIT_MS;
-        let cool = state == ThermalState::Nominal && gpu < HYSTERESIS_MS;
+        let hot = state >= ThermalState::Serious || frame > FRAME_LIMIT_MS || gpu > GPU_LIMIT_MS;
+        let cool = state == ThermalState::Nominal && frame < FRAME_COOL_MS && gpu < GPU_COOL_MS;
         if hot {
             self.cool_secs = 0.0;
             self.hot_secs += dt.max(0.0);
             if self.hot_secs >= SHED_SECS {
                 self.hot_secs = 0.0;
-                let target = if state >= ThermalState::Critical || gpu > HYSTERESIS_UP { 3 } else { (self.shed + 1).min(3) };
+                let target = if state >= ThermalState::Critical || frame > FRAME_JUMP_MS || gpu > GPU_JUMP_MS {
+                    3
+                } else {
+                    (self.shed + 1).min(3)
+                };
                 self.shed = self.shed.max(target);
             }
         } else if cool {
@@ -185,24 +191,37 @@ impl Plugin for ThermalPlugin {
     }
 }
 
-const GPU_LIMIT_MS: f32 = 14.5;
-const HYSTERESIS_MS: f32 = 12.5;
-const HYSTERESIS_UP: f32 = 15.5;
+const GPU_LIMIT_MS: f32 = 22.0;
+const GPU_COOL_MS: f32 = 18.0;
+const GPU_JUMP_MS: f32 = 26.0;
+const FRAME_LIMIT_MS: f32 = 18.0;
+const FRAME_COOL_MS: f32 = 17.0;
+const FRAME_JUMP_MS: f32 = 24.0;
 const SHED_SECS: f32 = 1.0;
 const RECOVER_SECS: f32 = 3.0;
 
-fn governor(time: Option<Res<Time>>, mut gov: ResMut<ThermalGovernor>) {
+fn governor(real: Option<Res<Time<Real>>>, mut gov: ResMut<ThermalGovernor>) {
     let state = thermal_state();
     let gpu = gpu_ms();
-    let dt = time.map_or(0.0, |t| t.delta_secs());
-    let changed = gov.tick(state, gpu, dt);
+    let mut dt = 0.0;
+    let mut frame = gov.frame_ms;
+    if let Some(real) = real {
+        let d = real.delta_secs();
+        if d > 0.0 && d < 0.5 {
+            let now_ms = d * 1000.0;
+            frame = if gov.frame_ms == 0.0 { now_ms } else { gov.frame_ms + 0.15 * (now_ms - gov.frame_ms) };
+            dt = d;
+        }
+    }
+    let changed = gov.tick(state, gpu, frame, dt);
     EMISSION_MILLI.store((gov.emission_scale() * 1000.0).round() as u32, Ordering::Relaxed);
     if let Some((was_state, _was_shed)) = changed {
         info!(
-            "thermal: state {} (was {}), GPU {:.2} ms, render height {} (step {}), emission {:.2}, EDR headroom {:.2}",
+            "thermal: state {} (was {}), GPU {:.2} ms, frame {:.2} ms, render height {} (step {}), emission {:.2}, EDR headroom {:.2}",
             state.name(),
             was_state.name(),
             gpu,
+            frame,
             gov.render_height(),
             gov.scale_step(),
             gov.emission_scale(),
@@ -221,6 +240,7 @@ mod tests {
             state,
             shed,
             gpu_ms: 0.0,
+            frame_ms: 0.0,
             hot_secs: 0.0,
             cool_secs: 0.0,
         }
@@ -233,21 +253,21 @@ mod tests {
         assert_eq!(ThermalState::from_raw(2), ThermalState::Serious);
         assert_eq!(ThermalState::from_raw(3), ThermalState::Critical);
         assert_eq!(ThermalState::from_raw(9), ThermalState::Critical);
-        assert_eq!(governor(ThermalMode::Govern, ThermalState::Nominal, 3).render_height(), 810);
+        assert_eq!(governor(ThermalMode::Govern, ThermalState::Nominal, 3).render_height(), 900);
         assert_eq!(governor(ThermalMode::Govern, ThermalState::Nominal, 2).render_height(), 900);
         assert_eq!(governor(ThermalMode::Govern, ThermalState::Nominal, 1).render_height(), 1080);
-        assert_eq!(governor(ThermalMode::Govern, ThermalState::Nominal, 1).scale_step(), 0);
+        assert_eq!(governor(ThermalMode::Govern, ThermalState::Nominal, 3).scale_step(), 1);
     }
 
     #[test]
     fn the_governor_sheds_particles_before_resolution_and_recovers_in_reverse() {
         let mut g = governor(ThermalMode::Govern, ThermalState::Nominal, 0);
-        assert!(g.tick(ThermalState::Nominal, 10.0, 5.0).is_none(), "cool and nominal: no shed");
+        assert!(g.tick(ThermalState::Nominal, 10.0, 16.5, 5.0).is_none(), "cool and nominal: no shed");
         let mut changes = Vec::new();
         for _ in 0..4 {
             for _ in 0..10 {
                 let shed_before = g.shed;
-                g.tick(ThermalState::Serious, 11.0, 0.11);
+                g.tick(ThermalState::Serious, 11.0, 16.5, 0.11);
                 if g.shed != shed_before {
                     changes.push((g.state, g.shed, g.render_height(), g.emission_scale()));
                 }
@@ -258,15 +278,15 @@ mod tests {
             vec![
                 (ThermalState::Serious, 1, 1080, 0.65),
                 (ThermalState::Serious, 2, 900, 0.65),
-                (ThermalState::Serious, 3, 810, 0.5),
+                (ThermalState::Serious, 3, 900, 0.5),
             ],
-            "particles shed first at 1080p, then 900p, then 810p"
+            "particles shed first at 1080p, then the render drops to 900p"
         );
         let mut recovered = Vec::new();
         for _ in 0..4 {
             for _ in 0..30 {
                 let shed_before = g.shed;
-                g.tick(ThermalState::Nominal, 10.0, 0.11);
+                g.tick(ThermalState::Nominal, 10.0, 16.5, 0.11);
                 if g.shed != shed_before {
                     recovered.push((g.shed, g.render_height(), g.emission_scale()));
                 }
@@ -280,9 +300,23 @@ mod tests {
     }
 
     #[test]
+    fn missed_frame_pacing_sheds_to_900p() {
+        let mut g = governor(ThermalMode::Govern, ThermalState::Nominal, 0);
+        for _ in 0..10 {
+            g.tick(ThermalState::Nominal, 16.5, 16.68, 0.11);
+        }
+        assert_eq!(g.shed, 0, "a steady 60 Hz frame never sheds");
+        let mut g = governor(ThermalMode::Govern, ThermalState::Nominal, 0);
+        for _ in 0..12 {
+            g.tick(ThermalState::Nominal, 12.0, 30.0, 0.1);
+        }
+        assert_eq!((g.shed, g.render_height()), (3, 900), "a 33 ms frame drops to 900p");
+    }
+
+    #[test]
     fn log_mode_never_sheds() {
         let mut g = governor(ThermalMode::Log, ThermalState::Serious, 0);
-        assert!(g.tick(ThermalState::Critical, 20.0, 10.0).is_some());
+        assert!(g.tick(ThermalState::Critical, 20.0, 33.0, 10.0).is_some());
         assert_eq!((g.shed, g.render_height(), g.emission_scale()), (0, 1080, 1.0));
     }
 }
