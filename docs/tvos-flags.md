@@ -77,7 +77,10 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
   metalfx -> active off` and run the existing `off` path.
 - **Command-buffer labels and profiling.** wgpu labels its scene/present command buffers and encoders; the raw
   MetalFX path labels its command buffers (`ssx_framegen_frame`, `ssx_framegen_temporal`, `ssx_framegen_real`,
-  `ssx_framegen_interp`, `ssx_framegen_copy_real`) so the Metal Performance HUD and Instruments attribute cost.
+  `ssx_framegen_interp`, `ssx_framegen_copy_real`) so the Metal Performance HUD and Instruments attribute cost. The
+  finished post composite is copied into a dedicated `ssx_metalfx_scene` `Rgba16Float` target in `post_rest` before
+  the UI and present cameras render (they share the window main textures and overwrite them with the presented
+  composite/fade); MetalFX encodes that copy rather than the shared window texture.
   `SSX_FRAMEGEN_TSV`/`SSX_FRAMEGEN_PROFILE` split the raw work into per-stage command buffers with completion
   handlers and write the per-frame profiling TSV (`acquire_ms` is the drawable wait measured around `prepare_windows`).
   `SSX_METAL_CAPTURE` captures a GPU trace of consecutive frames.

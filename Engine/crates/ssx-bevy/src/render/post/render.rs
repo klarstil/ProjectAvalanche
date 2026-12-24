@@ -718,6 +718,7 @@ fn post_rest(
     sizes: Option<Res<crate::render::framegen::MetalFxSizes>>,
     cadence: Option<Res<crate::render::framegen::FrameCadence>>,
     pending: Option<Res<crate::render::framegen_gpu::MetalFxPendingJob>>,
+    scene: Option<Res<crate::render::framegen_gpu::MetalFxGpu>>,
     reset: Option<Res<crate::render::framegen::FrameGenReset>>,
     mut capture_warned: Local<bool>,
     mut binds: Local<BindGroupCache>,
@@ -740,15 +741,28 @@ fn post_rest(
     let (composite, bind) = &rest.composite;
     fullscreen_pass(&mut ctx, "ssx_post_composite", &rest.destination, composite, bind);
     if mode.as_deref().is_some_and(|m| m.is_metalfx()) {
+        // The window main textures are shared with the UI and MetalFX present cameras, which render later in the
+        // frame and overwrite the destination with the presented composite/fade. Copy the finished scene into the
+        // dedicated MetalFX capture target here, before those cameras run; otherwise MetalFX encodes the present
+        // output back into itself and a white fade latches.
+        let capture = scene.as_ref().and_then(|gpu| gpu.scene_capture(rest.size));
+        if let Some((_, texture)) = capture {
+            ctx.command_encoder().copy_texture_to_texture(
+                rest.destination_texture.as_image_copy(),
+                texture.as_image_copy(),
+                Extent3d { width: rest.size.x, height: rest.size.y, depth_or_array_layers: 1 },
+            );
+        }
         let depth = prepass.and_then(|p| p.depth.as_ref()).map(|d| d.texture.texture.clone());
         let motion = prepass.and_then(|p| p.motion_vectors.as_ref()).map(|m| m.texture.texture.clone());
         let (has_pending, has_sizes, has_depth, has_motion) =
             (pending.is_some(), sizes.is_some(), depth.is_some(), motion.is_some());
         if let (Some(pending), Some(sizes), Some(depth), Some(motion)) = (pending, sizes, depth, motion) {
             *capture_warned = false;
+            let color = capture.map_or_else(|| rest.destination_texture.clone(), |(_, texture)| texture.clone());
             crate::render::framegen_gpu::queue_job(
                 &pending,
-                rest.destination_texture.clone(),
+                color,
                 depth,
                 motion,
                 rest.size,

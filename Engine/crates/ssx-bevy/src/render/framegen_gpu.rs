@@ -2,9 +2,11 @@
 //!
 //! The level camera renders its scene (no UI or fade) into the `Rgba16Float` render-height target with
 //! `MotionVectorPrepass` and `TemporalJitter`. `post_rest` captures the finished scene, prepass depth and motion
-//! textures; after wgpu's frame submission (`NextFrameImages`), `encode` commits an `MTLFXTemporalScaler` command
-//! buffer on wgpu's `MTLCommandQueue` into the 4K output texture. The next frame's `MetalFxPresentCamera` pass samples
-//! that output with the isolated UI texture and the screen fade, and Bevy presents it through FIFO.
+//! textures; the finished post composite is copied into a dedicated scene target before the UI and present cameras
+//! render (they share the window's main texture and overwrite it with the presented composite/fade). After wgpu's
+//! frame submission (`NextFrameImages`), `encode` commits an `MTLFXTemporalScaler` or `MTLFXFrameInterpolator`
+//! command buffer on wgpu's `MTLCommandQueue` into the output texture. The next frame's `MetalFxPresentCamera` pass
+//! samples that output with the isolated UI texture and the screen fade, and Bevy presents it through FIFO.
 //!
 //! Everything is a runtime capability: the mode resolves to MetalFX only when the device supports it and the EDR
 //! path is on; the simulator and SDR runs keep the existing RenderScale/PresentCamera path.
@@ -156,13 +158,16 @@ struct PresentFrame {
 }
 
 #[derive(Resource)]
-struct MetalFxGpu {
+pub(crate) struct MetalFxGpu {
     scaler: usize,
     scaler_key: Option<(UVec2, UVec2)>,
     interp: usize,
     interp_key: Option<(UVec2, UVec2)>,
     /// The temporal-scaler-only output target.
     output: Option<OutputTarget>,
+    /// A dedicated copy of the finished scene (post composite), so later cameras on the shared window target cannot
+    /// overwrite the MetalFX input before `encode` runs in `NextFrameImages`.
+    scene: Option<OutputTarget>,
     /// The frame-interpolation ping-pong targets (current and previous real frame, and the two interpolated frames).
     real_out: [Option<OutputTarget>; 2],
     interp_out: [Option<OutputTarget>; 2],
@@ -181,6 +186,12 @@ struct MetalFxGpu {
     keep: Vec<Texture>,
 }
 
+impl MetalFxGpu {
+    pub(crate) fn scene_capture(&self, size: UVec2) -> Option<(&TextureView, &Texture)> {
+        self.scene.as_ref().filter(|s| s.size == size).map(|s| (&s.view, &s.texture))
+    }
+}
+
 impl Default for MetalFxGpu {
     fn default() -> Self {
         MetalFxGpu {
@@ -189,6 +200,7 @@ impl Default for MetalFxGpu {
             interp: 0,
             interp_key: None,
             output: None,
+            scene: None,
             real_out: [None, None],
             interp_out: [None, None],
             targets_key: None,
@@ -216,11 +228,15 @@ struct OutputTarget {
 
 impl OutputTarget {
     fn new(device: &RenderDevice, size: UVec2) -> Option<OutputTarget> {
+        OutputTarget::labelled(device, size, "ssx_metalfx_output")
+    }
+
+    fn labelled(device: &RenderDevice, size: UVec2, label: &'static str) -> Option<OutputTarget> {
         if size.min_element() == 0 {
             return None;
         }
         let texture = device.create_texture(&TextureDescriptor {
-            label: Some("ssx_metalfx_output"),
+            label: Some(label),
             size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
@@ -774,6 +790,7 @@ fn prepare(
         }
         release_fi(&mut gpu);
         gpu.output = None;
+        gpu.scene = None;
         gpu.ready = false;
         gpu.upscale = false;
         return;
@@ -781,6 +798,17 @@ fn prepare(
     let Some(sizes) = sizes else { return };
     if sizes.scene.min_element() == 0 || sizes.output.min_element() == 0 {
         return;
+    }
+    if gpu.scene.as_ref().is_none_or(|s| s.size != sizes.scene) {
+        let previous = gpu.scene.as_ref().map(|s| s.size);
+        gpu.scene = OutputTarget::labelled(&device, sizes.scene, "ssx_metalfx_scene");
+        info!(
+            "framegen: scene capture target {} -> {}x{} (ready {})",
+            previous.map_or_else(|| "none".to_string(), |s| format!("{}x{}", s.x, s.y)),
+            sizes.scene.x,
+            sizes.scene.y,
+            gpu.scene.is_some()
+        );
     }
     let upscale = sizes.scene != sizes.output;
     let device_ptr: *mut c_void = {

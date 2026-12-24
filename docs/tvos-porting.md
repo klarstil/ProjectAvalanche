@@ -1137,6 +1137,11 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   interpolation. The encoder logs `framegen:` lines with scaler/texture dimensions, upscale on/off, reset reason,
   combined raw MetalFX GPU time and the selected present source, and simulator runs verify the unsupported fallback
   (`requested metalfx-fg -> active off`).
+- **Scene capture:** the finished post composite is copied into a dedicated 1080p `Rgba16Float` target
+  (`ssx_metalfx_scene`) in `post_rest`, before the UI and present cameras run. Those cameras share the window's main
+  textures with the level camera, so presenting the composite/fade (for example the level-start white fade) overwrote
+  the texture that `post_rest` handed to MetalFX, feeding the presented image back into MetalFX and latching a white
+  frame. MetalFX now reads the private capture copy (temporal scaler and frame interpolator both).
 - **Instrumentation:** wgpu labels its scene/present command buffers and encoders; the raw MetalFX path labels its
   command buffers (`ssx_framegen_frame`, `ssx_framegen_temporal`, `ssx_framegen_real`, `ssx_framegen_interp`,
   `ssx_framegen_copy_real`). `SSX_FRAMEGEN_TSV` / `SSX_FRAMEGEN_PROFILE` split the raw work into per-stage labeled
