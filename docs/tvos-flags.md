@@ -6,7 +6,7 @@ or A/B switches; unset, the game behaves exactly as before.
 
 Set them for a simulator run with `tvos-bundler sim --env SSX_...=...`, for the
 game directly as environment variables, or via `launch.json`. The tvOS app also
-reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
+reads `SSX_DLC` / `SSX_TU` / `SSX_DEV_DATA` (see `Engine/platform/tvos/README.md`).
 
 ---
 
@@ -32,6 +32,7 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 | `SSX_METAL_CAPTURE_FRAME`, `SSX_METAL_CAPTURE_FRAMES` | non-negative integers | `120`, `10` | Capture start frame and frame count for `SSX_METAL_CAPTURE`. |
 | `SSX_METAL_HUD` | `1`, `on`, `true`, `yes` | unset (off) | Read by `tvos-bundler xcode`/`build-device` when rendering `Info.plist`: sets `MetalHudEnabled` to true for the Metal Performance HUD (the app can also set `MTL_HUD_ENABLED=1`, `MTL_HUD_LOG_ENABLED=1`, `MTL_HUD_ENCODER_TIMING_ENABLED=1` in its environment). |
 | `SSX_ODR` | `off`, `0`, `false` (case-sensitive) | unset (auto) | Skips passing `--odr-index` to the game on tvOS, so a staged `GameData/Odr/index.tsv` is not requested. |
+| `SSX_DEV_DATA` | a URL (`http://host:port`), or `off`, `0`, `false` (case-sensitive) | unset (the bundle's `devdata.json` when present) | Dev loop: the app mirrors `Stage/GameData` from the Mac's `tvos-bundler dev-data` server into `Library/Caches/ProjectAvalanche/DevData` and uses it as its data root; `off` ignores the server and `devdata.json` and uses the bundle's `GameData`. |
 | `SSX_GAME_CENTER` | `off`, `0`, `false` (case-sensitive) | unset (on when the app carries the Game Center entitlement) | Skips `GKLocalPlayer` authentication and achievement reporting in the app shell (`src/main.m`). |
 | `SSX_ICLOUD` | `off`, `0`, `false` (case-sensitive) | unset (on when the app carries the iCloud key-value entitlement) | Skips the `NSUbiquitousKeyValueStore` merge/push; the local `NSUserDefaults` save mirror stays on. |
 | `SSX_MEMORY_LOG` | positive number (seconds), or `1`/`on`/`true`/`yes` (10 s) | unset (off) | Logs the `task_vm_info` footprint breakdown (dirty internal + compressed, clean external, graphics ledger, limit headroom) on that interval. |
@@ -165,6 +166,23 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
 - **Bundler staging:** `tvos-bundler stage` copies an optional `data/odr/` tree
   (the index plus pack folders) to `GameData/Odr/` beside `big`/`disc`. Without
   a `data/odr/` tree, ODR stays off.
+
+### `SSX_DEV_DATA` and `devdata.json`
+
+- **Where:** `Engine/apps/game/src/devdata.rs` (`configured_url`), `Engine/apps/game/src/tvos.rs`
+  (`data_root`), and the server in `Engine/apps/tvos-bundler/src/devdata.rs` (`tvos-bundler dev-data`).
+- **What it does:** When set to a URL (`http://host:port`), the app syncs the server's manifest into
+  `Library/Caches/ProjectAvalanche/DevData` before building its arguments and passes that mirror as
+  `--big-root` (with its `DLC`, `Odr/index.tsv` and derived `Cache/Textures`). Only files whose size or
+  BLAKE3 differs are downloaded; `.sync.tsv` there records the last manifest and stale files are removed.
+  Unset, the bundle's `devdata.json` (written by `tvos-bundler dev` or `xcode --dev-data`) supplies the URL;
+  `off`/`0`/`false` ignores both and uses the bundle's `GameData`. A failed sync falls back to the bundle when
+  it carries `GameData/big`, otherwise the app logs the error (a dev build has no bundled data). The
+  local-network permission is the `NSLocalNetworkUsageDescription` entry in `Info.plist.tmpl`.
+- **Server:** `tvos-bundler dev-data [--stage DIR] [--port 8000]` serves `GET /manifest`
+  (`ssx_content::devdata::DevManifest`: `# pj-devdata 1 <generation>` then `path\tsize\tblake3`) and
+  `GET /file/<percent-encoded path>`. The used files are under `Stage/GameData/`; an unused local-network
+  connection cannot reach anything else.
 
 ### `SSX_GAME_CENTER` and `SSX_ICLOUD`
 

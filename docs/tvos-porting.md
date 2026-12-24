@@ -170,6 +170,10 @@ without pruning.
 - Prune unused languages, speech, and DLC packages.
 - Keep source textures alongside prebaked ones only while needed; measure bundle growth.
 - Move bulk or scene-scoped assets to On-Demand Resources or a CDN (see §4.5); keep the main bundle lean.
+- For the day-to-day device feedback loop, keep the data out of the bundle entirely: `tvos-bundler dev-data` serves
+  `Stage/GameData` from the Mac and `tvos-bundler dev` installs a ~125 MB dev `.app` whose launch mirrors only
+  changed files into `Library/Caches` (`Engine/apps/game/src/devdata.rs`; §9.1). Keep the full-bundle
+  `build-device`/`install` path for standalone runs and the device gate.
 - Do not target the App Store for a data-heavy port.
 
 **Rule.** Decide early whether the target is development installs or distribution; they have different data
@@ -1375,7 +1379,16 @@ One command should chain the steps; each step should also be independently runna
 
 **Rule.** The device gets a finished, immutable bundle. All preparation is host-side.
 
-**Evidence.** Verified; this is the port's `tvos-bundler` design.
+**Dev loop.** The full bundle is the distribution/standalone shape; the day-to-day loop keeps the bulk off the app:
+`dev-data` serves `Stage/GameData` over the local network with a BLAKE3 manifest, and `dev` renders the project
+without the `GameData` folder reference, writes `devdata.json` pointing at the server, signs a `~125 MB` `.app`
+with `xcodebuild build`, and installs that directory directly with `devicectl install app`. On launch the app
+mirrors the manifest into `Library/Caches/ProjectAvalanche/DevData`, downloading only changed files, and points
+`--big-root` / `--dlc-root` / `--tu-root` / `--odr-index` at it (`Engine/apps/game/src/devdata.rs`). No archive
+copy, `-exportArchive`, or multi-GB IPA upload; direct installs pass `DEBUG_INFORMATION_FORMAT=dwarf` to skip dSYM.
+
+**Evidence.** Verified; this is the port's `tvos-bundler` design. The dev loop's host tests cover the manifest,
+sync diff, hash verification and template rendering; device timings are recorded at the device gate.
 
 ### 9.2 Build targets and toolchain
 
@@ -1551,6 +1564,11 @@ This order front-loads discovery and keeps the game unchanged as long as possibl
 
 Run this on the physical Apple TV, not the Simulator.
 
+Dev-loop smoke before the gate below: start `tvos-bundler dev-data`; `dev --seconds 120` cold-syncs the tree and
+boots; a code-only `dev` downloads 0 data files and installs the small `.app`; changing one staged file downloads
+only that file; a full build (no `devdata.json`) boots from its own bundle. Record wall times and the installed
+`.app` size in §13.
+
 1. **Build identity.** Install through the bundler, not an ad-hoc Xcode Run. Confirm the installed bundle id
    and that the startup log prints the expected build marker and capability line.
 2. **Footprint milestones.** Boot → front end → two different levels → suspend → resume → exit. Record
@@ -1580,6 +1598,7 @@ Run this on the physical Apple TV, not the Simulator.
 | Per-app kill threshold | ~2 GiB footprint (observed kill at ≈1,952 MiB internal pages, 2.55 GiB high-water) |
 | Free system pages at kill | ~69 MiB |
 | Typical app bundle here | ~4.7 GB, ~13,000 files |
+| Dev `.app` (no `GameData`) | ~125 MB binary/shell + fonts; data mirrored from `dev-data` into `Library/Caches/ProjectAvalanche/DevData` |
 | BC vs decoded globe | 9.5 MB BC → 57.5 MB RGBA8 |
 | One level's texture upload | 339 MiB decoded (pre-ASTC) |
 | Runtime texture cap | 512 px default on tvOS; 256 px after a warning |

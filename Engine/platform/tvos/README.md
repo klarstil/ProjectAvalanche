@@ -136,6 +136,43 @@ re-signs the last archive without rebuilding it.
 The generated project is a normal Xcode project too: open `Stage/xcode/ProjectAvalanche.xcodeproj`, pick the Apple TV
 as the run destination and press Run.
 
+## Fast device loop (dev data over the LAN)
+
+The full bundle carries `GameData` (~4.7 GB, ~13,000 files), so every `build-device` copies it into the `.app` and the
+archive, `-exportArchive` zips a multi-GB IPA, and `install` uploads all of it. For day-to-day iteration, `dev-data`
+serves `Stage/GameData` from the Mac over the local network and `dev` builds an app whose bundle carries only the
+binary and shell (~125 MB): on launch the app mirrors the tree into `Library/Caches/ProjectAvalanche/DevData`,
+downloading only files whose BLAKE3 changed since the last sync (`Engine/apps/game/src/devdata.rs`). The engine's roots
+are plain paths, so `tvos.rs` points `--big-root`, `--dlc-root`, `--tu-root`, `--odr-index` and the derived
+`Cache/Textures` at that mirror.
+
+```sh
+# terminal 1: serve Game-Data/Stage/GameData and a manifest of its files (prints the URL, runs until Ctrl-C)
+tvos-bundler dev-data
+
+# terminal 2: stage when needed, build the small dev .app, install it, capture the console for two minutes
+tvos-bundler dev --device "Living Room" --seconds 120
+```
+
+- The first launch downloads the whole tree (~4.7 GB over the LAN; the server hashes it once and caches the result in
+  `Stage/.devdata-cache.tsv`). Later code-only runs download nothing and install only the ~125 MB `.app`; a changed data
+  file downloads just that file, and files the manifest no longer lists are removed from the mirror. The console
+  (`--seconds`) shows the sync progress.
+- `dev` writes `Stage/devdata.json` (the server URL) into the dev `.app` and renders the Xcode project without the
+  `GameData` folder reference; `xcodebuild build` signs the `.app` and `devicectl install app` installs that directory
+  directly — no `archive`, `-exportArchive` or IPA. `--dev-data <URL>` overrides the default
+  `http://<LocalHostName>.local:8000`; `--port` follows the server's port; `--no-stage` reuses the stage as it is.
+- On the Apple TV, allow the local-network prompt the first time. `SSX_DEV_DATA=<url>` overrides the bundled
+  `devdata.json`, and `SSX_DEV_DATA=off` ignores it. A dev build has no `GameData` in its bundle: if the server is
+  unreachable it logs the sync error and cannot boot. A full `build-device` carries no `devdata.json` and still boots
+  from its own bundle.
+- The mirror lives in `Library/Caches`, which tvOS may purge; the next launch re-syncs what is missing (the `.sync.tsv`
+  state file there records the last manifest). For a standalone run without the Mac, keep using `build-device` +
+  `install` as above.
+- `dev` without `--seconds` launches without capturing the console. The same dev data works in the Simulator:
+  `tvos-bundler xcode --config sim --dev-data http://127.0.0.1:8000` then `tvos-bundler sim` (the Simulator reaches
+  the Mac's `dev-data` server on `127.0.0.1`).
+
 ## Game Center achievements and iCloud sync
 
 The game's 56 achievements (50 base, 6 Mount Eddie DLC; `Engine/assets/achievements.toml`, stored as
