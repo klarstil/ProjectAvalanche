@@ -1158,6 +1158,13 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   (the actual rendered height, published by the display path as `ActiveRenderHeight`); the detailed overlay adds a
   `thermal <state> · <height>p` line. MetalFX encode skips a job whose scaler/interpolator size key no longer matches
   the target, so a resolution transition cannot feed mismatched textures.
+- **900p fallback retarget:** when the governor steps to 900p, the level camera switches to the 1600×900 `RenderScale`
+  image and `MetalFxGpu.scene` resizes to match, while the isolated `MetalFxUiCamera` stays on the 1080p window target
+  so the UI is not rendered at 900p. `render_scale::follow` marks each retargeted camera's `Projection` changed in
+  the same frame so Bevy's `camera_system` refreshes its target size immediately; without that the UI camera kept
+  the old 1080p target size for one frame while its main texture was shared with the level camera's 900p target,
+  and the Core2d pass paired a 1600×900 color attachment with a 1920×1080 depth attachment (wgpu validation error on
+  the transition).
 - **Budget matrix:** see the merged plan's §9 and `docs/tvos-flags.md`; output is capped at 1080p (the TV upscales to
   4K), with 900p only as the governor fallback.
 

@@ -97,8 +97,11 @@ reads `SSX_DLC` / `SSX_TU` (see `Engine/platform/tvos/README.md`).
   ignores the level-load hitch and single outliers, particles shed first (0.65 emission), then (only when the MetalFX
   temporal scaler is available) the render drops from 1080p to 900p with MetalFX upscaling back to 1080p (the TV
   upscales to 4K) and 0.5 emission; a steady 60 Hz (frame < 16.8 ms, GPU < 18 ms) restores in reverse after 3 s cool.
-  `perf.tsv` reports `thermal` and `render_h` (the actual height the display path renders at — `ActiveRenderHeight`);
-  the detailed overlay shows the thermal state and render height.
+  The isolated UI camera stays on the 1080p window target during the 900p fallback, and `render_scale::follow` marks
+  each retargeted camera's `Projection` changed so Bevy refreshes its target size in the same frame (otherwise the UI
+  camera's target size lagged a frame and its shared main texture paired a 900p color target with a 1080p depth
+  target at the step). `perf.tsv` reports `thermal` and `render_h` (the actual height the display path renders at —
+  `ActiveRenderHeight`); the detailed overlay shows the thermal state and render height.
 
 ### `SSX_PRESENT_MIN_MS`
 

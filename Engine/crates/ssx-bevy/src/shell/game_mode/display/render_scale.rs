@@ -87,6 +87,8 @@ type FollowingTargets = (
     Without<ScaledScene>,
     Without<crate::model_view::ModelViewCamera>,
     Without<crate::render::framegen::MetalFxPresentCamera>,
+    // The MetalFX isolated UI camera renders the 60 Hz UI texture at the 1080p output, not the 900p scene height.
+    Without<crate::render::framegen::MetalFxUiCamera>,
 );
 
 fn follow(
@@ -98,7 +100,7 @@ fn follow(
     sizes: Option<ResMut<crate::render::framegen::MetalFxSizes>>,
     mut scale: ResMut<RenderScale>,
     mut images: ResMut<Assets<Image>>,
-    mut targets: Query<&mut RenderTarget, FollowingTargets>,
+    mut targets: Query<(&mut RenderTarget, &mut Projection), FollowingTargets>,
     mut present: Query<&mut Camera, With<PresentCamera>>,
     mut sprites: Query<(&mut Sprite, &mut Visibility), With<PresentSprite>>,
     mut active_height: Option<ResMut<crate::render::thermal::ActiveRenderHeight>>,
@@ -180,9 +182,14 @@ fn follow(
     } else {
         RenderTarget::Window(WindowRef::Primary)
     };
-    for mut current in &mut targets {
+    for (mut current, mut projection) in &mut targets {
         if !same_target(&current, &target) {
             *current = target.clone();
+            // Bevy's camera_system only refreshes a camera's target size when its projection looks changed (or the
+            // new image's asset event is seen). Touch the projection so every retargeted camera picks up the new
+            // RenderScale image this frame; otherwise the UI camera keeps the old target size while its view target
+            // is shared with the level camera, and a 3-D pass pairs a 900p color target with a 1080p depth target.
+            projection.set_changed();
         }
     }
     let present_active = enabled && !metalfx;

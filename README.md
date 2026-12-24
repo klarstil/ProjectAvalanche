@@ -241,9 +241,12 @@ end took about 2.0–2.6 s.
 Across all runs `devicectl` found no `JetsamEvent` for the app. Those runs predate T55: the perf tables then
 carried no GPU times because Metal reported no timestamp queries inside encoders. Since T55 the
 `MTLCommandBuffer` completion handler (`GPUStartTime`/`GPUEndTime`) fills `perf.tsv`'s `gpu_frame`/`gpu_p95` and the
-overlay's `Detailed` GPU line with whole-frame completion times (the per-pass columns stay 0); the device
-measurement of the 1080p-drawable + HDR/EDR + MetalFX frame-interpolation path is still pending (`SSX_FRAMEGEN_TSV`,
-`SSX_METAL_CAPTURE` and `SSX_METAL_HUD=1` provide the profiling instrumentation for it).
+overlay's `Detailed` GPU line with whole-frame completion times (the per-pass columns stay 0). A device validation
+run on 2026-12-24 confirmed the 1920×1080 window and drawable, native 1080p `metalfx-fg` alternating
+real/interpolated at 60 Hz (present interval p50 16.88 ms, p95 19.4 ms; 422 real / 421 interpolated frames, only the
+two startup history resets) and the 900p thermal fallback (`metalfx` 1600×900→1920×1080, 16.68 ms average frame
+after the step, no validation errors). The full measurement matrix (including 900p `metalfx-fg` and `xctrace`) is
+still pending; `SSX_FRAMEGEN_TSV`, `SSX_METAL_CAPTURE` and `SSX_METAL_HUD=1` provide the profiling instrumentation.
 
 ## SSX 2012 DLC, title update and level 15
 
