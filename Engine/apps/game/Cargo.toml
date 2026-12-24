@@ -11,6 +11,9 @@ publish.workspace = true
 # The tvOS app shell links this as a static library (`Engine/platform/tvos`); the desktop binaries link the rlib.
 crate-type = ["rlib", "staticlib"]
 
+[build-dependencies]
+ssx-winres.workspace = true
+
 [features]
 default = ["net", "scripts"]
 net = ["ssx-bevy/net"]

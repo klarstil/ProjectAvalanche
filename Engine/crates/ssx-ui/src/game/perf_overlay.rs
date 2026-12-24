@@ -273,12 +273,7 @@ mod tests {
         );
         text(PerfOverlay::Detailed, &Readings { gpu: GpuTime::Waiting, ..r }, &mut loc, &mut out);
         assert!(out.contains("\nGPU – ms\n"), "{out}");
-        text(
-            PerfOverlay::Detailed,
-            &Readings { thermal: Some(("serious", 900)), ..r },
-            &mut loc,
-            &mut out,
-        );
+        text(PerfOverlay::Detailed, &Readings { thermal: Some(("serious", 900)), ..r }, &mut loc, &mut out);
         assert!(out.contains("\nMemory 1,976 MB\nthermal serious · 900p\nFrame limit"), "{out}");
     }
 

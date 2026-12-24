@@ -143,9 +143,7 @@ impl Plugin for FrameTimingPlugin {
             .add_systems(RenderStartup, init_marks)
             .add_systems(
                 Render,
-                completion_gpu_time
-                    .after(bevy::render::renderer::render_system)
-                    .in_set(RenderSystems::Render),
+                completion_gpu_time.after(bevy::render::renderer::render_system).in_set(RenderSystems::Render),
             )
             .add_systems(
                 RenderGraph,

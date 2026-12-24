@@ -3,6 +3,8 @@ pub mod browser;
 pub mod credits;
 pub mod files;
 pub mod hub;
+pub mod hud_layout;
+pub mod intro;
 pub mod keyboard;
 pub mod maps;
 pub mod mods;
@@ -22,6 +24,7 @@ pub mod settings_writer;
 pub struct Ava {
     pub keyboard: keyboard::Keyboard,
     pub hub: hub::Hub,
+    pub intro: intro::Intro,
     pub options: options::Options,
     pub profile: profile::PlayerProfile,
     #[cfg(feature = "net")]
@@ -31,6 +34,7 @@ pub struct Ava {
     #[cfg(feature = "net")]
     pub profile_name_due: bool,
     pub maps: maps::Maps,
+    pub hud: hud_layout::HudEditor,
     pub mods: mods::Mods,
     pub photo: photo::Photo,
     #[cfg(feature = "net")]

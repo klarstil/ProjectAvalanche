@@ -64,7 +64,7 @@ fn a_packages_pixels_are_its_image_at_once() {
     };
     let id = LiveId::generated("chart", "bars").unwrap();
     let texels = |v: &Views| match v.resolve(&id) {
-        Some(LiveImage::Picture(p)) => (p.width, p.height, p.rgba.clone()),
+        Some(LiveImage::Picture(p)) => (p.width, p.height, p.rgba.as_slice().to_vec()),
         _ => (0, 0, Vec::new()),
     };
     converge::images(&mut v, &wanted(7, &[255, 0, 0, 255, 0, 0, 255, 255]), &mut engine);

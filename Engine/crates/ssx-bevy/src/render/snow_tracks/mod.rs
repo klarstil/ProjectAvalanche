@@ -123,16 +123,7 @@ impl SnowTracks {
     }
 
     pub fn from_ahead(ahead: TracksAhead, images: &mut Assets<Image>) -> (SnowTracks, SnowTrackTextures) {
-        let TracksAhead {
-            tiles,
-            noise,
-            lookup,
-            array,
-            height_image,
-            params,
-            lookup_width,
-            heightfield,
-        } = ahead;
+        let TracksAhead { tiles, noise, lookup, array, height_image, params, lookup_width, heightfield } = ahead;
         let textures = SnowTrackTextures {
             lookup: lookup.into_handle(images),
             tiles: array.into_handle(images),
@@ -200,8 +191,11 @@ impl TracksAhead {
         )
         .and_then(|s| s.image_sampler())
         .unwrap_or_else(|_| bevy::image::ImageSampler::linear());
-        let (hw, hh, hbytes) =
-            if heightfield { (HEIGHT_SIZE as u32, HEIGHT_SIZE as u32, vec![0; HEIGHT_SIZE * HEIGHT_SIZE * 4]) } else { (1, 1, vec![0; 4]) };
+        let (hw, hh, hbytes) = if heightfield {
+            (HEIGHT_SIZE as u32, HEIGHT_SIZE as u32, vec![0; HEIGHT_SIZE * HEIGHT_SIZE * 4])
+        } else {
+            (1, 1, vec![0; 4])
+        };
         let mut height = Image::new(
             Extent3d { width: hw, height: hh, depth_or_array_layers: 1 },
             TextureDimension::D2,
@@ -443,8 +437,8 @@ fn restart(tracks: &mut SnowTracks, gpu: &SnowTrackGpu, run: u32) {
     );
 }
 
-// PORT(choice): it runs on the main thread (`NonSendMarker`): a compute thread blocked on the passes could be the one
-// they wait for; the console had no task pool.
+// PORT(choice): it runs on the main thread (`NonSendMarker`): a join that waits there, while a pool thread runs the
+// passes, takes no thread of Bevy's compute pool from the frame's other systems; the console had no task pool.
 fn finish(_main_thread: NonSendMarker, tracks: Option<ResMut<SnowTracks>>) {
     let Some(mut tracks) = tracks else { return };
     if !tracks.sim.pending() {

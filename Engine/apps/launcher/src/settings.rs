@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use ssx_assets::port_options::{
-    BootMovie, DiscordPresence, Fps, FrameLimit, MenuFocus, PerfOverlay, RangeMovies, ResolutionScale, ShadowQuality,
-    ViewDistance,
+    AnisotropicFiltering, AntiAliasing, BootMovie, ButtonIcons, DiscordPresence, Fps, FrameLimit, MenuFocus,
+    PerfOverlay, RangeMovies, ResolutionScale, ShadowQuality, UiAntiAliasing, ViewDistance,
 };
 use ssx_assets::settings_file::{self, UpdateError};
+use ssx_files::newer::Syntax;
 
 const MERGE_LEVELS: u32 = 2;
 const NAME_CHARS: usize = 64;
@@ -45,6 +46,12 @@ pub enum Music {
 pub struct Settings {
     pub iso: Option<PathBuf>,
     pub game_data: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_data_seen: Option<PathBuf>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub setup_offer_left: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_offer_folder: Option<PathBuf>,
     pub mode: Mode,
     pub track: String,
     pub drop: usize,
@@ -71,7 +78,12 @@ pub struct Settings {
     #[serde(deserialize_with = "shadow_quality_in", serialize_with = "shadow_quality_out")]
     pub shadow_quality: ShadowQuality,
     pub bloom: bool,
-    pub fxaa: bool,
+    #[serde(deserialize_with = "anti_aliasing_in", serialize_with = "anti_aliasing_out")]
+    pub anti_aliasing: AntiAliasing,
+    #[serde(deserialize_with = "anisotropic_filtering_in", serialize_with = "anisotropic_filtering_out")]
+    pub anisotropic_filtering: AnisotropicFiltering,
+    #[serde(deserialize_with = "ui_anti_aliasing_in", serialize_with = "ui_anti_aliasing_out")]
+    pub ui_anti_aliasing: UiAntiAliasing,
     pub wireframe: bool,
     pub music: Music,
     pub music_volume: f32,
@@ -89,6 +101,17 @@ pub struct Settings {
     pub boot_movie: BootMovie,
     #[serde(deserialize_with = "menu_focus_in", serialize_with = "menu_focus_out")]
     pub menu_focus: MenuFocus,
+    #[serde(
+        deserialize_with = "button_icons_in",
+        serialize_with = "button_icons_out",
+        skip_serializing_if = "button_icons_are_default"
+    )]
+    pub button_icons: ButtonIcons,
+    pub camera_cycle_forward: bool,
+    pub smooth_close_camera: bool,
+    pub keep_camera: bool,
+    pub globe_memory: bool,
+    pub gear_by_perk: bool,
     #[serde(deserialize_with = "discord_presence_in", serialize_with = "discord_presence_out")]
     pub discord_presence: DiscordPresence,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,6 +130,13 @@ pub struct Settings {
     pub display: ssx_assets::display::DisplaySettings,
     #[serde(skip)]
     pub display_notes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launcher_window: Option<LauncherWindow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launcher_build: Option<LauncherBuild>,
+    pub check_at_start: bool,
+    pub news: bool,
+    pub reduce_motion: bool,
     #[serde(skip)]
     pub notes: Vec<String>,
 }
@@ -178,6 +208,33 @@ fn shadow_quality_out<S: serde::Serializer>(q: &ShadowQuality, out: S) -> Result
     out.serialize_str(q.name())
 }
 
+fn anisotropic_filtering_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AnisotropicFiltering, D::Error> {
+    let name = String::deserialize(d)?;
+    AnisotropicFiltering::from_name(&name).ok_or_else(|| serde::de::Error::custom("not an anisotropic filtering level"))
+}
+
+fn anisotropic_filtering_out<S: serde::Serializer>(a: &AnisotropicFiltering, out: S) -> Result<S::Ok, S::Error> {
+    out.serialize_str(a.name())
+}
+
+fn anti_aliasing_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AntiAliasing, D::Error> {
+    let name = String::deserialize(d)?;
+    AntiAliasing::from_name(&name).ok_or_else(|| serde::de::Error::custom("not an anti-aliasing choice"))
+}
+
+fn anti_aliasing_out<S: serde::Serializer>(a: &AntiAliasing, out: S) -> Result<S::Ok, S::Error> {
+    out.serialize_str(a.name())
+}
+
+fn ui_anti_aliasing_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<UiAntiAliasing, D::Error> {
+    let name = String::deserialize(d)?;
+    UiAntiAliasing::from_name(&name).ok_or_else(|| serde::de::Error::custom("not a menu anti-aliasing level"))
+}
+
+fn ui_anti_aliasing_out<S: serde::Serializer>(a: &UiAntiAliasing, out: S) -> Result<S::Ok, S::Error> {
+    out.serialize_str(a.name())
+}
+
 fn range_movies_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<RangeMovies, D::Error> {
     let name = String::deserialize(d)?;
     RangeMovies::from_name(&name).ok_or_else(|| serde::de::Error::custom("not a range movies choice"))
@@ -214,6 +271,19 @@ fn menu_focus_out<S: serde::Serializer>(m: &MenuFocus, out: S) -> Result<S::Ok, 
     out.serialize_str(m.name())
 }
 
+fn button_icons_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ButtonIcons, D::Error> {
+    let name = String::deserialize(d)?;
+    ButtonIcons::from_name(&name).ok_or_else(|| serde::de::Error::custom("not a button icons choice"))
+}
+
+fn button_icons_out<S: serde::Serializer>(b: &ButtonIcons, out: S) -> Result<S::Ok, S::Error> {
+    out.serialize_str(b.name())
+}
+
+fn button_icons_are_default(b: &ButtonIcons) -> bool {
+    *b == ButtonIcons::default()
+}
+
 fn discord_presence_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DiscordPresence, D::Error> {
     let name = String::deserialize(d)?;
     DiscordPresence::from_name(&name).ok_or_else(|| serde::de::Error::custom("not a Discord presence choice"))
@@ -237,6 +307,9 @@ impl Default for Settings {
         Self {
             iso: None,
             game_data: None,
+            game_data_seen: None,
+            setup_offer_left: false,
+            setup_offer_folder: None,
             mode: Mode::Viewer,
             track: "alps0101".into(),
             drop: 0,
@@ -253,7 +326,9 @@ impl Default for Settings {
             resolution_scale: ResolutionScale::Native,
             shadow_quality: ShadowQuality::Original,
             bloom: true,
-            fxaa: true,
+            anti_aliasing: AntiAliasing::Fxaa,
+            anisotropic_filtering: AnisotropicFiltering::Off,
+            ui_anti_aliasing: UiAntiAliasing::Off,
             wireframe: false,
             music: Music::Auto,
             music_volume: 1.0,
@@ -268,6 +343,12 @@ impl Default for Settings {
             range_movies: RangeMovies::EveryTime,
             boot_movie: BootMovie::EveryStart,
             menu_focus: MenuFocus::FirstItem,
+            button_icons: ButtonIcons::Xbox360,
+            camera_cycle_forward: false,
+            smooth_close_camera: false,
+            keep_camera: false,
+            globe_memory: false,
+            gear_by_perk: false,
             // PORT(choice): Discord Rich Presence is on by default in the launcher (the user's decision, 2026-11-15:
             // on, and the player can turn it off); the game without the launcher's flag shows none. The console had
             // no Discord.
@@ -280,8 +361,58 @@ impl Default for Settings {
             host: crate::host::HostSettings::default(),
             display: Default::default(),
             display_notes: Vec::new(),
+            launcher_window: None,
+            launcher_build: None,
+            // PORT(choice): the update check at the start and the news on, the motion as the approved mockup has it
+            // (its Settings, Updates and Launcher: "Check at start" on, "News on the Play page" on, "Reduce motion"
+            // off). The console had no launcher.
+            check_at_start: true,
+            news: true,
+            reduce_motion: false,
             notes: Vec::new(),
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LauncherBuild {
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<u16>,
+}
+
+impl LauncherBuild {
+    pub fn this() -> Self {
+        Self { version: ssx_core::build::VERSION.to_owned(), build: ssx_core::build::this().number() }
+    }
+
+    pub fn later_than(&self, before: &Self) -> Option<bool> {
+        let (a, b) = (semver::Version::parse(&self.version).ok()?, semver::Version::parse(&before.version).ok()?);
+        Some((a, self.build) > (b, before.build))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LauncherWindow {
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[i32; 2]>,
+}
+
+// PORT(choice): the launcher's window at least 960 × 600 points (the approved mockup's `.small` window) and at most
+// 16384 a side (wgpu's largest texture side on the GPUs the launcher runs on): a size out of that range in the file
+// is not used. The console had no launcher.
+pub const WINDOW_MIN: [f32; 2] = [960.0, 600.0];
+pub const WINDOW_MAX: f32 = 16384.0;
+
+impl LauncherWindow {
+    pub fn size(&self) -> Option<[f32; 2]> {
+        let fits = |v: f32, min: f32| v.is_finite() && (min..=WINDOW_MAX).contains(&v);
+        (fits(self.width, WINDOW_MIN[0]) && fits(self.height, WINDOW_MIN[1])).then_some([self.width, self.height])
     }
 }
 
@@ -297,12 +428,14 @@ impl Settings {
     pub fn load_from(path: &Path) -> Self {
         match settings_file::read_object(path) {
             Ok(m) => Self::from_object(&m),
-            Err(e) => Settings {
-                notes: vec![format!(
-                    "{e:#}: the launcher's defaults are used; the file is kept until a change is saved"
-                )],
-                ..Settings::default()
-            },
+            Err(e) => {
+                let newer = Syntax::Json.check_file(path, settings_file::FORMAT).is_err();
+                let what = match newer {
+                    true => format!("the launcher's defaults are used and no change is saved. {}", crate::backup::HINT),
+                    false => "the launcher's defaults are used; the file is kept until a change is saved".to_owned(),
+                };
+                Settings { notes: vec![format!("{e:#}: {what}")], ..Settings::default() }
+            }
         }
     }
 
@@ -335,13 +468,23 @@ impl Settings {
         if m.get(DiscordPresence::MEMBER).is_some_and(|v| v.as_str().and_then(DiscordPresence::from_name).is_none()) {
             s.discord_presence = DiscordPresence::Off;
         }
+        let unread;
+        (s.anti_aliasing, unread) =
+            AntiAliasing::from_members(m.get(AntiAliasing::MEMBER), m.get(AntiAliasing::OLD_MEMBER));
+        if unread.contains(&AntiAliasing::OLD_MEMBER) {
+            let k = ssx_core::text::quoted(AntiAliasing::OLD_MEMBER);
+            notes.push(format!("settings.json: {k} has a value the launcher cannot read: its default used"));
+        }
         s.notes = notes;
         s
     }
 
     fn object(&self) -> Result<Map<String, Json>, UpdateError> {
         match serde_json::to_value(self) {
-            Ok(Json::Object(m)) => Ok(m),
+            Ok(Json::Object(mut m)) => {
+                m.insert(AntiAliasing::OLD_MEMBER.into(), Json::Bool(self.anti_aliasing.old_switch()));
+                Ok(m)
+            }
             Ok(_) => Err(UpdateError::Failed(anyhow::anyhow!("the settings are not an object"))),
             Err(e) => Err(UpdateError::Failed(e.into())),
         }
@@ -353,6 +496,9 @@ impl Settings {
             settings_file::merge_changes(m, &base, &ours, MERGE_LEVELS);
             m.remove("masters");
             m.remove("objects");
+            for member in ssx_assets::port_options::Qol::RETIRED_MEMBERS {
+                m.remove(member);
+            }
             Ok(())
         })?;
         Ok(Self::from_object(&written))
@@ -401,6 +547,10 @@ impl Settings {
         self.game_data.clone().unwrap_or_else(ssx_assets::setup::default_data_dir)
     }
 
+    pub fn game_data_gone(&self, state: &ssx_assets::folder::State) -> bool {
+        *state == ssx_assets::folder::State::Missing && self.game_data_seen.as_ref() == Some(&self.game_data())
+    }
+
     pub fn big_root(&self) -> PathBuf {
         ssx_assets::setup::big_root(&self.game_data())
     }
@@ -419,6 +569,20 @@ mod tests {
         assert!(back.contains(r#""player_name":"Elise""#), "{back}");
         let none = serde_json::to_string(&Settings::default()).unwrap();
         assert!(!none.contains("player_name"), "no member written when the game set none");
+    }
+
+    #[test]
+    fn the_windows_place_is_two_whole_numbers_or_none() {
+        let read = |text: &str| serde_json::from_str::<LauncherWindow>(text).ok();
+        let no_place = read(r#"{"width": 1280, "height": 800, "maximized": false}"#).unwrap();
+        assert_eq!(no_place.at, None);
+        assert!(!serde_json::to_string(&no_place).unwrap().contains("\"at\""), "no place written when none was told");
+        let placed = read(r#"{"width": 1280, "height": 800, "maximized": true, "at": [-1920, 40]}"#).unwrap();
+        assert_eq!(placed.at, Some([-1920, 40]));
+        for bad in [r#"[1, 2, 3]"#, r#"[1.5, 2]"#, r#"[4294967296, 0]"#, r#""10,20""#, r#"[1]"#] {
+            let text = format!(r#"{{"width": 1280, "height": 800, "maximized": false, "at": {bad}}}"#);
+            assert_eq!(read(&text), None, "{bad}");
+        }
     }
 
     #[test]
@@ -501,15 +665,21 @@ mod tests {
     fn the_graphics_settings_read_back_and_a_bad_value_keeps_the_default() {
         let d = Settings::default();
         assert_eq!(
-            (d.frame_limit, d.resolution_scale, d.shadow_quality, d.bloom, d.fxaa),
-            (FrameLimit::Off, ResolutionScale::Native, ShadowQuality::Original, true, true)
+            (d.frame_limit, d.resolution_scale, d.shadow_quality, d.bloom, d.anti_aliasing),
+            (FrameLimit::Off, ResolutionScale::Native, ShadowQuality::Original, true, AntiAliasing::Fxaa)
         );
         let text = r#"{"frame_limit": 60, "resolution_scale": "Quality", "shadow_quality": "Low", "bloom": false,
-            "fxaa": false}"#;
+            "anti_aliasing": "SmaaMedium"}"#;
         let s: Settings = serde_json::from_str(text).unwrap();
         assert_eq!(
-            (s.frame_limit, s.resolution_scale, s.shadow_quality, s.bloom, s.fxaa),
-            (FrameLimit::at(60).unwrap(), ResolutionScale::Quality, ShadowQuality::Low, false, false)
+            (s.frame_limit, s.resolution_scale, s.shadow_quality, s.bloom, s.anti_aliasing),
+            (
+                FrameLimit::at(60).unwrap(),
+                ResolutionScale::Quality,
+                ShadowQuality::Low,
+                false,
+                AntiAliasing::SmaaMedium
+            )
         );
         let back = serde_json::to_string(&s).unwrap();
         for part in [r#""frame_limit":60"#, r#""resolution_scale":"Quality""#, r#""shadow_quality":"Low""#] {
@@ -554,17 +724,121 @@ mod tests {
             ("shadow_quality", "[]"),
             ("bloom", r#""off""#),
             ("fxaa", "0"),
+            ("anti_aliasing", r#""smaa-high""#),
+            ("anti_aliasing", "false"),
         ] {
             let m: Map<String, Json> = serde_json::from_str(&format!(r#"{{"{member}": {bad}, "vsync": false}}"#))
                 .unwrap_or_else(|e| panic!("{bad}: {e}"));
             let s = Settings::from_object(&m);
             assert!(!s.vsync, "{member} {bad}: the rest read");
             assert_eq!(
-                (s.frame_limit, s.frame_limit_custom, s.resolution_scale, s.shadow_quality, s.bloom, s.fxaa),
-                (d.frame_limit, d.frame_limit_custom, d.resolution_scale, d.shadow_quality, d.bloom, d.fxaa),
+                (s.frame_limit, s.frame_limit_custom, s.resolution_scale, s.shadow_quality, s.bloom, s.anti_aliasing),
+                (d.frame_limit, d.frame_limit_custom, d.resolution_scale, d.shadow_quality, d.bloom, d.anti_aliasing),
                 "{member} {bad}: the default kept"
             );
             assert!(s.notes.len() == 1 && s.notes[0].contains(member), "{member} {bad}: {:?}", s.notes);
+        }
+    }
+
+    #[test]
+    fn the_anti_aliasing_reads_a_file_of_before_and_a_save_writes_both_members() {
+        for a in AntiAliasing::ALL {
+            let m = Settings { anti_aliasing: a, ..Settings::default() }.object().unwrap();
+            assert!(m[AntiAliasing::MEMBER] == a.name() && m[AntiAliasing::OLD_MEMBER] == a.old_switch(), "{m:?}");
+            let back = Settings::from_object(&m);
+            assert!(back.anti_aliasing == a && back.notes.is_empty(), "{a:?}: {:?}", back.notes);
+        }
+        for (text, aa) in [
+            (r#"{"vsync": false}"#, AntiAliasing::Fxaa),
+            (r#"{"vsync": false, "fxaa": true}"#, AntiAliasing::Fxaa),
+            (r#"{"vsync": false, "fxaa": false}"#, AntiAliasing::Off),
+            (r#"{"vsync": false, "fxaa": false, "anti_aliasing": "SmaaLow"}"#, AntiAliasing::SmaaLow),
+            (r#"{"vsync": false, "fxaa": true, "anti_aliasing": "Off"}"#, AntiAliasing::Off),
+        ] {
+            let m: Map<String, Json> = serde_json::from_str(text).unwrap();
+            let s = Settings::from_object(&m);
+            assert!(s.anti_aliasing == aa && !s.vsync && s.notes.is_empty(), "{text}: {:?}", s.notes);
+        }
+        let m: Map<String, Json> = serde_json::from_str(r#"{"fxaa": false, "anti_aliasing": "Msaa"}"#).unwrap();
+        let s = Settings::from_object(&m);
+        assert!(s.anti_aliasing == AntiAliasing::Fxaa && s.notes.len() == 1, "{:?}", s.notes);
+        assert!(s.notes[0].contains("anti_aliasing"), "{:?}", s.notes);
+        let path = temp("anti-aliasing");
+        std::fs::write(&path, r#"{"fxaa": false, "player_name": "x"}"#).unwrap();
+        let base = Settings::load_from(&path);
+        assert_eq!(base.anti_aliasing, AntiAliasing::Off);
+        let written = Settings { vsync: !base.vsync, ..base.clone() }.save_to(&path, &base).unwrap();
+        assert_eq!(written.anti_aliasing, AntiAliasing::Off);
+        let v = file(&path);
+        assert!(v["fxaa"] == false && v.get("anti_aliasing").is_none() && v["player_name"] == "x", "{v}");
+        Settings { anti_aliasing: AntiAliasing::SmaaUltra, ..written.clone() }.save_to(&path, &written).unwrap();
+        let v = file(&path);
+        assert!(v["fxaa"] == true && v["anti_aliasing"] == "SmaaUltra" && v["player_name"] == "x", "{v}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_anisotropic_filtering_reads_back_and_a_bad_value_is_off() {
+        assert_eq!(Settings::default().anisotropic_filtering, AnisotropicFiltering::Off);
+        for a in AnisotropicFiltering::ALL {
+            let s = Settings { anisotropic_filtering: a, ..Settings::default() };
+            let m = s.object().unwrap();
+            assert_eq!(m[AnisotropicFiltering::MEMBER], a.name());
+            assert_eq!(Settings::from_object(&m).anisotropic_filtering, a);
+        }
+        for bad in [r#""32x""#, r#""off""#, "16", "true", "null", r#"["16x"]"#] {
+            let m: Map<String, Json> =
+                serde_json::from_str(&format!(r#"{{"anisotropic_filtering": {bad}, "vsync": false}}"#)).unwrap();
+            let s = Settings::from_object(&m);
+            assert!(!s.vsync && s.anisotropic_filtering == AnisotropicFiltering::Off, "{bad}");
+            assert!(s.notes.len() == 1 && s.notes[0].contains("anisotropic_filtering"), "{bad}: {:?}", s.notes);
+        }
+    }
+
+    #[test]
+    fn the_ui_anti_aliasing_reads_back_and_a_bad_value_is_off() {
+        assert_eq!(Settings::default().ui_anti_aliasing, UiAntiAliasing::Off);
+        for a in UiAntiAliasing::ALL {
+            let s = Settings { ui_anti_aliasing: a, ..Settings::default() };
+            let m = s.object().unwrap();
+            assert_eq!(m[UiAntiAliasing::MEMBER], a.name());
+            assert_eq!(Settings::from_object(&m).ui_anti_aliasing, a);
+        }
+        for bad in [r#""16x""#, r#""off""#, "4", "true", "null", r#"["4x"]"#] {
+            let m: Map<String, Json> =
+                serde_json::from_str(&format!(r#"{{"ui_anti_aliasing": {bad}, "vsync": false}}"#)).unwrap();
+            let s = Settings::from_object(&m);
+            assert!(!s.vsync && s.ui_anti_aliasing == UiAntiAliasing::Off, "{bad}");
+            assert!(s.notes.len() == 1 && s.notes[0].contains("ui_anti_aliasing"), "{bad}: {:?}", s.notes);
+        }
+    }
+
+    fn qol(s: &Settings) -> ssx_assets::port_options::Qol {
+        ssx_assets::port_options::Qol {
+            camera_cycle_forward: s.camera_cycle_forward,
+            smooth_close_camera: s.smooth_close_camera,
+            keep_camera: s.keep_camera,
+            globe_memory: s.globe_memory,
+            gear_by_perk: s.gear_by_perk,
+        }
+    }
+
+    #[test]
+    fn the_quality_of_life_switches_are_the_games_members_and_off_unless_true() {
+        assert!(qol(&Settings::default()).is_original(), "the original game by default");
+        let names = Settings::default().object().unwrap();
+        for member in ssx_assets::port_options::Qol::MEMBERS {
+            assert_eq!(names.get(member), Some(&Json::Bool(false)), "{member} is written");
+            let on: Map<String, Json> = serde_json::from_str(&format!(r#"{{"{member}": true}}"#)).unwrap();
+            let s = Settings::from_object(&on);
+            assert!(qol(&s).on() == vec![member] && s.notes.is_empty(), "{member}: {:?}", s.notes);
+            for bad in [r#""true""#, "1", "null", "[true]", r#"{"on": true}"#] {
+                let m: Map<String, Json> =
+                    serde_json::from_str(&format!(r#"{{"{member}": {bad}, "vsync": false}}"#)).unwrap();
+                let s = Settings::from_object(&m);
+                assert!(qol(&s).is_original() && !s.vsync, "{member} {bad}: off, the rest read");
+                assert!(s.notes.len() == 1 && s.notes[0].contains(member), "{member} {bad}: {:?}", s.notes);
+            }
         }
     }
 
@@ -581,6 +855,43 @@ mod tests {
             assert_eq!((s.menu_focus, s.vsync), (MenuFocus::FirstItem, false), "{bad}: the rest read");
             assert!(s.notes.len() == 1 && s.notes[0].contains("menu_focus"), "{bad}: {:?}", s.notes);
         }
+    }
+
+    #[test]
+    fn the_button_icons_are_kept_as_the_game_keeps_them() {
+        let s: Settings = serde_json::from_str(r#"{"button_icons": "PlayStation3"}"#).unwrap();
+        assert_eq!(s.button_icons, ButtonIcons::PlayStation3);
+        let back = s.object().unwrap();
+        assert_eq!(back.get(ButtonIcons::MEMBER), Some(&Json::String("PlayStation3".into())));
+        assert_eq!(Settings::default().button_icons, ButtonIcons::Xbox360, "the disc's own set by default");
+        assert!(!Settings::default().object().unwrap().contains_key(ButtonIcons::MEMBER), "left out at the default");
+        let xbox: Settings = serde_json::from_str(r#"{"button_icons": "Xbox360"}"#).unwrap();
+        assert!(xbox.button_icons == ButtonIcons::Xbox360 && !xbox.object().unwrap().contains_key(ButtonIcons::MEMBER));
+        for bad in [r#""PS3""#, r#""playstation3""#, r#""PlayStation 3""#, "1", "null", "true", r#"["PlayStation3"]"#] {
+            let m: Map<String, Json> = serde_json::from_str(&format!(r#"{{"button_icons": {bad}, "vsync": false}}"#))
+                .unwrap_or_else(|e| panic!("{bad}: {e}"));
+            let s = Settings::from_object(&m);
+            assert_eq!((s.button_icons, s.vsync), (ButtonIcons::Xbox360, false), "{bad}: the rest read");
+            assert!(s.notes.len() == 1 && s.notes[0].contains("button_icons"), "{bad}: {:?}", s.notes);
+        }
+
+        let path = temp("button-icons");
+        std::fs::write(&path, r#"{"future": {"a": 1}, "player_name": "Elise", "button_icons": "PS3"}"#).unwrap();
+        let saved = Settings::load_from(&path);
+        assert!(saved.button_icons == ButtonIcons::Xbox360 && saved.notes.len() == 1, "{:?}", saved.notes);
+        let written = Settings { sfx: false, ..saved.clone() }.save_to(&path, &saved).unwrap();
+        assert_eq!(file(&path)["button_icons"], "PS3", "a value it cannot read stays until a set is picked");
+        let ps3 = Settings { button_icons: ButtonIcons::PlayStation3, ..written.clone() };
+        let written = ps3.save_to(&path, &written).unwrap();
+        let v = file(&path);
+        assert!(v["button_icons"] == "PlayStation3" && v["future"]["a"] == 1 && v["player_name"] == "Elise", "{v}");
+        assert!(written.button_icons == ButtonIcons::PlayStation3 && written.notes.is_empty());
+        let xbox = Settings { button_icons: ButtonIcons::Xbox360, ..written.clone() };
+        let written = xbox.save_to(&path, &written).unwrap();
+        let v = file(&path);
+        assert!(v.get("button_icons").is_none() && v["future"]["a"] == 1 && v["player_name"] == "Elise", "{v}");
+        assert_eq!(written.button_icons, ButtonIcons::Xbox360);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -650,6 +961,31 @@ mod tests {
         let v = file(&path);
         assert!(v.get("objects").is_none() && v["future"] == 1 && v["player_name"] == "Elise", "{v}");
         assert!(!written.old_objects && !written.sfx);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_old_smooth_trails_switch_reads_without_a_note_and_is_dropped_at_the_save() {
+        let retired = ssx_assets::port_options::Qol::RETIRED_MEMBERS;
+        for old in ["true", "false", r#""on""#, "null", "[1]", r#"{"on": true}"#] {
+            let text = format!(r#"{{"vsync": false, "wireframe": true, "smooth_trails": {old}}}"#);
+            let m: Map<String, Json> = serde_json::from_str(&text).unwrap();
+            let s = Settings::from_object(&m);
+            assert!(s.notes.is_empty() && !s.vsync && s.wireframe, "{old}: {:?}", s.notes);
+            let back = s.object().unwrap();
+            assert!(retired.iter().all(|r| !back.contains_key(*r)), "{old}: {back:?}");
+        }
+        assert!(retired.iter().all(|r| !Settings::default().object().unwrap().contains_key(*r)));
+
+        let path = temp("smooth-trails");
+        std::fs::write(&path, r#"{"smooth_trails": true, "future": 1, "player_name": "Elise"}"#).unwrap();
+        let saved = Settings::load_from(&path);
+        assert!(saved.notes.is_empty(), "{:?}", saved.notes);
+        let settings = Settings { sfx: false, ..saved.clone() };
+        let written = settings.save_to(&path, &saved).unwrap();
+        let v = file(&path);
+        assert!(v.get("smooth_trails").is_none() && v["future"] == 1 && v["player_name"] == "Elise", "{v}");
+        assert!(written.notes.is_empty() && !written.sfx);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -741,6 +1077,9 @@ mod tests {
         let every = Settings {
             iso: Some(PathBuf::from("/games/SSX.iso")),
             game_data: Some(PathBuf::from("/games/GameData")),
+            game_data_seen: Some(PathBuf::from("/games/GameData")),
+            setup_offer_left: true,
+            setup_offer_folder: Some(PathBuf::from(r"C:\Spiele\Project Avalanche")),
             mode: Mode::Ride,
             track: "rock0201".into(),
             drop: 3,
@@ -757,7 +1096,9 @@ mod tests {
             resolution_scale: ResolutionScale::Performance,
             shadow_quality: ShadowQuality::Low,
             bloom: false,
-            fxaa: false,
+            anti_aliasing: AntiAliasing::SmaaHigh,
+            anisotropic_filtering: AnisotropicFiltering::X8,
+            ui_anti_aliasing: UiAntiAliasing::X2,
             wireframe: true,
             music: Music::Licensed,
             music_volume: 0.25,
@@ -772,6 +1113,12 @@ mod tests {
             range_movies: RangeMovies::FirstTimeOnly,
             boot_movie: BootMovie::Skip,
             menu_focus: MenuFocus::LastItem,
+            button_icons: ButtonIcons::PlayStation3,
+            camera_cycle_forward: true,
+            smooth_close_camera: true,
+            keep_camera: true,
+            globe_memory: true,
+            gear_by_perk: true,
             discord_presence: DiscordPresence::Off,
             player_name: Some("Elise".into()),
             language: Some("ger_de".into()),
@@ -781,12 +1128,23 @@ mod tests {
             resources: Some(serde_json::json!({"download_limit_mb": 64})),
             display,
             display_notes: Vec::new(),
+            launcher_window: Some(LauncherWindow {
+                width: 1440.0,
+                height: 900.0,
+                maximized: true,
+                at: Some([-1200, 40]),
+            }),
+            launcher_build: Some(LauncherBuild { version: "0.4.4".into(), build: Some(3) }),
+            check_at_start: false,
+            news: false,
+            reduce_motion: true,
             notes: Vec::new(),
         };
         let (ours, theirs) = (every.object().unwrap(), Settings::default().object().unwrap());
-        for (member, value) in &ours {
+        for (member, value) in ours.iter().filter(|(m, _)| *m != AntiAliasing::OLD_MEMBER) {
             assert_ne!(theirs.get(member), Some(value), "{member} is its default");
         }
+        assert_eq!(ours.get(AntiAliasing::OLD_MEMBER), Some(&serde_json::Value::Bool(true)));
         let written = every.save_to(&path, &base).unwrap();
         assert_eq!(written, every);
         assert_eq!(Settings::load_from(&path), every, "{}", std::fs::read_to_string(&path).unwrap());

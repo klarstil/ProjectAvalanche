@@ -68,7 +68,8 @@ pub(super) fn shell_input(
     if !s.started {
         return;
     }
-    let start = if level.is_some_and(|l| l.takes_input()) { KeyboardStart::Level } else { KeyboardStart::Menus };
+    let start =
+        if level.as_ref().is_some_and(|l| l.takes_input()) { KeyboardStart::Level } else { KeyboardStart::Menus };
     let way_out = if keys.just_pressed(KeyCode::Escape) {
         Some("Escape")
     } else if devices.pads.iter().any(|(_, p)| p.just_pressed(GamepadButton::Start)) {
@@ -76,9 +77,9 @@ pub(super) fn shell_input(
     } else {
         None
     };
-    let riding = start == KeyboardStart::Level && !ui.fe.as_ref().is_some_and(|f| f.game_pause.paused);
     let capture = &mut *devices.capture;
-    capture.frame(way_out, super::capture::shut(&ui, riding, s.movie.is_some()));
+    let place = super::capture::place(&ui, level.as_deref());
+    capture.frame(way_out, super::capture::shut(&ui, s.movie.is_some()), place);
     input_frames(&mut ui, &keys, &devices.pads, &devices.slots, start, capture);
     if start == KeyboardStart::Level {
         return;
@@ -153,6 +154,7 @@ pub(super) struct Frame<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     sprites: Query<'w, 's, (&'static mut Sprite, &'static mut Visibility)>,
     cameras: Query<'w, 's, &'static mut Camera>,
+    transforms: Query<'w, 's, &'static mut Transform>,
     windows: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     ready: Res<'w, UiPipelinesReady>,
     ui_frame: Res<'w, ui::UiFrame>,
@@ -391,6 +393,14 @@ pub(super) fn shell_step(mut shell: ResMut<Shell>, mut ui: ResMut<GameUiRes>, mu
     }
     // camera is open over the pause (`game_level::photo`; its PORT(choice) is at `game_level::photo::Bounds::about`)
     sc.hidden = ui.fe.as_ref().is_some_and(|fe| fe.movie_queued() || fe.ava.photo.is_open());
+    let mut draw = super::intro::Draw {
+        images: &mut f.images,
+        sprites: &mut f.sprites,
+        cameras: &mut f.cameras,
+        transforms: &mut f.transforms,
+        window,
+    };
+    s.intro.frame(&mut ui, movie_dt, &mut draw, f.audio.as_deref_mut());
     if let Some(fe) = ui.fe.as_ref() {
         f.fade.set(fe.screen_fade());
     }
@@ -524,6 +534,9 @@ pub(super) fn shell_step(mut shell: ResMut<Shell>, mut ui: ResMut<GameUiRes>, mu
         let kind = s.launch.as_ref().map_or(1, |l| ssx_assets::sfx_game::event_kind(l.event_type as u32));
         let nis = f.ride.as_deref().map_or(0, game_level::nis_state);
         audio.set_setting_67(ui.values.bool(0x67));
+        if fe.ava.intro.holds_music() {
+            audio.intro_holds_music();
+        }
         audio.frame(fe.screen, kind, ui.values.bool(0x30), nis, ui.fe_audio_wind(), s.host.time * 1000.0);
         audio.watch_ui(|id| ui.values.bool(id));
         audio.results(ui.values.bool(0x1ED), ui.values.bool(0x1D7));

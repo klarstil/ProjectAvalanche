@@ -36,6 +36,7 @@ mod exit;
 pub(crate) use exit::ExitWait;
 mod frame;
 mod ghosts;
+mod intro;
 mod live;
 mod maps;
 mod mod_menus;
@@ -107,6 +108,8 @@ pub struct GameArgs {
     pub resolution_scale: ssx_assets::port_options::ResolutionScale,
     pub shadow_quality: ssx_assets::port_options::ShadowQuality,
     pub post_levels: crate::render::post::PostLevels,
+    pub anisotropic_filtering: ssx_assets::port_options::AnisotropicFiltering,
+    pub ui_anti_aliasing: ssx_assets::port_options::UiAntiAliasing,
     pub launch: Option<(String, f64)>,
     pub launch_map: Option<(String, f64)>,
     pub launch_mode: Option<String>,
@@ -190,6 +193,23 @@ fn report_gpu(
 
 fn log_startup_memory() {
     info!("memory: {} starting: {}", crate::shell::level::MEMORY_BUILD, crate::shell::level::footprint());
+}
+
+fn tell_graphics_support(
+    ui: Option<ResMut<GameUiRes>>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapter>>,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
+    held: Option<Res<display::SupersamplingHolds>>,
+) {
+    let (Some(mut ui), Some(adapter), Some(device)) = (ui, adapter, device) else { return };
+    let support = ssx_assets::port_options::GraphicsSupport {
+        anisotropic_filtering: crate::render::anisotropy::supported(&adapter),
+        ui_anti_aliasing: ui::gpu::offered(&adapter, &device),
+        supersampling: held.map_or([true; 2], |h| h.0),
+    };
+    if let Some(fe) = ui.fe.as_mut() {
+        ssx_ui::game::fe::ava::options::tell_graphics_support(fe, support);
+    }
 }
 
 fn start_failure_hook() {
@@ -315,12 +335,22 @@ fn take_perf_overlay(ui: Option<ResMut<GameUiRes>>, mut overlay: ResMut<perf_ove
     info!("shell: the performance overlay {level} (the Options)");
 }
 
+fn take_camera_qol(ui: Option<Res<GameUiRes>>, qol: Option<ResMut<crate::camera::chase::CameraQol>>) {
+    use bevy::ecs::change_detection::DetectChangesMut;
+    let (Some(ui), Some(mut qol)) = (ui, qol) else { return };
+    let Some(fe) = ui.fe.as_ref() else { return };
+    if qol.set_if_neq(crate::camera::chase::CameraQol(fe.qol)) {
+        info!("shell: the camera's quality-of-life switches on {:?}", fe.qol.on());
+    }
+}
+
 fn take_graphics(
     ui: Option<ResMut<GameUiRes>>,
     mut pace: ResMut<pace::FramePace>,
     mut scale: ResMut<display::SceneScale>,
     mut shadows: ResMut<crate::render::shadows::ShadowSettings>,
     mut post: ResMut<crate::render::post::PostLevels>,
+    mut edges: ResMut<ui::UiEdges>,
 ) {
     use bevy::ecs::change_detection::DetectChangesMut;
     let Some(mut ui) = ui else { return };
@@ -331,11 +361,20 @@ fn take_graphics(
         scale.scale = g.resolution_scale;
     }
     shadows.set_if_neq(crate::render::shadows::ShadowSettings(g.shadow_quality));
-    let levels = crate::render::post::PostLevels { bloom: g.bloom, fxaa: g.fxaa, ..*post };
+    let levels = crate::render::post::PostLevels { bloom: g.bloom, anti_aliasing: g.anti_aliasing, ..*post };
     post.set_if_neq(levels);
+    crate::render::anisotropy::set(g.anisotropic_filtering);
+    edges.set_if_neq(ui::UiEdges(g.ui_anti_aliasing));
     info!(
-        "shell: frame limit {}, resolution scale {}, shadows {}, bloom {}, FXAA {} (the Options)",
-        g.frame_limit, g.resolution_scale, g.shadow_quality, g.bloom, g.fxaa
+        "shell: frame limit {}, resolution scale {}, shadows {}, bloom {}, anti-aliasing {}, anisotropic filtering {}, \
+         menu and HUD anti-aliasing {} (the Options)",
+        g.frame_limit,
+        g.resolution_scale,
+        g.shadow_quality,
+        g.bloom,
+        g.anti_aliasing,
+        g.anisotropic_filtering,
+        g.ui_anti_aliasing
     );
 }
 
@@ -422,6 +461,7 @@ struct Shell {
     movie_sprite: Entity,
     movie_camera: Entity,
     backdrop: backdrop::BackdropMovie,
+    intro: intro::IntroView,
     ready_frames: u32,
     started: bool,
     hold: u32,
@@ -578,6 +618,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
             .collect(),
     };
     crate::render::fx_states::init(&a.big_root);
+    crate::render::anisotropy::set(a.anisotropic_filtering);
     let (mut game, mut scene) = boot_ui(&a.big_root, lang, a.classic_front_end, a.window.expected_display())?;
     boot.mark("boot_ui");
     // PORT(choice): a PC start has no launch data (the Xbox's `XamLoaderGetLaunchData`, which 0x82366560 reads and the
@@ -597,6 +638,8 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     ssx_ui::game::fe::ava::options::reload(&mut fe);
     fe.range_movies = a.range_movies;
     fe.menu_focus = a.menu_focus;
+    fe.qol = fe.ava.options.kept.qol;
+    fe.button_icons = fe.ava.options.kept.button_icons;
     #[cfg(feature = "net")]
     {
         fe.ava.browser.app_dir = Some(ssx_assets::setup::app_dir());
@@ -621,6 +664,15 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
         notes.push(format!(
             "options: menu focus {} (port option; the game opens its menus on the first item)",
             a.menu_focus
+        ));
+    }
+    if !fe.qol.is_original() {
+        notes.push(format!("options: quality-of-life switches on {:?} (port options; the game has none)", fe.qol.on()));
+    }
+    if fe.button_icons != ssx_assets::port_options::ButtonIcons::default() {
+        notes.push(format!(
+            "options: button icons {} (port option; this disc draws the Xbox 360's)",
+            fe.button_icons.name()
         ));
     }
     notes.extend(profile.apply_unlockables(&fe.career));
@@ -680,6 +732,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     boot.mark("fe_audio");
     start_failure_hook();
     let mut app = App::new();
+    app.insert_resource(ui::UiEdges(a.ui_anti_aliasing));
     let defaults = DefaultPlugins
         .set(WindowPlugin {
             primary_window: Some(a.window.window("Project Avalanche")),
@@ -740,7 +793,12 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     // the process.
     #[cfg(target_os = "tvos")]
     app.add_systems(Update, exit_on_app_exit.after(shell_step));
-    app.add_systems(Startup, report_gpu);
+    app.add_systems(Startup, (report_gpu, tell_graphics_support));
+    app.add_systems(
+        Update,
+        tell_graphics_support
+            .run_if(bevy::ecs::schedule::common_conditions::resource_changed::<display::SupersamplingHolds>),
+    );
     app.add_systems(Startup, log_startup_memory);
     crate::memory::register(&mut app);
     app.insert_resource(ui::UiHookSource::new(ssx_assets::content::GameContent::of(&a.big_root)));
@@ -814,7 +872,8 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     crate::audio::sfx::register(&mut app);
     fe_audio::register(&mut app);
     game_level::register(&mut app);
-    let test_run = !a.script.is_empty()
+    let test_run = a.benchmark.is_some()
+        || !a.script.is_empty()
         || !a.level_scripts.is_empty()
         || a.autoplay
         || a.follow_prompts
@@ -868,6 +927,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
             crate::render::post::EdrSource,
         ))
         .id();
+    let intro = intro::IntroView::spawn(app.world_mut());
     #[cfg(feature = "scripts")]
     app.init_resource::<crate::shell::relaunch::MapRelaunch>();
     app.insert_resource(GameUiRes(game))
@@ -920,6 +980,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
             movie_sprite,
             movie_camera,
             backdrop: backdrop::BackdropMovie::new(ssx_assets::content::GameContent::of(&a.big_root)),
+            intro,
             ready_frames: 0,
             started: false,
             hold: 0,
@@ -979,6 +1040,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
                 pads_frame,
                 pads::rumble_target,
                 shell_world,
+                capture::hold_ride,
                 game_level::pause_frame,
             )
                 .chain()
@@ -990,7 +1052,7 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
                 .chain()
                 .after(crate::ride::RideStepSet),
         )
-        .add_systems(Update, (take_view_distance, take_graphics, take_perf_overlay).after(shell_step))
+        .add_systems(Update, (take_view_distance, take_graphics, take_perf_overlay, take_camera_qol).after(shell_step))
         .add_systems(Update, ui_reboot.after(shell_step))
         .add_systems(Last, exit::settle_writers)
         .add_systems(Update, game_level::photo_frame.after(shell_step).after(crate::camera::chase::follow))
@@ -1014,6 +1076,8 @@ pub fn run(mut a: GameArgs) -> Result<AppExit> {
     }
     #[cfg(any(feature = "net", feature = "scripts"))]
     crate::world_scene::register(&mut app);
+    #[cfg(any(feature = "net", feature = "scripts"))]
+    crate::world_props::register(&mut app);
     #[cfg(feature = "net")]
     if !a.classic_front_end {
         crate::net::register(&mut app);

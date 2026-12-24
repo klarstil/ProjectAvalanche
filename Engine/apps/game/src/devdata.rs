@@ -86,8 +86,8 @@ pub fn sync(url: &str, root: &Path) -> Result<SyncReport> {
     let manifest_text = conn
         .get_text(&endpoint, "/manifest")
         .with_context(|| format!("fetching /manifest from {url}: is `tvos-bundler dev-data` running on the Mac?"))?;
-    let manifest = DevManifest::parse(&manifest_text)
-        .map_err(|e| anyhow!("the manifest from {url} is malformed: {e}"))?;
+    let manifest =
+        DevManifest::parse(&manifest_text).map_err(|e| anyhow!("the manifest from {url} is malformed: {e}"))?;
 
     fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
     let parts = root.join(PARTS_DIR);
@@ -100,10 +100,7 @@ pub fn sync(url: &str, root: &Path) -> Result<SyncReport> {
     for (rel, entry) in &manifest.entries {
         let local_size = fs::metadata(root.join(rel)).ok().map(|m| m.len());
         let local_ok = local_size == Some(entry.size);
-        let known = state
-            .as_ref()
-            .and_then(|s| s.entries.get(rel))
-            .is_some_and(|old| old.hash == entry.hash);
+        let known = state.as_ref().and_then(|s| s.entries.get(rel)).is_some_and(|old| old.hash == entry.hash);
         if local_ok && known {
             kept += 1;
         } else {
@@ -114,11 +111,7 @@ pub fn sync(url: &str, root: &Path) -> Result<SyncReport> {
     let total = to_fetch.len();
     let mut downloaded_bytes = 0u64;
     if total > 0 {
-        ssx_core::eprintln!(
-            "devdata: fetching {} of {} file(s) from {url}",
-            total,
-            manifest.entries.len()
-        );
+        ssx_core::eprintln!("devdata: fetching {} of {} file(s) from {url}", total, manifest.entries.len());
         let queue = Mutex::new(to_fetch);
         let failures: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let done = AtomicUsize::new(0);
@@ -142,10 +135,7 @@ pub fn sync(url: &str, root: &Path) -> Result<SyncReport> {
                                 let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                                 let bytes = done_bytes.fetch_add(entry.size, Ordering::Relaxed) + entry.size;
                                 if n.is_multiple_of(250) || n == total {
-                                    ssx_core::eprintln!(
-                                        "devdata: {n}/{total} file(s), {}",
-                                        mean_bytes(bytes)
-                                    );
+                                    ssx_core::eprintln!("devdata: {n}/{total} file(s), {}", mean_bytes(bytes));
                                 }
                             }
                             Err(e) => {
@@ -348,7 +338,9 @@ impl Endpoint {
         };
         let authority = rest.split('/').next().unwrap_or(rest);
         let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) => (host.to_string(), port.parse::<u16>().map_err(|e| anyhow!("bad port in {url:?}: {e}"))?),
+            Some((host, port)) => {
+                (host.to_string(), port.parse::<u16>().map_err(|e| anyhow!("bad port in {url:?}: {e}"))?)
+            }
             None => (authority.to_string(), 80),
         };
         if host.is_empty() || authority.contains('/') {
@@ -397,10 +389,8 @@ impl Connection {
     }
 
     fn request(&mut self, endpoint: &Endpoint, target: &str) -> Result<Head> {
-        let request = format!(
-            "GET {target} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n\r\n",
-            endpoint.host_header
-        );
+        let request =
+            format!("GET {target} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n\r\n", endpoint.host_header);
         self.writer.write_all(request.as_bytes()).context("sending the request")?;
         self.writer.flush().context("sending the request")?;
         let mut line = String::new();
@@ -457,8 +447,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::net::TcpListener;
     use std::path::PathBuf;
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
     use std::thread::JoinHandle;
 
     /// A tiny keep-alive HTTP/1.1 server serving a manifest and files, with a request log.
@@ -495,7 +485,9 @@ mod tests {
                                 let stop = Arc::clone(&stop);
                                 std::thread::spawn(move || handle_stub(stream, &declared, &served, &requests, &stop));
                             }
-                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(2))
+                            }
                             Err(_) => break,
                         }
                     }
@@ -578,9 +570,7 @@ mod tests {
                     .lock()
                     .unwrap()
                     .iter()
-                    .map(|(rel, bytes)| {
-                        (rel.clone(), Entry { size: bytes.len() as u64, hash: ContentHash::of(bytes) })
-                    })
+                    .map(|(rel, bytes)| (rel.clone(), Entry { size: bytes.len() as u64, hash: ContentHash::of(bytes) }))
                     .collect();
                 ("200 OK", DevManifest::from_entries(entries).to_text().into_bytes())
             } else if let Some(encoded) = target.strip_prefix("/file/") {

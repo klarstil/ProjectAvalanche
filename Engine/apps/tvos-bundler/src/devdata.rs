@@ -172,8 +172,7 @@ fn build_manifest(game: &Path, cache: &mut Cache) -> Result<(DevManifest, usize,
         let hash = match cache.get(&rel) {
             Some((cached_size, cached_mtime, hash)) if *cached_size == size && *cached_mtime == mtime => *hash,
             _ => {
-                let (hashed_size, hash) =
-                    hash_file(&path).with_context(|| format!("hashing {}", path.display()))?;
+                let (hashed_size, hash) = hash_file(&path).with_context(|| format!("hashing {}", path.display()))?;
                 if hashed_size != size {
                     bail!("{} changed while hashing ({size} to {hashed_size} bytes)", path.display());
                 }
@@ -225,8 +224,7 @@ fn load_cache(path: &Path) -> Option<Cache> {
     for line in lines {
         let cols: Vec<&str> = line.split('\t').collect();
         let [rel, size, mtime, hash] = cols[..] else { continue };
-        let (Ok(size), Ok(mtime), Ok(hash)) =
-            (size.parse::<u64>(), mtime.parse::<u128>(), hash.parse::<ContentHash>())
+        let (Ok(size), Ok(mtime), Ok(hash)) = (size.parse::<u64>(), mtime.parse::<u128>(), hash.parse::<ContentHash>())
         else {
             continue;
         };
@@ -293,10 +291,18 @@ fn serve_connection(state: &ServerState, stream: TcpStream) {
         }
         let served = match method {
             "GET" if target == "/manifest" => match state.manifest_text() {
-                Ok(text) => write_bytes(&mut writer, "200 OK", "text/plain; charset=utf-8", text.as_bytes(), connection_close),
+                Ok(text) => {
+                    write_bytes(&mut writer, "200 OK", "text/plain; charset=utf-8", text.as_bytes(), connection_close)
+                }
                 Err(e) => {
                     println!("devdata: manifest failed: {e:#}");
-                    write_bytes(&mut writer, "500 Internal Server Error", "text/plain; charset=utf-8", "manifest failed\n".as_bytes(), true)
+                    write_bytes(
+                        &mut writer,
+                        "500 Internal Server Error",
+                        "text/plain; charset=utf-8",
+                        "manifest failed\n".as_bytes(),
+                        true,
+                    )
                 }
             },
             "GET" => match target.strip_prefix("/file/") {
@@ -308,9 +314,21 @@ fn serve_connection(state: &ServerState, stream: TcpStream) {
                     b"tvos-bundler dev-data: GET /manifest, GET /file/<path>\n",
                     connection_close,
                 ),
-                None => write_bytes(&mut writer, "404 Not Found", "text/plain; charset=utf-8", b"not found\n", connection_close),
+                None => write_bytes(
+                    &mut writer,
+                    "404 Not Found",
+                    "text/plain; charset=utf-8",
+                    b"not found\n",
+                    connection_close,
+                ),
             },
-            _ => write_bytes(&mut writer, "405 Method Not Allowed", "text/plain; charset=utf-8", b"GET only\n", connection_close),
+            _ => write_bytes(
+                &mut writer,
+                "405 Method Not Allowed",
+                "text/plain; charset=utf-8",
+                b"GET only\n",
+                connection_close,
+            ),
         };
         if served.is_err() || connection_close {
             break;
@@ -318,27 +336,40 @@ fn serve_connection(state: &ServerState, stream: TcpStream) {
     }
 }
 
-fn serve_file(
-    state: &ServerState,
-    writer: &mut TcpStream,
-    encoded: &str,
-    connection_close: bool,
-) -> io::Result<()> {
+fn serve_file(state: &ServerState, writer: &mut TcpStream, encoded: &str, connection_close: bool) -> io::Result<()> {
     let rel = match devdata::decode_path(encoded) {
         Ok(rel) => rel,
-        Err(e) => return write_bytes(writer, "400 Bad Request", "text/plain; charset=utf-8", format!("{e}\n").as_bytes(), connection_close),
+        Err(e) => {
+            return write_bytes(
+                writer,
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                format!("{e}\n").as_bytes(),
+                connection_close,
+            );
+        }
     };
     if let Err(e) = devdata::check_path(&rel) {
-        return write_bytes(writer, "400 Bad Request", "text/plain; charset=utf-8", format!("{e}\n").as_bytes(), connection_close);
+        return write_bytes(
+            writer,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            format!("{e}\n").as_bytes(),
+            connection_close,
+        );
     }
     let path = state.game.join(&rel);
     let file = match fs::File::open(&path) {
         Ok(file) => file,
-        Err(_) => return write_bytes(writer, "404 Not Found", "text/plain; charset=utf-8", b"not found\n", connection_close),
+        Err(_) => {
+            return write_bytes(writer, "404 Not Found", "text/plain; charset=utf-8", b"not found\n", connection_close);
+        }
     };
     let len = match file.metadata() {
         Ok(meta) => meta.len(),
-        Err(_) => return write_bytes(writer, "404 Not Found", "text/plain; charset=utf-8", b"not found\n", connection_close),
+        Err(_) => {
+            return write_bytes(writer, "404 Not Found", "text/plain; charset=utf-8", b"not found\n", connection_close);
+        }
     };
     let connection = if connection_close { "close" } else { "keep-alive" };
     let header = format!(

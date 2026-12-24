@@ -4,7 +4,8 @@ Each directory here is a crate exactly as published on crates.io (the `.crate` c
 `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json`) plus the patches listed below, and nothing else. The
 workspace uses them through `[patch.crates-io]` in `Engine/Cargo.toml`; they are not workspace members (`exclude`), so
 our formatting, lints and tests do not run on them. Every patched place carries a comment that starts with
-`Project Avalanche patch` and names its patch (T1…T59 below; T37 and T58 are intentionally unused — the numbering skips them).
+`Project Avalanche patch` and names its patch (T1…T60 below; T37 and T58 are intentionally unused — the numbering
+skips them; T39 restores an upstream file unchanged and carries no patch comment).
 
 **Licenses.** lightyear and bevy_replicon are MIT OR Apache-2.0. lightyear's published crates carry no license file;
 each lightyear directory holds `LICENSE-MIT` and `LICENSE-APACHE` from the lightyear repository at the commit the
@@ -43,8 +44,8 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `lightyear` 0.31.0 | T2 |
 | `lightyear_netcode` 0.31.0 | T3, T8, T9, T15 |
 | `lightyear_udp` 0.31.0 | T4, T11, T16 |
-| `lightyear_core` 0.31.0 | T10, T51 |
-| `lightyear_sync` 0.31.0 | T51 |
+| `lightyear_core` 0.31.0 | T10, T51, T60 |
+| `lightyear_sync` 0.31.0 | T51, T60 |
 | `bevy_replicon` 0.45.2 | T12, T14 |
 | `rav1d` 1.1.0 | T17, T18, T39, T40, T46 |
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24, T47 (tests), T48 |
@@ -705,6 +706,49 @@ the drawable itself must be 1080p.
   initial `Resized` keeps the first frames from rendering at 1600x900 until `layoutSubviews` runs.
 
 The physical size flows to Bevy's `Window`, `ExtractedWindow` and wgpu's `SurfaceConfiguration`.
+## T60 — the remote estimate takes a frame's newest packet when it was read (`lightyear_core`; `lightyear_sync`)
+
+**Why.** lightyear's estimate of the server's time (`RemoteTimeline`, `src/timeline/remote.rs`) is a timeline advanced
+by `Time<Real>`'s delta each frame (`advance_remote_timeline`, `PreUpdate`, `TimelineSystems::Advance`) plus an offset
+that every packet moves by an EMA (α 0.02–0.10): the packet's tick plus half the round trip against the timeline's
+`now` (`update`, called from the `PacketReceived` observer during `TransportSystems::Receive`; the two systems had no
+order). `now` stands at the instant `Time<Real>` was updated to, and in the game that instant lies before the frame's
+receive: the frame cap waits in winit between two updates, and the pipelined renderer hands `Time<Real>` the instant its
+last frame ended (`bevy_render`'s `send_time`, read by `bevy_time`'s `time_system`). When the client stalls in between
+(its process not scheduled, a long wait), the packets that queued during the stall were all taken against a `now`
+without it: the offset rose by part of the stall, and the next frame's delta added the stall again, so the estimate led
+the server's time. Measured (round netkick1, loopback, the diagnostics' per-frame and per-packet lines): a client
+stopped 0.65 s at that place read 20 packets in one frame and led by 9.39 ticks the frame after (the server's time from its
+own frames), slewing back over about 1.5 s; the round's alignment fixed the client's step grid in that frame and its GO
+came 8.42 ticks early. A 1 s stall there (a hook that sleeps before the receive) led by 19.97 ticks, the GO came 12.80
+ticks early, and the server ended the honest client (`Round(ReportFuture)`: a report 6.52 ticks ahead, beyond the run's
+horizon of 3.60). Every packet but a frame's newest also sat in the socket while the newer arrived, so its tick plus
+half the round trip is not the server's time at the instant it is read (up to the whole stall older).
+
+**What.** `lightyear_core` `src/time.rs`: `since_frame_update(strategy, real)` — `frame_now` (T51) less `Time<Real>`'s
+last update, zero on a driven clock (where `frame_now` is that instant), before the first update and with the mock
+clock. `lightyear_sync` `src/timeline/remote.rs`: the `PacketReceived` observer only notes the packet
+(`RemoteTimeline::note_packet`: of a frame's packets the newest tick, with how long after the frame's instant it was
+read); `apply_remote_estimate` updates the estimate once with it, against `now` plus that time (`update`'s new argument
+`read_after`); `handle_connect` clears the note. `src/client.rs`: `apply_remote_estimate` runs in `PreUpdate` in
+`TimelineSystems::Advance` after `advance_remote_timeline` and after `TransportSystems::Receive`, so what orders itself
+after `Advance` (lightyear's timeline messages, `ssx-net`'s clock) reads the frame's estimate. `src/ping/manager.rs`: a
+test helper (`record_rtt_samples_for_test`, `cfg(test)`). Not changed: the estimate's EMA and its α, the round trip's
+estimator, the sync of the local timeline (`SyncSystems::Sync`, `PostUpdate`), the ping's stamps (T51). On a driven
+clock (the harness's peers, the game's `--record`) `read_after` is zero, so only the newest-packet rule applies there.
+
+Port choice, marked `PORT(choice):` at its place: one update of the estimate a frame, with the frame's newest packet
+(upstream: one per packet). In the round's loopback sessions 98.1–99.4 % of the frames under 40 ms read no packet or
+one and 0.4–0.6 % two (29 509 frames), so ordinary frames take as many updates as upstream's; bursts of 3 to 54 came
+after a stall of the reader.
+
+**Tests.** `lightyear_core`: `since_frame_update_is_the_wall_clocks_lag_behind_the_frames_instant`. `lightyear_sync`:
+`a_stall_between_the_frames_instant_and_its_receive_moves_no_estimate` (16 ms after the frame's instant a 660 ms stall,
+ticks 101–120 queued and read at once: the patched estimate −0.018 ticks from the server's time the frame after,
+upstream's comparator +8.960), `the_frames_newest_packet_is_kept`, `without_a_lag_the_estimate_is_upstreams`. The
+behaviour against a running server and two game clients under load, before and after: `Docs/architecture/
+net-protocol.md` §27.6 ("The estimate after a client's stall") and `Docs/research/log.md` (2026-12-18, round netkick1).
+
 
 ## Tests of the patched crates
 
@@ -782,6 +826,11 @@ folder with the features the workspace uses (`lightyear_sync`: `std,client,serve
 after the run: `lightyear_core` **46 passed** (T51's `frame_now_follows_a_driven_clock_and_the_wall_clock_otherwise`
 and T10's included; 2 doc tests ignored upstream), `lightyear_sync` **17 + 1 passed**; no compiler warning (the only
 warnings are the command line's patches of crates the one crate does not use).
+
+lightyear_core and lightyear_sync (2026-12-18, round `netkick1`, T60; `Game-Data/Converted/handoff/netkick1/
+vendor_tests.txt`, the script `vendor_tests.sh` beside it; the same commands as T51's): `lightyear_core` **47 passed**
+(T60's `since_frame_update_is_the_wall_clocks_lag_behind_the_frames_instant` included; 2 doc tests ignored upstream),
+`lightyear_sync` **20 + 1 passed** (T60's three included); no compiler warning (the same command-line warnings only).
 
 rav1d (2026-11-07, `Game-Data/Converted/handoff/orchestrator/md9/`): its own tests from its folder, `cargo +stable test
 --locked --release --no-default-features --features bitdepth_8,asm` (`+stable`: the crate's `rust-toolchain.toml`
@@ -1009,8 +1058,9 @@ arm unconditionally, while the declaration and the assembly are gated on `bitdep
 differently.
 
 **What.**
-- `src/ipred.rs`: the `BPC::BPC16` arm's body is `#[cfg(feature = "bitdepth_16")]`; without the feature it is a no-op
-  (unreachable, as no `BitDepth16` pixel is compiled).
+- `src/ipred.rs`: the `BPC::BPC16` arm carries `#[cfg(feature = "bitdepth_16")]`; without the feature the arm is
+  `unreachable!`, which no input reaches: without `bitdepth_16`, `Rav1dBitDepthDSPContext::get` builds no 16-bit
+  context (T17), so nothing calls this function with a 16-bit `BD`.
 
 ## T41 — winit's window joins the UIScene lifecycle on tvOS (`winit`, vendored for it)
 
@@ -1084,6 +1134,8 @@ imports it for nothing. Every caller is `bitdepth_16` code, which the configurat
 builds both bit depths, so it never sees this.
 
 **What.**
-- `include/common/bitdepth.rs`: `#[allow(unused_macros)]` on `macro_rules! bpc_fn`.
-- `src/mc.rs`: `#[allow(unused_imports)]` on both `use …::bpc_fn` lines (x86/x86_64 and aarch64).
+- `include/common/bitdepth.rs`: `#[allow(unused_macros)]` on `macro_rules! bpc_fn` (x86 and x86_64 keep it as is).
+- `src/mc.rs`: `#[allow(unused_imports)]` on the x86/x86_64 `use …::bpc_fn` line.
+- On aarch64 the macro, its re-export and its `src/mc.rs` import are gated by `asm_arm64_dotprod` (the dot-product
+  kernels are their only aarch64 use).
 - The tvOS build was already clean here; only the desktop configuration showed it.

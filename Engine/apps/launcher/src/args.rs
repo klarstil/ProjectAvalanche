@@ -8,6 +8,7 @@ use crate::ui::{self, Page};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
+    pub version: bool,
     pub help: bool,
     pub screenshot: Option<PathBuf>,
     pub setup: bool,
@@ -16,6 +17,8 @@ pub struct Args {
     pub play: bool,
     pub print: bool,
     pub no_update_check: bool,
+    pub restore_backup: Option<String>,
+    pub installed_from: Option<PathBuf>,
     pub prepare: bool,
     pub game: Option<PathBuf>,
     pub page: Option<Page>,
@@ -26,6 +29,7 @@ pub struct Args {
     pub hover: Option<String>,
     pub dump_art: Option<PathBuf>,
     pub after_setup: bool,
+    pub during_install: bool,
     pub install: Option<PathBuf>,
     pub dlc_install: Option<PathBuf>,
     pub tuner_install: Option<PathBuf>,
@@ -35,6 +39,12 @@ pub struct Args {
     pub clicks: Vec<ui::titlebar::Click>,
     pub link: Option<String>,
     pub host: Vec<crate::host::Action>,
+    pub state: Option<ui::play_state::PlayState>,
+    pub open: Option<ui::shell::Open>,
+    pub layout_dump: Option<PathBuf>,
+    pub frame_log: Option<PathBuf>,
+    pub news: Option<PathBuf>,
+    pub query: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,19 +60,31 @@ pub struct Opt {
 }
 
 const HELP: [&str; 2] = ["--help", "-h"];
+const VERSION: [&str; 2] = ["--version", "-V"];
 
 pub const OPTIONS: &[Opt] = &[
     Opt { name: "--help", value: None, about: "print this list and exit" },
+    Opt { name: "--version", value: None, about: "print the version and exit" },
+    Opt {
+        name: ssx_core::self_check::OPTION,
+        value: None,
+        about: "alone: exit with 0 when this computer can start the launcher, nothing else done",
+    },
     Opt { name: "--play", value: None, about: "start the game with the saved settings" },
     Opt { name: "--launch", value: None, about: "start the asset viewer with the saved settings" },
-    Opt { name: "--setup", value: None, about: "open on the game data's setup (Content, Game data)" },
+    Opt { name: "--setup", value: None, about: "open on the game data's setup (Play, or Settings, Game data)" },
     Opt { name: "--extract", value: None, about: "start the setup as soon as the remembered disc image checks out" },
     Opt {
         name: "--print",
         value: None,
         about: "print the settings' file, the game data, tracks, riders and the commands, no window",
     },
-    Opt { name: "--no-update-check", value: None, about: "do not ask GitHub for a newer release at the start" },
+    Opt { name: "--no-update-check", value: None, about: NO_UPDATE_CHECK },
+    Opt {
+        name: "--restore-backup",
+        value: Some("NAME"),
+        about: "put back your files of this backup (a folder in Backups), a copy of the present ones made first",
+    },
     Opt {
         name: "--prepare",
         value: None,
@@ -73,7 +95,7 @@ pub const OPTIONS: &[Opt] = &[
         value: Some("PATH"),
         about: "with --prepare: your SSX (2012) Xbox 360 disc image (also --game=PATH)",
     },
-    Opt { name: "--page", value: Some("NAME"), about: "open on a page: play, online, content, settings, extras" },
+    Opt { name: "--page", value: Some("NAME"), about: "open on a page: play, content, hosting, settings" },
     Opt {
         name: "--tab",
         value: Some("NAME"),
@@ -86,36 +108,77 @@ pub const OPTIONS: &[Opt] = &[
     },
     Opt { name: "--window", value: Some("WxH"), about: "the window's inner size in physical pixels" },
     Opt { name: "--install", value: Some("PATH"), about: "install a mod package (.zip or folder)" },
+    Opt {
+        name: "--installed-from",
+        value: Some("FOLDER"),
+        about: "Linux: the unpacked folder Install… came from, removed once its launcher has ended",
+    },
     Opt { name: "--dlc-install", value: Some("PATH"), about: "install the DLC packages of a folder or .zip" },
     Opt { name: "--tuner-install", value: Some("PATH"), about: "install a level-15 save or tuner pack" },
     Opt { name: "--screenshot", value: Some("OUT.png"), about: "save the window once it has settled, then quit" },
     Opt { name: "--after-setup", value: None, about: "with --screenshot --extract: capture once the setup has ended" },
+    Opt {
+        name: "--during-install",
+        value: None,
+        about: "with --screenshot: capture while an install from the mod index is under way",
+    },
     Opt {
         name: "--nav-dump",
         value: Some("PATH"),
         about: "with --screenshot: the page's controls, the ones the arrows reach and the focus",
     },
     Opt { name: "--scroll", value: Some("N"), about: "scroll the page's body by N points" },
-    Opt { name: "--hover", value: Some("NAME"), about: "draw that element as hovered (hero, menu_play, ...)" },
+    Opt {
+        name: "--hover",
+        value: Some("NAME"),
+        about: "draw that element as hovered (window_close, tab_content, ...)",
+    },
     Opt {
         name: "--keys",
         value: Some("LIST"),
-        about: "keys pressed one after the other: up, down, left, right, enter, esc, space, q, e, tab, backtab,\n\
-                end, pgdown, pgup, backspace, text=<characters>",
+        about: "keys pressed one after the other: up, down, left, right, enter, esc, space, q, e, n, tab,\n\
+                backtab, end, pgdown, pgup, backspace, text=<characters>",
     },
     Opt {
         name: "--pad",
         value: Some("LIST"),
-        about: "a pad's buttons after the keys: up, down, left, right, a, b, lb, rb",
+        about: "a pad's buttons after the keys: up, down, left, right, a, b, lb, rb, y",
     },
     Opt {
         name: "--click",
         value: Some("LIST"),
-        about: "the title bar used as the pointer would: minimize, maximize, close, move, resize",
+        about: "the pointer: the title bar's minimize, maximize, close, move, resize; X:Y a click there,\n\
+                hover:X:Y the pointer left there (points from the window's inner corner)",
     },
-    Opt { name: "--host", value: Some("LIST"), about: "Online, Host's buttons: prepare, start, status, stop" },
+    Opt { name: "--host", value: Some("LIST"), about: "Hosting's buttons: prepare, start, status, stop" },
     Opt { name: "--dump-art", value: Some("DIR"), about: "write every picture slot as PNG, no window" },
+    Opt {
+        name: "--state",
+        value: Some("NAME"),
+        about: "the Play page in a state of the mockup with its sample words: setup, extracting, repair, ready,\n\
+                update, downloading, installing, updated, waitgame, waitserver, running, failed, updfailed",
+    },
+    Opt {
+        name: "--open",
+        value: Some("NAME"),
+        about: "open from the start: profilepop, chanpop, gearpop, notes, chan-Release, chan-Release-candidate,\n\
+                chan-Dev, morepop, installpop, remove",
+    },
+    Opt {
+        name: "--layout-dump",
+        value: Some("PATH"),
+        about: "with --screenshot: the elements drawn (boxes, texts, fonts, colours) as JSON",
+    },
+    Opt { name: "--frame-log", value: Some("PATH"), about: "a line a frame: its time and the frame before's CPU time" },
+    Opt { name: "--news", value: Some("PATH"), about: "the Play page's news from this JSON file" },
+    Opt { name: "--query", value: Some("TEXT"), about: "Settings' search with this text, its results shown" },
 ];
+
+const NO_UPDATE_CHECK: &str = if ssx_core::build::NEW_UPDATER {
+    "do not check for a new version at the start"
+} else {
+    "do not ask GitHub for a newer release at the start"
+};
 
 const PREPARE_WORDS: [&str; 2] = ["--game", "--no-update-check"];
 
@@ -130,14 +193,16 @@ const ENVIRONMENT: [(&str, &str); 5] = [
 pub fn usage() -> String {
     let form = |o: &Opt| match (o.name, o.value) {
         ("--help", _) => "-h, --help".to_string(),
+        ("--version", _) => "-V, --version".to_string(),
         (name, Some(value)) => format!("{name} {value}"),
         (name, None) => name.to_string(),
     };
     let width = OPTIONS.iter().map(|o| form(o).len()).max().unwrap_or(0);
     let mut out = format!(
         "Project Avalanche's launcher {}\n\nUsage: project-avalanche [OPTION]...\n       project-avalanche --link \
-         avalanche://connect/HOST:PORT   (a server link, alone: the system's start for it)\n\nOptions:\n",
-        env!("CARGO_PKG_VERSION")
+         avalanche://connect/HOST:PORT   (a server link, alone: the system's start for it)\n       project-avalanche \
+         --link-handler on|off   (whether avalanche:// links open with this launcher)\n\nOptions:\n",
+        ssx_core::build::shown()
     );
     for o in OPTIONS {
         let about = o.about.replace('\n', &format!("\n  {:width$}  ", ""));
@@ -207,6 +272,9 @@ impl Args {
             if HELP.contains(&arg) {
                 return Ok(Self { help: true, ..Self::default() });
             }
+            if VERSION.contains(&arg) {
+                return Ok(Self { version: true, ..Self::default() });
+            }
             let Some(opt) = OPTIONS.iter().find(|o| o.name == arg) else {
                 return Err(unknown(arg));
             };
@@ -228,7 +296,10 @@ impl Args {
                 v.into_os_string().into_string().map_err(|_| format!("{arg}: its value is not UTF-8"))
             };
             match arg {
+                ssx_core::self_check::OPTION => return Err(format!("{arg} stands alone, without another argument")),
                 "--prepare" => out.prepare = true,
+                "--restore-backup" => out.restore_backup = Some(value()?),
+                "--installed-from" => out.installed_from = Some(path()?),
                 "--screenshot" => out.screenshot = Some(path()?),
                 "--setup" => out.setup = true,
                 "--extract" => out.extract = true,
@@ -254,10 +325,33 @@ impl Args {
                 "--scroll" => out.scroll = value()?.parse().map_err(|_| "--scroll N".to_string())?,
                 "--dump-art" => out.dump_art = Some(path()?),
                 "--nav-dump" => out.nav_dump = Some(path()?),
+                "--layout-dump" => out.layout_dump = Some(path()?),
+                "--frame-log" => out.frame_log = Some(path()?),
+                "--news" => out.news = Some(path()?),
+                "--query" => {
+                    let v = value()?;
+                    let max = ui::settings::page::QUERY_MAX;
+                    if v.chars().count() > max || v.chars().any(char::is_control) {
+                        return Err(format!("--query: at most {max} characters, none of them a control character"));
+                    }
+                    out.query = Some(v);
+                }
+                "--state" => {
+                    let v = value()?;
+                    let names = ui::play_state::PlayState::ALL.map(ui::play_state::PlayState::name).join(", ");
+                    out.state =
+                        Some(ui::play_state::PlayState::parse(&v).ok_or(format!("--state {v}: one of {names}"))?);
+                }
+                "--open" => {
+                    let v = value()?;
+                    let names = ui::shell::Open::NAMES.join(", ");
+                    out.open = Some(ui::shell::Open::parse(&v).ok_or(format!("--open {v}: one of {names}"))?);
+                }
                 "--install" => out.install = Some(path()?),
                 "--dlc-install" => out.dlc_install = Some(path()?),
                 "--tuner-install" => out.tuner_install = Some(path()?),
                 "--after-setup" => out.after_setup = true,
+                "--during-install" => out.during_install = true,
                 "--host" => {
                     let names = value()?;
                     out.host = names
@@ -267,14 +361,15 @@ impl Args {
                                 .ok_or(format!("--host {names}: a list of prepare, start, status, stop"))
                         })
                         .collect::<Result<_, _>>()?;
-                    out.page.get_or_insert(Page::Online);
+                    out.page.get_or_insert(Page::Hosting);
                 }
                 "--click" => {
                     let names = value()?;
                     let all = ui::titlebar::Click::NAMES.map(|(n, _)| n).join(", ");
+                    let what = format!("--click {names}: a list of {all}, X:Y or hover:X:Y");
                     out.clicks = names
                         .split(',')
-                        .map(|n| ui::titlebar::Click::parse(n).ok_or(format!("--click {names}: a list of {all}")))
+                        .map(|n| ui::titlebar::Click::parse(n).ok_or(what.clone()))
                         .collect::<Result<_, _>>()?;
                 }
                 "--pad" => {
@@ -294,6 +389,7 @@ impl Args {
                         "right" => Ok(Key::ArrowRight),
                         "q" | "lb" => Ok(Key::Q),
                         "e" | "rb" => Ok(Key::E),
+                        "n" | "y" => Ok(Key::N),
                         "end" => Ok(Key::End),
                         "pgdown" => Ok(Key::PageDown),
                         "pgup" => Ok(Key::PageUp),
@@ -303,8 +399,8 @@ impl Args {
                         "space" => Ok(Key::Space),
                         "backspace" => Ok(Key::Backspace),
                         _ => Err(format!(
-                            "--keys {names}: a list of up, down, left, right, enter, esc, space, q (lb), e (rb), tab, \
-                             backtab, end, pgdown, pgup, backspace, text=<characters>"
+                            "--keys {names}: a list of up, down, left, right, enter, esc, space, q (lb), e (rb), n (y), \
+                             tab, backtab, end, pgdown, pgup, backspace, text=<characters>"
                         )),
                     };
                     let one = |name: &str| match name {
@@ -330,7 +426,7 @@ impl Args {
         }
         if out.mod_name.is_some() {
             if out.page != Some(Page::Content) {
-                return Err("--mod needs --page content (Browse is Content, Mods)".to_owned());
+                return Err("--mod needs --page content (Browse mods is a sub-tab of Content)".to_owned());
             }
             if let Some(tab) = &out.tab
                 && !tab.eq_ignore_ascii_case(ui::TAB_BROWSE)
@@ -340,9 +436,8 @@ impl Args {
         }
         if let (Some(tab), Some(page)) = (&out.tab, out.start_page()) {
             let names = ui::tab_names(page);
-            let extra: &[&str] = if page == Page::Content { &[ui::TAB_MOUNT, ui::TAB_BROWSE] } else { &[] };
-            let known =
-                names.iter().any(|n| n.eq_ignore_ascii_case(tab)) || extra.iter().any(|n| tab.eq_ignore_ascii_case(n));
+            let extra: &[&str] = if page == Page::Content { &[ui::TAB_MOUNT] } else { &[] };
+            let known = ui::tab_known(page, tab) || extra.iter().any(|n| tab.eq_ignore_ascii_case(n));
             if !known {
                 let more = extra.iter().map(|n| format!(", {n}")).collect::<String>();
                 return Err(match names.is_empty() {
@@ -365,15 +460,18 @@ impl Args {
     }
 
     pub fn start_page(&self) -> Option<Page> {
-        self.page.or((self.setup || self.extract).then_some(Page::Content))
+        self.page
+    }
+
+    pub fn opens_setup(&self) -> bool {
+        self.page.is_none() && (self.setup || self.extract)
     }
 
     pub fn start_tab(&self) -> Option<&str> {
         if self.mod_name.is_some() {
             return Some(ui::TAB_BROWSE);
         }
-        let setup = self.page.is_none() && (self.setup || self.extract);
-        self.tab.as_deref().or(setup.then_some("data"))
+        self.tab.as_deref()
     }
 }
 
@@ -396,15 +494,18 @@ mod tests {
         assert_eq!(parse("--scroll 400").unwrap().scroll, 400.0);
         assert_eq!(parse("--dlc-install dump.zip").unwrap().dlc_install, Some(PathBuf::from("dump.zip")));
         assert_eq!(parse("--tuner-install ssxvprofile").unwrap().tuner_install, Some(PathBuf::from("ssxvprofile")));
-        let a = parse("--install p.zip --dump-art art --nav-dump nav.txt --after-setup").unwrap();
+        let a = parse("--install p.zip --dump-art art --nav-dump nav.txt --after-setup --during-install").unwrap();
         assert_eq!((a.install, a.dump_art), (Some(PathBuf::from("p.zip")), Some(PathBuf::from("art"))));
-        assert_eq!((a.nav_dump, a.after_setup), (Some(PathBuf::from("nav.txt")), true));
+        assert_eq!((a.nav_dump, a.after_setup, a.during_install), (Some(PathBuf::from("nav.txt")), true, true));
     }
 
     #[test]
     fn help_is_the_usage_and_an_unknown_word_is_refused() {
         for line in ["--help", "-h", "--play --help", "--page settings -h --window 12"] {
             assert_eq!(parse(line).unwrap(), Args { help: true, ..Args::default() }, "{line}");
+        }
+        for line in ["--version", "-V", "--play -V", "--version --help"] {
+            assert_eq!(parse(line).unwrap(), Args { version: true, ..Args::default() }, "{line}");
         }
         for (line, word) in [
             ("--unknown x", "--unknown"),
@@ -437,6 +538,9 @@ mod tests {
                 ("--click", _) => "close",
                 ("--host", _) => "status",
                 ("--mod", _) => "neon-board",
+                ("--state", _) => "ready",
+                ("--open", _) => "notes",
+                ("--query", _) => "raw",
                 (_, Some(_)) => "x",
                 (_, None) => "",
             };
@@ -450,7 +554,10 @@ mod tests {
             if o.value.is_some() {
                 words.push(sample.to_owned());
             }
-            assert!(Args::parse(&words).is_ok(), "{words:?}: {:?}", Args::parse(&words));
+            match o.name == ssx_core::self_check::OPTION {
+                true => assert!(Args::parse(&words).unwrap_err().contains("stands alone"), "{words:?}"),
+                false => assert!(Args::parse(&words).is_ok(), "{words:?}: {:?}", Args::parse(&words)),
+            }
             let form = match o.value {
                 Some(v) => format!("{} {v}", o.name),
                 None => o.name.to_owned(),
@@ -507,16 +614,20 @@ mod tests {
 
     #[test]
     fn page_window_and_tab() {
-        let a = parse("--page extras --tab about --window 1920x1080 --hover hero").unwrap();
-        assert_eq!((a.page, a.window), (Some(Page::Extras), Some([1920.0, 1080.0])));
+        let a = parse("--page settings --tab about --window 1920x1080 --hover hero").unwrap();
+        assert_eq!((a.page, a.window), (Some(Page::Settings), Some([1920.0, 1080.0])));
         assert_eq!((a.tab.as_deref(), a.hover.as_deref()), (Some("about"), Some("hero")));
         let setup = parse("--setup").unwrap();
-        assert_eq!((setup.start_page(), setup.start_tab()), (Some(Page::Content), Some("data")));
+        assert_eq!((setup.start_page(), setup.start_tab(), setup.opens_setup()), (None, None, true));
         let mods = parse("--setup --page content").unwrap();
-        assert_eq!((mods.start_page(), mods.start_tab()), (Some(Page::Content), None));
+        assert_eq!((mods.start_page(), mods.start_tab(), mods.opens_setup()), (Some(Page::Content), None, false));
         assert_eq!(parse("--extract --page settings --tab audio").unwrap().start_tab(), Some("audio"));
+        for tab in ["about", "data", "Game data", "Storage & backups", "game"] {
+            let args = ["--page", "settings", "--tab", tab].map(str::to_owned);
+            assert_eq!(Args::parse(&args).unwrap().tab.as_deref(), Some(tab));
+        }
         assert_eq!(parse("").unwrap().start_page(), None);
-        assert_eq!(parse("--host start").unwrap().start_page(), Some(Page::Online));
+        assert_eq!(parse("--host start").unwrap().start_page(), Some(Page::Hosting));
         assert_eq!(parse("--page content --tab mount").unwrap().tab.as_deref(), Some("mount"));
         assert_eq!(parse("--page content --tab browse").unwrap().tab.as_deref(), Some("browse"));
         assert_eq!(parse("--page content --tab BROWSE").unwrap().tab.as_deref(), Some("BROWSE"));
@@ -532,8 +643,7 @@ mod tests {
         assert!(parse("--page content --tab dlc --mod neon-board").is_err(), "another tab");
         assert!(parse("--page content --mod Neon_Board").is_err(), "not a package name");
         let refused = parse("--page content --tab mountx").unwrap_err();
-        assert!(refused.contains("mount, browse"), "{refused}");
-        assert_eq!(parse("--page online --tab profile").unwrap().tab.as_deref(), Some("profile"));
+        assert!(refused.contains("installed, browse, dlc, mount"), "{refused}");
         assert_eq!(
             parse("--keys down,backtab,esc,left,right,lb,e,backspace").unwrap().keys,
             [
@@ -563,17 +673,28 @@ mod tests {
             [Click::Maximize, Click::Move, Click::Resize]
         );
         assert!(parse("--click maximize,drag").is_err());
+        assert_eq!(
+            parse("--click 960:250.5,hover:12:0").unwrap().clicks,
+            [Click::At(eframe::egui::pos2(960.0, 250.5)), Click::Hover(eframe::egui::pos2(12.0, 0.0))]
+        );
+        for bad in
+            ["--click 960", "--click 960:", "--click -1:2", "--click hover:NaN:2", "--click 1e9:2", "--click 1:2:3"]
+        {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
         for bad in [
             "--page nowhere",
             "--page",
             "--window 12",
             "--window 0x0",
             "--window axb",
-            "--page settings --tab about",
+            "--page settings --tab files",
             "--page mods",
             "--page host",
-            "--page settings --tab data",
+            "--page settings --tab output",
             "--page extras --tab output",
+            "--page online --tab profile",
+            "--page hosting --tab host",
             "--page play --tab mods",
             "--page settings --tab mount",
         ] {

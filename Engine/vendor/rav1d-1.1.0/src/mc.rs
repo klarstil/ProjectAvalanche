@@ -48,9 +48,8 @@ use crate::include::common::bitdepth::bd_fn;
 #[allow(unused_imports)]
 use crate::include::common::bitdepth::{bpc_fn, BPC};
 
-#[cfg(all(feature = "asm", target_arch = "aarch64"))]
-// Project Avalanche patch T46: `bpc_fn!` is only called from 16-bit code, which a `bitdepth_8` build has none of.
-#[allow(unused_imports)]
+// Project Avalanche patch T46: only with `asm_arm64_dotprod`, as its one use below (the dot-product kernels).
+#[cfg(all(feature = "asm_arm64_dotprod", target_arch = "aarch64"))]
 use crate::include::common::bitdepth::bpc_fn;
 
 #[inline(never)]

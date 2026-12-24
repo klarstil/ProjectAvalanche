@@ -31,16 +31,14 @@ pub(super) fn build(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
-    render_app
-        .add_systems(RenderStartup, init)
-        .add_systems(
-            Core2d,
-            edr_encode
-                .in_set(Core2dSystems::PostProcess)
-                .after(tonemapping)
-                .after(crate::ui::globe::GlobeSystems)
-                .before(crate::ui::UiPassSystems),
-        );
+    render_app.add_systems(RenderStartup, init).add_systems(
+        Core2d,
+        edr_encode
+            .in_set(Core2dSystems::PostProcess)
+            .after(tonemapping)
+            .after(crate::ui::globe::GlobeSystems)
+            .before(crate::ui::UiPassSystems),
+    );
 }
 
 fn init(
@@ -53,10 +51,7 @@ fn init(
         "ssx_edr_encode",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                uniform_buffer::<EdrParams>(false),
-            ),
+            (texture_2d(TextureSampleType::Float { filterable: true }), uniform_buffer::<EdrParams>(false)),
         ),
     );
     let shader = assets.load::<Shader>("embedded://ssx_bevy/render/post/edr_encode.wesl");
@@ -102,11 +97,8 @@ fn edr_encode(
     gpu.uniform.write(&device, &queue, "ssx_edr_encode", &params);
     let post = target.post_process_write();
     let layout = cache.get_bind_group_layout(&gpu.layout);
-    let bind = device.create_bind_group(
-        "ssx_edr_encode",
-        &layout,
-        &BindGroupEntries::sequential((post.source, &gpu.uniform)),
-    );
+    let bind =
+        device.create_bind_group("ssx_edr_encode", &layout, &BindGroupEntries::sequential((post.source, &gpu.uniform)));
     super::render::fullscreen_pass(&mut ctx, "ssx_edr_encode", post.destination, &pipeline, &bind);
 }
 

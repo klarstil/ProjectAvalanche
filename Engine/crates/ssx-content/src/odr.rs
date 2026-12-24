@@ -21,8 +21,8 @@ mod platform {
     use std::time::Duration;
 
     use block2::RcBlock;
-    use objc2::rc::Retained;
     use objc2::AnyThread;
+    use objc2::rc::Retained;
     use objc2_foundation::{NSBundleResourceRequest, NSError, NSSet, NSString};
 
     /// A retained `NSBundleResourceRequest`; dropping it calls `endAccessingResources`.
@@ -88,11 +88,7 @@ mod platform {
 
         /// The pack's resolved resource directory (`NSBundle.resourceURL`).
         pub fn root(&self) -> Option<PathBuf> {
-            self.request
-                .bundle()
-                .resourceURL()
-                .and_then(|url| url.path())
-                .map(|p| PathBuf::from(p.to_string()))
+            self.request.bundle().resourceURL().and_then(|url| url.path()).map(|p| PathBuf::from(p.to_string()))
         }
     }
 
@@ -150,8 +146,7 @@ impl OdrIndex {
             let [name, tags, dir, priority] = cols.as_slice() else {
                 return Err(format!("line {}: expected 4 tab-separated columns, got {}", n + 1, cols.len()));
             };
-            let tags: Vec<String> =
-                tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+            let tags: Vec<String> = tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
             if name.is_empty() || tags.is_empty() || dir.is_empty() {
                 return Err(format!("line {}: a pack needs a name, tags and a directory", n + 1));
             }
@@ -210,12 +205,7 @@ impl OdrSource {
 
     /// Wrap an already-built inner source without an ODR request (used by tests and desktop builds).
     pub fn from_root(name: &str, tags: &[&str], inner: Box<dyn Source>) -> OdrSource {
-        OdrSource {
-            name: name.to_string(),
-            tags: tags.iter().map(|t| t.to_string()).collect(),
-            inner,
-            guard: None,
-        }
+        OdrSource { name: name.to_string(), tags: tags.iter().map(|t| t.to_string()).collect(), inner, guard: None }
     }
 
     /// The ODR tags this source requested.
@@ -282,10 +272,7 @@ impl Source for OdrSource {
         self.inner.rider_entry(id)
     }
 
-    fn rider_model_cost(
-        &self,
-        id: &ContentId,
-    ) -> Option<Result<Option<(String, crate::model::ModelCost)>, LoadError>> {
+    fn rider_model_cost(&self, id: &ContentId) -> Option<Result<Option<(String, crate::model::ModelCost)>, LoadError>> {
         self.inner.rider_model_cost(id)
     }
 
@@ -374,9 +361,10 @@ mod tests {
     #[cfg(not(target_os = "tvos"))]
     #[test]
     fn requesting_a_pack_off_tvos_is_an_error() {
-        let err = OdrSource::request("odr:fe", &["fe-pack"], |_| Ok(Box::new(MemorySource::new("inner")) as Box<dyn Source>))
-            .err()
-            .expect("desktop has no ODR");
+        let err =
+            OdrSource::request("odr:fe", &["fe-pack"], |_| Ok(Box::new(MemorySource::new("inner")) as Box<dyn Source>))
+                .err()
+                .expect("desktop has no ODR");
         assert!(err.contains("tvOS"), "{err}");
     }
 }

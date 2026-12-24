@@ -111,6 +111,7 @@ pub(super) fn write_job(job: Job, asides: &Asides) {
         ssx_formats::save::split(&job.bytes).with_context(|| {
             format!("the profile file ({} bytes) would not read back; not written", job.bytes.len())
         })?;
+        not_newer(&job.path)?;
         if asides.damaged.load(Ordering::Acquire) {
             keep_damaged_aside(&job.path, &asides.state_unread)?;
             asides.damaged.store(false, Ordering::Release);
@@ -161,6 +162,10 @@ pub(super) fn write_job(job: Job, asides: &Asides) {
     }
 }
 
+fn not_newer(save: &Path) -> Result<()> {
+    ssx_assets::profiles::newer::check(save).map_err(anyhow::Error::from)
+}
+
 pub(super) fn write_state_job(job: StateJob, asides: &Asides) {
     let started = Instant::now();
     if asides.damaged.load(Ordering::Acquire) {
@@ -172,6 +177,7 @@ pub(super) fn write_state_job(job: StateJob, asides: &Asides) {
         return;
     }
     let r = (|| -> Result<()> {
+        not_newer(&job.path)?;
         if let Some(dir) = job.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             ssx_files::create_dir_all(dir)?;
         }

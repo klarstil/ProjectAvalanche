@@ -1,4 +1,7 @@
+#[cfg(test)]
+mod edge_tests;
 mod pipelines;
+mod samples;
 
 use std::collections::HashMap;
 
@@ -15,13 +18,13 @@ use bevy::render::view::ViewTarget;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 
-use super::{DRAW_FLOATS, GRADIENT_ROWS, UiBlend, UiCamera, UiFrame, UiOp, UiTexture, UiViewImages};
+use super::{DRAW_FLOATS, GRADIENT_ROWS, UiBlend, UiCamera, UiEdges, UiFrame, UiOp, UiTexture, UiViewImages};
 use crate::render::bind_cache::BindGroupCache;
 use crate::render::buffers::QueuedUniform;
 use crate::render::edr::{EdrConfig, EdrParams};
 use pipelines::{UiPipelines, composite_pipeline, init_pipelines, result_out_pipeline};
+pub use samples::offered;
 
-const SAMPLES: u32 = 1;
 const UI_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 const HDR_UI_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const STENCIL_FORMAT: TextureFormat = TextureFormat::Depth24PlusStencil8;
@@ -46,11 +49,13 @@ pub(crate) fn added_shaders() -> [Shader; 2] {
 pub(super) fn build(app: &mut App) {
     let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
     let [fill, post] = added_shaders().map(|s| shaders.add(s));
+    let edges = *app.world_mut().get_resource_or_init::<UiEdges>();
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
     render_app
         .insert_resource(UiShaders { fill, post })
+        .insert_resource(edges)
         .init_resource::<UiGpu>()
         .add_systems(RenderStartup, init_pipelines)
         .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
@@ -67,9 +72,37 @@ pub(super) fn build(app: &mut App) {
 
 struct Targets {
     pub(super) size: UVec2,
-    pub(super) format: TextureFormat,
+    format: TextureFormat,
+    samples: u32,
     color: TextureView,
+    resolved: Option<TextureView>,
     stencil: TextureView,
+}
+
+impl Targets {
+    fn new(device: &RenderDevice, size: UVec2, samples: u32, format: TextureFormat) -> Self {
+        let attach = TextureUsages::RENDER_ATTACHMENT;
+        let read = attach | TextureUsages::TEXTURE_BINDING;
+        let view = |label, format, samples, usage| {
+            let texture = device.create_texture(&texture_2d_desc(label, size, format, samples, usage));
+            texture.create_view(&TextureViewDescriptor::default())
+        };
+        let many = samples > 1;
+        Targets {
+            size,
+            format,
+            samples,
+            color: view("ssx_ui_target", format, samples, if many { attach } else { read }),
+            resolved: many.then(|| view("ssx_ui_resolved", format, 1, read)),
+            // Attachment-only and discarded at the end of the pass: transient storage maps to `MTLStorageMode.memoryless`
+            // on Apple GPUs (wgpu-hal Metal), so the 4K/1080p stencil never touches unified RAM.
+            stencil: view("ssx_ui_stencil", STENCIL_FORMAT, samples, attach | TextureUsages::TRANSIENT_ATTACHMENT),
+        }
+    }
+
+    fn finished(&self) -> &TextureView {
+        self.resolved.as_ref().unwrap_or(&self.color)
+    }
 }
 
 #[derive(Resource, Default)]
@@ -224,7 +257,7 @@ fn prepare(
     cache: Res<PipelineCache>,
     pipelines: Option<ResMut<UiPipelines>>,
     mut gpu: ResMut<UiGpu>,
-    (hook, time, edr): (Option<Res<super::UiHookDrawn>>, Res<Time>, Option<Res<EdrConfig>>),
+    (hook, edges, time, edr): (Option<Res<super::UiHookDrawn>>, Res<UiEdges>, Res<Time>, Option<Res<EdrConfig>>),
 ) {
     let (Some(frame), Some(mut p)) = (frame, pipelines) else { return };
     let hdr = crate::render::edr::hdr_ui_enabled();
@@ -235,19 +268,20 @@ fn prepare(
         gpu.edr.write(&device, &queue, "ssx_ui_edr", &params);
     }
     let variant = crate::render::hooks::runtime::own_variant(hook.as_ref().and_then(|h| h.0.as_ref()), HOOK_ENTRY, &[]);
-    p.follow_hook(&cache, variant);
+    p.follow(&cache, edges.0, variant);
+    let samples = p.samples();
     for view in &views {
         let format = view.main_texture_format();
         if !p.result_out.contains_key(&format) {
-            let id = result_out_pipeline(&cache, &p.full_layout, &p.post_shader, format);
+            let id = result_out_pipeline(&cache, &p.shared.full_layout, &p.shared.post_shader, format);
             p.result_out.insert(format, id);
         }
         if hdr && !p.composite.contains_key(&format) {
-            let id = composite_pipeline(&cache, &p.composite_layout, &p.post_shader, format);
+            let id = composite_pipeline(&cache, &p.shared.composite_layout, &p.shared.post_shader, format);
             p.composite.insert(format, id);
         }
     }
-    let paint_layout = cache.get_bind_group_layout(&p.paint_layout);
+    let paint_layout = cache.get_bind_group_layout(&p.shared.paint_layout);
     let paint_group = |view: &TextureView, sampler: &Sampler| {
         device.create_bind_group("ssx_ui_paint", &paint_layout, &BindGroupEntries::sequential((view, sampler)))
     };
@@ -305,8 +339,8 @@ fn prepare(
         gpu.gradient_rows[..texels.len()].copy_from_slice(texels);
     }
     gpu.regions = stage(&mut gpu.staged, &frame);
-    write_frame(&device, &queue, &cache.get_bind_group_layout(&p.fill_layout), gpu);
-    if p.hooked.is_some()
+    write_frame(&device, &queue, &cache.get_bind_group_layout(&p.shared.fill_layout), gpu);
+    if p.set(samples).is_some_and(|s| s.hooked.is_some())
         && let Some(clock) = &gpu.clock
     {
         let words = [time.elapsed_secs_wrapped(), 0.0, 0.0, 0.0];
@@ -315,29 +349,8 @@ fn prepare(
     }
     let size = frame.viewport;
     let format = if hdr { HDR_UI_FORMAT } else { UI_FORMAT };
-    if size.x > 0 && gpu.targets.as_ref().is_none_or(|t| t.size != size || t.format != format) {
-        let attach = TextureUsages::RENDER_ATTACHMENT;
-        let view = |d: TextureDescriptor| device.create_texture(&d).create_view(&TextureViewDescriptor::default());
-        gpu.targets = Some(Targets {
-            size,
-            format,
-            color: view(texture_2d_desc(
-                "ssx_ui_target",
-                size,
-                format,
-                SAMPLES,
-                attach | TextureUsages::TEXTURE_BINDING,
-            )),
-            // Attachment-only and discarded at the end of the pass: transient storage maps to `MTLStorageMode.memoryless`
-            // on Apple GPUs (wgpu-hal Metal), so the 4K/1080p stencil never touches unified RAM.
-            stencil: view(texture_2d_desc(
-                "ssx_ui_stencil",
-                size,
-                STENCIL_FORMAT,
-                SAMPLES,
-                attach | TextureUsages::TRANSIENT_ATTACHMENT,
-            )),
-        });
+    if size.x > 0 && gpu.targets.as_ref().is_none_or(|t| t.size != size || t.samples != samples || t.format != format) {
+        gpu.targets = Some(Targets::new(&device, size, samples, format));
     }
     if let Some(a) = &frame.glyphs
         && gpu.glyphs.as_ref().is_none_or(|g| g.0 != a.generation)
@@ -510,11 +523,7 @@ fn replay<'a>(
 #[allow(clippy::too_many_arguments)]
 fn ui_pass(
     view: ViewQuery<
-        (
-            &ViewTarget,
-            Has<crate::render::post::GamePostCamera>,
-            Has<crate::render::framegen::MetalFxUiCamera>,
-        ),
+        (&ViewTarget, Has<crate::render::post::GamePostCamera>, Has<crate::render::framegen::MetalFxUiCamera>),
         With<UiCamera>,
     >,
     frame: Option<Res<UiFrame>>,
@@ -540,17 +549,16 @@ fn ui_pass(
     if level_metalfx != *level_log {
         *level_log = level_metalfx;
         if level_metalfx {
-            info!("framegen: HDR UI pass drawing into the isolated UI texture only (scene composite deferred to MetalFX present)");
+            info!(
+                "framegen: HDR UI pass drawing into the isolated UI texture only (scene composite deferred to MetalFX present)"
+            );
         } else if hdr {
             info!("framegen: HDR UI pass composites into the scene again");
         }
     }
+    let Some(set) = p.set(t.samples) else { return };
     let skip_scene_composite = hdr && (composited.as_ref().is_some_and(|c| !c.0) || level_metalfx);
-    let legacy_out = if hdr {
-        None
-    } else {
-        p.result_out.get(&target.main_texture_format()).and_then(|id| get(*id))
-    };
+    let legacy_out = if hdr { None } else { p.result_out.get(&target.main_texture_format()).and_then(|id| get(*id)) };
     if !hdr && legacy_out.is_none() {
         return;
     }
@@ -562,29 +570,29 @@ fn ui_pass(
     if hdr && !skip_scene_composite && composite.is_none() {
         return;
     }
-    let scene_in = if hdr { None } else { get(p.scene_in) };
+    let scene_in = if hdr { None } else { get(set.scene_in) };
     if !hdr && scene_in.is_none() {
         return;
     }
     let (Some(mask_incr), Some(mask_decr)) = (
-        get(if hdr { p.hdr_mask_incr } else { p.mask_incr }),
-        get(if hdr { p.hdr_mask_decr } else { p.mask_decr }),
+        get(if hdr { set.hdr_mask_incr } else { set.mask_incr }),
+        get(if hdr { set.hdr_mask_decr } else { set.mask_decr }),
     ) else {
         return;
     };
-    let base_content = if hdr { &p.hdr_content } else { &p.content };
+    let base_content = if hdr { &set.hdr_content } else { &set.content };
     let content: HashMap<UiBlend, RenderPipeline> =
         base_content.iter().filter_map(|(b, id)| Some((*b, get(*id)?))).collect();
     if content.len() != base_content.len() {
         return;
     }
-    let hooked: Option<HashMap<UiBlend, RenderPipeline>> = p.hooked.as_ref().and_then(|h| {
+    let hooked: Option<HashMap<UiBlend, RenderPipeline>> = set.hooked.as_ref().and_then(|h| {
         let source = if hdr { &h.hdr_pipelines } else { &h.pipelines };
         source.iter().map(|(b, id)| Some((*b, get(*id)?))).collect::<Option<HashMap<_, _>>>()
     });
     let content = hooked.unwrap_or(content);
     let device = ctx.render_device().clone();
-    let full_layout = cache.get_bind_group_layout(&p.full_layout);
+    let full_layout = cache.get_bind_group_layout(&p.shared.full_layout);
     let post = target.post_process_write();
     // PORT(choice): the scene's and the result's bind groups are kept across frames and made again only when what
     // they bind changes (`BindGroupCache`: the view's two main textures in turn, the UI target, its sampler), instead
@@ -651,13 +659,14 @@ fn ui_pass(
         }
     }
     {
+        let store = if t.resolved.is_some() { StoreOp::Discard } else { StoreOp::Store };
         let mut rp = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("ssx_ui"),
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: &t.color,
                 depth_slice: None,
-                resolve_target: None,
-                ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+                resolve_target: t.resolved.as_deref(),
+                ops: Operations { load: LoadOp::Load, store },
             })],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &t.stencil,
@@ -685,12 +694,12 @@ fn ui_pass(
     }
     if hdr {
         let Some(composite) = composite.as_ref() else { return };
-        let comp_layout = cache.get_bind_group_layout(&p.composite_layout);
+        let comp_layout = cache.get_bind_group_layout(&p.shared.composite_layout);
         let g = binds.get(
             &device,
             "ssx_ui_composite",
             &comp_layout,
-            &BindGroupEntries::sequential((post.source, &p.linear, &t.color, &gpu.edr)),
+            &BindGroupEntries::sequential((post.source, &p.linear, t.finished(), &gpu.edr)),
         );
         fullscreen(
             ctx.command_encoder(),
@@ -701,7 +710,8 @@ fn ui_pass(
         );
     } else {
         let Some(out) = legacy_out.as_ref() else { return };
-        let g = binds.get(&device, "ssx_ui_result", &full_layout, &BindGroupEntries::sequential((&t.color, &p.linear)));
+        let g =
+            binds.get(&device, "ssx_ui_result", &full_layout, &BindGroupEntries::sequential((t.finished(), &p.linear)));
         fullscreen(
             ctx.command_encoder(),
             "ssx_ui_result_out",

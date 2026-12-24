@@ -315,10 +315,7 @@ fn bundle_prefix(bundle_id: &str) -> String {
 
 /// Whether to put `MetalHudEnabled` into the built Info.plist (`SSX_METAL_HUD=1`).
 fn metal_hud_requested() -> bool {
-    matches!(
-        std::env::var("SSX_METAL_HUD").ok().as_deref().map(str::trim),
-        Some("1" | "on" | "true" | "yes")
-    )
+    matches!(std::env::var("SSX_METAL_HUD").ok().as_deref().map(str::trim), Some("1" | "on" | "true" | "yes"))
 }
 
 /// The Info.plist boolean the app shell reads: `<true/>` or `<false/>`.
@@ -439,7 +436,10 @@ mod tests {
             ("BUILD", "1"),
         ];
         let out = crate::template::render(&text, &values).unwrap();
-        assert!(!out.contains("path: \"/tmp/stage/GameData\""), "a dev build leaves GameData out of the bundle:\n{out}");
+        assert!(
+            !out.contains("path: \"/tmp/stage/GameData\""),
+            "a dev build leaves GameData out of the bundle:\n{out}"
+        );
         assert!(!out.contains("name: GameData"), "{out}");
         assert!(out.contains("\"/tmp/stage/devdata.json\""), "{out}");
         assert!(out.contains("name: devdata.json"), "{out}");
@@ -496,13 +496,9 @@ mod tests {
         };
         step.write_project(Path::new("/tmp/libavalanche_game.a")).unwrap();
         let dev_project = fs::read_to_string(stage.join("xcode/project.yml")).unwrap();
-        assert!(
-            !dev_project.contains("name: GameData"),
-            "dev mode leaves GameData out:\n{dev_project}"
-        );
+        assert!(!dev_project.contains("name: GameData"), "dev mode leaves GameData out:\n{dev_project}");
         assert!(dev_project.contains("devdata.json"), "{dev_project}");
-        let config: serde_json::Value =
-            serde_json::from_slice(&fs::read(stage.join("devdata.json")).unwrap()).unwrap();
+        let config: serde_json::Value = serde_json::from_slice(&fs::read(stage.join("devdata.json")).unwrap()).unwrap();
         assert_eq!(config["url"], "http://mac.local:8000");
 
         step.dev_data = None;

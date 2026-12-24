@@ -3,11 +3,13 @@ use std::time::Duration;
 
 use bevy::input::gamepad::Gamepad;
 use bevy::prelude::*;
+use ssx_assets::port_options::ButtonIcons;
 use ssx_script::host::book::SettingsBook;
 use ssx_script::host::book::actions::{Bound, PackageActions, Slot};
 use ssx_script::host::game::{ActionEvent, GameFrame, MAX_ACTION_EVENTS};
 use ssx_ui::game::GameUi;
 use ssx_ui::game::fe::ava::mods::controls::{Binding, Named};
+use ssx_ui::game::loc::Localization;
 
 use super::hotkeys::CAPTURE_FOR;
 use super::keys::{Input, Reading, reading};
@@ -89,17 +91,27 @@ fn by_input(
 
 pub(super) type Pages = Vec<(String, String, Vec<ssx_content::manifest::Action>)>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NamedFrom {
+    serial: u64,
+    menu_keys: BTreeMap<String, Input>,
+    classic: bool,
+    session: bool,
+    icons: ButtonIcons,
+}
+
 #[derive(Default)]
 pub(super) struct Actions {
     serial: Option<u64>,
     packages: Vec<PackageActions>,
     resolved: BTreeMap<String, Vec<Resolved>>,
     inputs: BTreeMap<&'static str, Vec<(String, String)>>,
-    named: Option<(u64, BTreeMap<String, Input>, bool, bool)>,
+    named: Option<NamedFrom>,
     capture: Option<((String, String), Duration, bool)>,
     heard: Heard,
     active: BTreeSet<&'static str>,
     held: BTreeMap<(String, String), u32>,
+    released: u32,
     events: VecDeque<ActionEvent>,
     dropped: u64,
 }
@@ -107,15 +119,17 @@ pub(super) struct Actions {
 // PORT(choice): a package's actions are read while the ride reads its controls — a level's ride up and not held (the
 // shell's hold, the pause, a session's held pads or chat), the HUD the screen with no system UI over it, no text field
 // focused — and (round modmenukeys1) while the game's screens are up with no way out, exactly when a package may hold
-// the menu keys (`MenuCapture::open`: no ride reading its input, pause menu, Mods screens, popup, tutorial hint, text
-// field, system UI or movie); beside the game's own reading (an action never takes a press from the ride or the screens), and an input
-// held through the gate's opening or a change between the two counts from its next press, as the pause menu's lock on
-// A. The console had no packages.
+// the menu keys (`MenuCapture::open`: no Mods screens, popup, tutorial hint, chat, text field, system UI or movie);
+// beside the game's own reading (an action never takes a press from the ride or the screens; a ride whose keys a
+// package holds goes on counting as the ride, so an action held down to open a menu has its release when it is let go),
+// and an input held through the gate's opening or a change between the two counts from its next press, as the pause
+// menu's lock on A. The console had no packages.
 pub(super) struct Gate {
     pub riding: bool,
     pub hud: bool,
     pub typing: bool,
     pub menus: bool,
+    pub released: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,15 +154,21 @@ impl Gate {
     }
 }
 
-fn engages(heard: Heard, input: Input) -> bool {
-    heard == Heard::Menus && input != Input::Pad(GamepadButton::Start)
+fn engages(input: Input) -> bool {
+    input != Input::Pad(GamepadButton::Start)
 }
 
 impl Actions {
-    pub(super) fn refresh(&mut self, book: &SettingsBook, menu_keys: &BTreeMap<String, Input>) -> bool {
+    pub(super) fn refresh(
+        &mut self,
+        book: &SettingsBook,
+        menu_keys: &BTreeMap<String, Input>,
+        loc: &mut Localization,
+    ) -> bool {
         let serial = book.actions_serial();
-        let keys_changed = self.named.as_ref().is_some_and(|n| n.1 != *menu_keys);
-        if self.serial == Some(serial) && !keys_changed {
+        let keys_changed = self.named.as_ref().is_some_and(|n| n.menu_keys != *menu_keys);
+        let icons_changed = self.named.as_ref().is_some_and(|n| n.icons != loc.button_icons());
+        if self.serial == Some(serial) && !keys_changed && !icons_changed {
             return false;
         }
         self.serial = Some(serial);
@@ -157,7 +177,7 @@ impl Actions {
         let resolved = resolve(&packages, menu_keys);
         for p in &packages {
             let Some(v) = resolved.get(&p.package) else { continue };
-            let named = |i: Option<Input>| i.and_then(|i| Some((i.id()?.to_string(), i.name()?.to_string())));
+            let mut named = |i: Option<Input>| i.and_then(|i| Some((i.id()?.to_string(), i.name(loc)?)));
             let bound = v.iter().map(|r| Bound { key: named(r.key), pad: named(r.pad) }).collect();
             if let Err(e) = book.set_bound(&p.package, bound) {
                 warn!("mods: [{}] its actions' bindings not told: {e}", p.package);
@@ -182,7 +202,13 @@ impl Actions {
         classic: bool,
         session: bool,
     ) -> Option<BTreeMap<&'static str, Vec<String>>> {
-        let at = (self.serial.unwrap_or_default(), menu_keys.clone(), classic, session);
+        let at = NamedFrom {
+            serial: self.serial.unwrap_or_default(),
+            menu_keys: menu_keys.clone(),
+            classic,
+            session,
+            icons: ui.loc.button_icons(),
+        };
         if self.named.as_ref() == Some(&at) {
             return None;
         }
@@ -196,7 +222,8 @@ impl Actions {
                 let pad = r.pad.map(|b| self.pad_named(ui, b, &me, menu_keys, classic, session));
                 let suggestion = r.held.as_ref().map(|(k, h)| {
                     let what = self.holder_text(ui, h);
-                    ui.loc.format("TXT_AVA_MODS_CONTROLS_SUGGESTED", &[k.name().unwrap_or("?"), &what])
+                    let name = k.name(&mut ui.loc).unwrap_or_else(|| "?".to_string());
+                    ui.loc.format("TXT_AVA_MODS_CONTROLS_SUGGESTED", &[&name, &what])
                 });
                 let pad_icon = r.pad.and_then(Input::glyph);
                 rows.insert(me, Binding { key, pad, pad_icon, suggestion });
@@ -265,7 +292,7 @@ impl Actions {
             also.push(ui.loc.text("TXT_AVA_MODS_CONTROLS_MENUS"));
         }
         also.extend(self.others(ui, key, me, menu_keys));
-        Named { name: key.name().unwrap_or("?").to_string(), clash: !also.is_empty(), also }
+        Named { name: key.name(&mut ui.loc).unwrap_or_else(|| "?".to_string()), clash: !also.is_empty(), also }
     }
 
     fn pad_named(
@@ -297,7 +324,7 @@ impl Actions {
         let others = self.others(ui, button, me, menu_keys);
         let clash = button.ride_role(classic).is_some() || (quick_chat && session) || !others.is_empty();
         also.extend(others);
-        Named { name: button.name().unwrap_or("?").to_string(), also, clash }
+        Named { name: button.name(&mut ui.loc).unwrap_or_else(|| "?".to_string()), also, clash }
     }
 
     pub(super) fn read(
@@ -329,8 +356,9 @@ impl Actions {
             }
             Reading::Take(i) => {
                 let (id, pad) = (i.id().unwrap_or_default(), matches!(i, Input::Pad(_)));
+                let name = i.name(&mut ui.loc).unwrap_or_else(|| id.to_string());
                 match book.set_slot(package, action, pad, Slot::Bound(id.to_string())) {
-                    Ok(()) => info!("mods: [{package}] its action {action} is bound to {}", i.name().unwrap_or(id)),
+                    Ok(()) => info!("mods: [{package}] its action {action} is bound to {name}"),
                     Err(e) => warn!("mods: [{package}] its action {action} is not bound: {e}"),
                 }
             }
@@ -341,7 +369,7 @@ impl Actions {
 
     fn release_all(&mut self) {
         for ((package, action), _) in std::mem::take(&mut self.held) {
-            self.push(ActionEvent { package, action, down: false, engages: false });
+            self.push(ActionEvent { package, action, down: false, engages: false, released: self.released });
         }
         self.active.clear();
     }
@@ -359,6 +387,7 @@ impl Actions {
 
     pub(super) fn frame(&mut self, gate: &Gate, keys: &ButtonInput<KeyCode>, pads: &[&Gamepad]) {
         let heard = gate.heard();
+        self.released = gate.released;
         if heard != self.heard {
             self.release_all();
             self.heard = heard;
@@ -381,7 +410,8 @@ impl Actions {
                 let n = self.held.entry(a.clone()).or_default();
                 *n += 1;
                 if *n == 1 {
-                    self.push(ActionEvent { package: a.0, action: a.1, down: true, engages: engages(heard, i) });
+                    let (package, action, released) = (a.0, a.1, self.released);
+                    self.push(ActionEvent { package, action, down: true, engages: engages(i), released });
                 }
             }
         }
@@ -398,7 +428,8 @@ impl Actions {
                 *n = n.saturating_sub(1);
                 if *n == 0 {
                     self.held.remove(&a);
-                    self.push(ActionEvent { package: a.0, action: a.1, down: false, engages: false });
+                    let (package, action, released) = (a.0, a.1, self.released);
+                    self.push(ActionEvent { package, action, down: false, engages: false, released });
                 }
             }
         }

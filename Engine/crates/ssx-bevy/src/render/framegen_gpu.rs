@@ -18,9 +18,9 @@ use std::time::Instant;
 
 use bevy::app::SubApp;
 use bevy::core_pipeline::tonemapping::tonemapping;
-use bevy::ecs::system::SystemParam;
 use bevy::core_pipeline::upscaling::upscaling;
 use bevy::core_pipeline::{Core2d, Core2dSystems};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
 use bevy::render::render_resource::*;
@@ -32,9 +32,7 @@ use bevy::shader::Shader;
 use crate::render::bind_cache::BindGroupCache;
 use crate::render::buffers::QueuedUniform;
 use crate::render::edr::EdrConfig;
-use crate::render::framegen::{
-    FrameGenSupportState, MetalFxPresentCamera, MetalFxPresentParams, MetalFxSizes,
-};
+use crate::render::framegen::{FrameGenSupportState, MetalFxPresentCamera, MetalFxPresentParams, MetalFxSizes};
 use crate::render::post::UpscaleMode;
 use crate::render::swap_chain::NextFrameImages;
 use crate::ui::fade::ScreenFade;
@@ -53,16 +51,10 @@ fn trace_enabled() -> bool {
 }
 
 fn profile_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("SSX_FRAMEGEN_TSV")
-        .filter(|v| !v.is_empty())
-        .map(|p| {
-            let path = std::path::PathBuf::from(p);
-            if path.is_absolute() {
-                path
-            } else {
-                ssx_assets::setup::app_dir().join(path)
-            }
-        })
+    std::env::var_os("SSX_FRAMEGEN_TSV").filter(|v| !v.is_empty()).map(|p| {
+        let path = std::path::PathBuf::from(p);
+        if path.is_absolute() { path } else { ssx_assets::setup::app_dir().join(path) }
+    })
 }
 
 /// The per-frame profiling story written when `SSX_FRAMEGEN_TSV=<path>` is set. The render path records the encode
@@ -382,26 +374,12 @@ pub(crate) fn build(render: &mut SubApp) {
     if crate::render::swap_chain::installed(render) {
         render.add_systems(NextFrameImages, encode);
     } else {
-        render.add_systems(
-            Render,
-            encode.in_set(RenderSystems::Render).after(bevy::render::renderer::render_system),
-        );
+        render.add_systems(Render, encode.in_set(RenderSystems::Render).after(bevy::render::renderer::render_system));
     }
-    render.add_systems(
-        Core2d,
-        present
-            .in_set(Core2dSystems::PostProcess)
-            .after(tonemapping)
-            .before(upscaling),
-    );
+    render.add_systems(Core2d, present.in_set(Core2dSystems::PostProcess).after(tonemapping).before(upscaling));
 }
 
-fn init(
-    mut commands: Commands,
-    device: Res<RenderDevice>,
-    assets: Res<AssetServer>,
-    cache: Res<PipelineCache>,
-) {
+fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>, cache: Res<PipelineCache>) {
     let float = TextureSampleType::Float { filterable: true };
     let layout = BindGroupLayoutDescriptor::new(
         "ssx_metalfx_present",
@@ -658,11 +636,7 @@ fn frame_gpu_stats() -> (u64, u64, u64) {
     let (mut count, mut sum_ns, mut max_ns) = (0u64, 0u64, 0u64);
     // SAFETY: the out pointers are valid stack references; the bridge drains its lock-free raw-frame GPU gauge.
     unsafe {
-        crate::render::framegen::ffi::avalanche_framegen_frame_take_gpu_stats(
-            &mut count,
-            &mut sum_ns,
-            &mut max_ns,
-        );
+        crate::render::framegen::ffi::avalanche_framegen_frame_take_gpu_stats(&mut count, &mut sum_ns, &mut max_ns);
     }
     (count, sum_ns, max_ns)
 }
@@ -815,10 +789,7 @@ fn prepare(
         // SAFETY: Metal is the active backend on tvOS.
         #[cfg(target_os = "tvos")]
         unsafe {
-            device
-                .wgpu_device()
-                .as_hal::<wgpu::hal::api::Metal>()
-                .map_or(core::ptr::null_mut(), |d| d.raw_device_ptr())
+            device.wgpu_device().as_hal::<wgpu::hal::api::Metal>().map_or(core::ptr::null_mut(), |d| d.raw_device_ptr())
         }
         #[cfg(not(target_os = "tvos"))]
         core::ptr::null_mut()
@@ -1054,8 +1025,7 @@ fn encode(
     gpu.frames += 1;
     let log_now = reset || gpu.frames <= 3 || gpu.frames.is_multiple_of(300);
     let profiling = prof.is_some();
-    let (scaler_cmds, scaler_sum_ns, scaler_max_ns) =
-        if log_now || profiling { scaler_gpu_stats() } else { (0, 0, 0) };
+    let (scaler_cmds, scaler_sum_ns, scaler_max_ns) = if log_now || profiling { scaler_gpu_stats() } else { (0, 0, 0) };
     let scaler_avg_ms = if scaler_cmds > 0 { scaler_sum_ns as f64 / scaler_cmds as f64 * 1e-6 } else { 0.0 };
     let scaler_max_ms = scaler_max_ns as f64 * 1e-6;
     if let Some(p) = prof.as_deref_mut() {
@@ -1104,9 +1074,7 @@ fn encode(
     // Bevy's motion vectors are `(current - previous)` in UV space (y down); MetalFX wants the offset to the
     // previous pixel in input pixels, so the sign flips and the UV delta scales by the input size.
     let scale = Vec2::new(-(job.input_size.x as f32), -(job.input_size.y as f32));
-    scaler_submit(
-        queue_ptr, gpu.scaler, color_ptr, depth_ptr, motion_ptr, output_ptr, job.jitter, reset, scale,
-    );
+    scaler_submit(queue_ptr, gpu.scaler, color_ptr, depth_ptr, motion_ptr, output_ptr, job.jitter, reset, scale);
     gpu.prev = Some(job.view);
     gpu.keep = vec![color, depth, motion];
     gpu.ready = true;
@@ -1164,12 +1132,9 @@ fn encode_interpolated(
     let color_ptr = raw_texture(&color);
     let depth_ptr = raw_texture(&depth);
     let motion_ptr = raw_texture(&motion);
-    let real_slot_ptr =
-        gpu.real_out[slot].as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
-    let real_prev_ptr =
-        gpu.real_out[prev_slot].as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
-    let interp_ptr =
-        gpu.interp_out[slot].as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
+    let real_slot_ptr = gpu.real_out[slot].as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
+    let real_prev_ptr = gpu.real_out[prev_slot].as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
+    let interp_ptr = gpu.interp_out[slot].as_ref().map_or(core::ptr::null_mut(), |o| raw_texture(&o.texture));
     if color_ptr.is_null()
         || depth_ptr.is_null()
         || motion_ptr.is_null()
@@ -1219,8 +1184,7 @@ fn encode_interpolated(
     gpu.frames += 1;
     let log_now = log_reset || gpu.frames <= 3 || gpu.frames.is_multiple_of(300);
     let profiling = profile.is_some();
-    let (raw_cmds, raw_sum_ns, raw_max_ns) =
-        if log_now || profiling { frame_gpu_stats() } else { (0, 0, 0) };
+    let (raw_cmds, raw_sum_ns, raw_max_ns) = if log_now || profiling { frame_gpu_stats() } else { (0, 0, 0) };
     let raw_avg_ms = if raw_cmds > 0 { raw_sum_ns as f64 / raw_cmds as f64 * 1e-6 } else { 0.0 };
     let raw_max_ms = raw_max_ns as f64 * 1e-6;
     if let Some(p) = profile.as_deref_mut() {
@@ -1373,11 +1337,9 @@ fn present(
             FiKind::Interp => gpu.interp_out[chosen.slot].as_ref(),
         };
         match target {
-            Some(output) => (
-                &output.view,
-                output.size,
-                if chosen.kind == FiKind::Real { "real" } else { "interpolated" },
-            ),
+            Some(output) => {
+                (&output.view, output.size, if chosen.kind == FiKind::Real { "real" } else { "interpolated" })
+            }
             None => return,
         }
     } else {
@@ -1504,9 +1466,7 @@ fn present(
     pass.draw(0..3, 0..1);
     if let Some(p) = report.profile.as_deref_mut() {
         let now = Instant::now();
-        let interval = p
-            .last_present
-            .map_or(0.0, |last| now.duration_since(last).as_secs_f32() * 1000.0);
+        let interval = p.last_present.map_or(0.0, |last| now.duration_since(last).as_secs_f32() * 1000.0);
         p.last_present = Some(now);
         p.frame += 1;
         p.present_ms = started.elapsed().as_secs_f32() * 1000.0;

@@ -84,6 +84,16 @@ pub const FILES: &[(&str, &str)] = port_files![
     "viewmodels/avamodmenu.vm",
     "viewmodels/avamodmenupause.vm",
     "viewmodels/datadefinitions/avamodmenu.dd",
+    // PORT(choice): the HUD layout screen (hudlayout1, from PR #166; issue 154) is a view of the port's own over the
+    // ride's HUD in the pause (`ava_hudlayout_pause`, the screen layer; its state `AvaHudLayoutPause` shows the HUD
+    // with the views of the disc's `HUD` state and the parts' examples): no frame, a 600 × 200 window beside the part
+    // being edited, the button guide at the bottom (the pad's glyphs, or the keyboard's and the pointer's keys); its
+    // grid and the parts' boxes are drawn by the host (`fe::ava::hud_layout`). The console's HUD has fixed places and no
+    // setting.
+    "views/ava_hudlayout.json",
+    "viewmodels/avahudlayout.vm",
+    "viewmodels/avahudlayoutpause.vm",
+    "viewmodels/datadefinitions/avahudlayout.dd",
     // PORT(choice): the pause menu's Mods item is the action of a provider the port adds to the disc's `pausemenu`
     // view model (`avamodspause`, `viewmodels/extensions.json`); the console's pause menu has no such item.
     "viewmodels/datadefinitions/avamodspause.dd",
@@ -120,6 +130,9 @@ pub const FILES: &[(&str, &str)] = port_files![
     "popups/ava_maps_message.pop",
     "popups/ava_level_lost.pop",
     "popups/ava_settings_broken.pop",
+    "popups/ava_settings_newer.pop",
+    "popups/ava_hud_settings_broken.pop",
+    "popups/ava_hud_settings_newer.pop",
     "strings/eng_us.json",
     "credits.json",
     "third_party.json",
@@ -150,6 +163,7 @@ pub const NET_FILES: &[(&str, &str)] = port_files![
     "popups/ava_options_message.pop",
     "popups/ava_name_refused.pop",
     "popups/ava_name_settings_broken.pop",
+    "popups/ava_name_settings_newer.pop",
     // PORT(choice): the Players screen's list is laid out in the track listing's frame (a header band at (90, 219),
     // the rows' panel at (92, 257), 826 wide, 8 rows of 34 px as the listing's over its 4 stripes, DIN Engschrift 20;
     // the disc's scroll bar at (923, 258), its track 8 px right of the panel's edge, 275 = 8 · 34 + 3 long as the
@@ -348,6 +362,7 @@ impl crate::game::GameUi {
             port.layouts.push(Layout::parse(&path, &read_text(files, &path)?).map_err(anyhow::Error::msg)?);
         }
         fe.ava.hub.on = true;
+        fe.ava.intro.on = true;
         self.port = Some(port);
         Ok(())
     }
@@ -708,6 +723,63 @@ mod tests {
         assert!(loc.add_port_string("TXT_AVA_X", "x").is_err());
     }
 
+    fn xbox_button(text: &str) -> Option<String> {
+        let mut words: Vec<(&str, usize)> = Vec::new();
+        let mut start = None;
+        for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+            match (start, c.is_ascii_alphanumeric() || c == '\'') {
+                (None, true) => start = Some(i),
+                (Some(s), false) => {
+                    words.push((&text[s..i], i));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("stick click") || lower.contains("stick's click") {
+            return Some("a stick's click".into());
+        }
+        for (n, &(w, end)) in words.iter().enumerate() {
+            let before = n.checked_sub(1).map(|p| words[p].0);
+            let face = ["A", "B", "X", "Y"].contains(&w);
+            let named = ["LB", "RB", "LT", "RT", "LS", "RS", "BACK", "Guide"].contains(&w);
+            let after = before.is_some_and(|b| ["pad's", "Pad", "Press", "press", "with"].contains(&b));
+            if named || ((face || w == "Back") && after) || (face && text[end..].starts_with(':')) {
+                return Some(w.into());
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_ps3_wordings_name_no_xbox_button() {
+        use crate::game::loc::PS3_SUFFIX;
+        let strings: std::collections::BTreeMap<String, String> = builtin_strings().unwrap().into_iter().collect();
+        let mut worded = Vec::new();
+        for (key, text) in &strings {
+            let Some(base) = key.strip_suffix(PS3_SUFFIX) else { continue };
+            let b = strings.get(base).unwrap_or_else(|| panic!("{key}: no {base}"));
+            assert!(xbox_button(b).is_some(), "{base}: {b:?} names no Xbox 360 button");
+            assert_ne!(b, text, "{key}");
+            worded.push(base);
+        }
+        const KEYBOARD: [&str; 2] = ["TXT_AVA_HUD_KEYS_CHOOSE", "TXT_AVA_HUD_KEYS_EDIT"];
+        for (key, text) in &strings {
+            if key.ends_with(PS3_SUFFIX) || KEYBOARD.contains(&key.as_str()) {
+                continue;
+            }
+            let shown = strings.get(&format!("{key}{PS3_SUFFIX}")).unwrap_or(text);
+            assert_eq!(xbox_button(shown), None, "{key}: {shown:?}");
+        }
+        assert!(KEYBOARD.iter().all(|k| xbox_button(&strings[*k]).is_some()), "the keyboard lines' exception is used");
+        assert_eq!(worded.len(), 31, "{worded:?}");
+        assert_eq!(xbox_button("Press Y on a server").as_deref(), Some("Y"));
+        assert_eq!(xbox_button("LB/RB: part").as_deref(), Some("LB"));
+        assert_eq!(xbox_button("A: take").as_deref(), Some("A"));
+        assert_eq!(xbox_button("A list, a BACKUP, Back to the menus"), None);
+    }
+
     #[test]
     fn the_mods_notice_opens_and_closes_on_the_menu() {
         let files = files::PortFiles;
@@ -837,7 +909,7 @@ mod tests {
                 assert_eq!(scale, None, "{view}");
             }
             if let Some(c) = &l.logic.callouts
-                && !["ava_keyboard", "ava_quickchat"].contains(&l.view.as_str())
+                && !["ava_keyboard", "ava_quickchat", "ava_hudlayout"].contains(&l.view.as_str())
             {
                 assert_eq!(at(&c.target), Some((90.0, 634.0)), "{view}");
             }

@@ -329,10 +329,7 @@ impl Install {
     pub fn run(&self) -> Result<()> {
         let is_app = self.ipa.is_dir();
         if !self.ipa.exists() {
-            bail!(
-                "{} is not there: run `tvos-bundler build-device` (or `tvos-bundler dev`) first",
-                self.ipa.display()
-            );
+            bail!("{} is not there: run `tvos-bundler build-device` (or `tvos-bundler dev`) first", self.ipa.display());
         }
         let device = resolve(&self.device)?;
         if let Some(backup) = &self.backup {

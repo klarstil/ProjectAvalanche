@@ -29,11 +29,15 @@ members = [
     "apps/tvos-smoke",
     "apps/tvos-bundler",
     "crates/ssx-modindex",
+    "crates/ssx-winres",
+    "crates/ssx-update",
+    "crates/ssx-install",
+    "apps/avalanche-publish",
 ]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.4.4"
+version = "0.5.0-dev"
 edition = "2024"
 rust-version = "1.97.1"
 license = "MIT"
@@ -59,11 +63,18 @@ ssx-net-portmap = { path = "crates/ssx-net-portmap" }
 ssx-movie = { path = "crates/ssx-movie" }
 ssx-rules = { path = "crates/ssx-rules" }
 ssx-files = { path = "crates/ssx-files" }
+ssx-update = { path = "crates/ssx-update" }
+ssx-install = { path = "crates/ssx-install" }
 ssx-net-ops = { path = "crates/ssx-net-ops" }
 ssx-discord = { path = "crates/ssx-discord" }
 ssx-modindex = { path = "crates/ssx-modindex" }
+ssx-winres = { path = "crates/ssx-winres" }
+winresource = { version = "0.1.34", default-features = false }
 base64 = "0.22.1"
 url = "2.5.8"
+bzip2 = "0.6.1"
+qbsdiff = "1.4.4"
+zstd = { version = "0.14.5", default-features = false }
 
 bevy = { version = "0.20.0", default-features = false }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
@@ -100,6 +111,7 @@ ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"
 x25519-dalek = { version = "2.0.1", default-features = false, features = ["zeroize"] }
 sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
 hmac = "0.12.1"
+blake2 = { version = "0.10.6", default-features = false, features = ["std"] }
 subtle = "2.6.1"
 zeroize = "1.8"
 tokio = { version = "1.53.2", default-features = false, features = ["rt", "net", "time", "sync", "signal", "macros"] }
@@ -124,6 +136,7 @@ bcdec_rs = "=0.2.0"
 glam = "0.33"
 cpal = "0.17"
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "links", "wgpu_no_default_features", "wayland", "x11"] }
+vello_cpu = { version = "=0.1.0", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
 gilrs = "0.11.2"
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 trash = "5.2.9"
@@ -151,6 +164,7 @@ icu_segmenter = { version = "=2.3.0", default-features = false, features = ["com
 
 rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8"] }
 seccompiler = { version = "=0.5.0", default-features = false }
+cc = "=1.6.0"
 
 semver = "1"
 tar = "0.4"

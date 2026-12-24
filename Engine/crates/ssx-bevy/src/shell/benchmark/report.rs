@@ -450,9 +450,11 @@ impl Report {
             .any(|s| s.strip_prefix("SSX_BENCH_GPU_MARKS=").is_some_and(|v| v.eq_ignore_ascii_case("off")));
         if m.gpu_timestamps {
             "measured"
-        } else if self.scenes.iter().any(|s| {
-            matches!(&s.outcome, Outcome::Measured(measured) if measured.gpu.is_some())
-        }) {
+        } else if self
+            .scenes
+            .iter()
+            .any(|s| matches!(&s.outcome, Outcome::Measured(measured) if measured.gpu.is_some()))
+        {
             "measured (whole-frame completion)"
         } else if switched_off {
             "not measured (SSX_BENCH_GPU_MARKS=off)"

@@ -69,10 +69,7 @@ pub(super) fn register(app: &mut App, shared: Arc<GpuShared>) {
             map.in_set(RenderGraphSystems::Finish).after(RenderGraphSystems::Submit),
         ),
     );
-    render.add_systems(
-        bevy::render::Render,
-        completion_gpu_time.after(bevy::render::renderer::render_system),
-    );
+    render.add_systems(bevy::render::Render, completion_gpu_time.after(bevy::render::renderer::render_system));
 }
 
 fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueue>, shared: Res<Shared>) {
@@ -194,9 +191,8 @@ fn map(timer: Option<ResMut<Timer>>) {
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
 fn completion_timing_available() -> bool {
-    std::env::var("WGPU_METAL_GPU_TIMING").map_or(true, |v| {
-        !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
-    })
+    std::env::var("WGPU_METAL_GPU_TIMING")
+        .map_or(true, |v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]

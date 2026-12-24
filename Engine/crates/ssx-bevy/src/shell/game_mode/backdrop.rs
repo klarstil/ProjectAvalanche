@@ -196,8 +196,13 @@ fn still(texture: &ssx_content::texture::Texture, images: &mut Assets<Image>) ->
         return Err(format!("the picture ({w} × {h}) is not decoded to 8-bit RGBA texels"));
     }
     let size = Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-    let image =
-        Image::new(size, TextureDimension::D2, texels.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+    let image = Image::new(
+        size,
+        TextureDimension::D2,
+        texels.clone(),
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
     Ok(images.add(image))
 }
 

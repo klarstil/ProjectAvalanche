@@ -121,8 +121,9 @@ impl Heightfield {
         let half_length = 0.85 * impulse_scale;
         let half_width = 0.32 * (1.0 + 0.45 * impulse.min(2.0));
         let carve = (depth * 0.9 + 0.06 + impulse * 0.35).min(MAX_DEPTH);
-        let billow = (0.05 + 0.22 * (slip_len / 8.0).clamp(0.0, 1.0) + 0.10 * c.spray.length().clamp(0.0, 1.5) + 0.30 * impulse)
-            .min(MAX_BERM);
+        let billow =
+            (0.05 + 0.22 * (slip_len / 8.0).clamp(0.0, 1.0) + 0.10 * c.spray.length().clamp(0.0, 1.5) + 0.30 * impulse)
+                .min(MAX_BERM);
         let rim_width = 0.55;
         let reach = half_length.max(half_width) * (1.0 + rim_width) + TEXEL_WORLD * 2.0;
         let cx = c.position.x;
@@ -305,7 +306,10 @@ mod tests {
         assert_eq!(h.at_world(Vec2::new(EXTENT - 1.0, 10.0)).0, 0.0);
         assert!(h.at_world(Vec2::new(EXTENT + 1.0, 10.0)).0 > 0.1);
         let uploads = h.take_uploads();
-        assert!(uploads.iter().all(|u| u.w != SIZE as u32 || u.h != SIZE as u32) || uploads.iter().any(|u| u.w == SIZE as u32));
+        assert!(
+            uploads.iter().all(|u| u.w != SIZE as u32 || u.h != SIZE as u32)
+                || uploads.iter().any(|u| u.w == SIZE as u32)
+        );
     }
 
     #[test]

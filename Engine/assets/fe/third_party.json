@@ -899,6 +899,12 @@
    ]
   },
   {
+   "name": "bzip2",
+   "version": "0.6.1",
+   "license": "MIT OR Apache-2.0",
+   "authors": []
+  },
+  {
    "name": "calloop",
    "version": "0.13.0",
    "license": "MIT",
@@ -2191,6 +2197,12 @@
    "authors": [
     "Alex Huszagh <ahuszagh@gmail.com>"
    ]
+  },
+  {
+   "name": "libbz2-rs-sys",
+   "version": "0.2.8",
+   "license": "bzip2-1.0.6",
+   "authors": []
   },
   {
    "name": "libc",
@@ -4773,12 +4785,46 @@
  ],
  "vendored": [
   {
+   "name": "CMU Graphics Lab Motion Capture Database",
+   "version": "mocap.cs.cmu.edu",
+   "license": "free for all uses (CMU's terms)",
+   "authors": [
+    "Carnegie Mellon University (http://mocap.cs.cmu.edu), created with funding from NSF EIA-0196217"
+   ]
+  },
+  {
+   "name": "DejaVu Sans",
+   "version": "2.37",
+   "license": "Bitstream-Vera",
+   "authors": [
+    "Copyright (c) 2003 by Bitstream, Inc.",
+    "Copyright (c) 2006 by Tavmjong Bah (Arev glyphs)",
+    "DejaVu changes are in the public domain"
+   ]
+  },
+  {
    "name": "FidelityFX Super Resolution 1",
    "version": "1.0 (a21ffb8f)",
    "license": "MIT",
    "authors": [
     "Copyright (c) 2021 Advanced Micro Devices, Inc.",
     "Copyright (c) 2014 Michal Drobot (ffx_a.h's float approximations)"
+   ]
+  },
+  {
+   "name": "Geist",
+   "version": "1.800",
+   "license": "OFL-1.1",
+   "authors": [
+    "Copyright 2024 The Geist Project Authors"
+   ]
+  },
+  {
+   "name": "Geist Mono",
+   "version": "1.701",
+   "license": "OFL-1.1",
+   "authors": [
+    "Copyright 2024 The Geist Project Authors"
    ]
   },
   {
@@ -4822,11 +4868,27 @@
    ]
   },
   {
+   "name": "Noto Sans Mono",
+   "version": "2.014",
+   "license": "OFL-1.1",
+   "authors": [
+    "Copyright 2022 The Noto Project Authors"
+   ]
+  },
+  {
    "name": "Noto Sans Thai",
    "version": "2.002",
    "license": "OFL-1.1",
    "authors": [
     "Copyright 2022 The Noto Project Authors (https://github.com/notofonts/thai)"
+   ]
+  },
+  {
+   "name": "Open Motion Project",
+   "version": "ACCAD",
+   "license": "CC-BY-3.0",
+   "authors": [
+    "Advanced Computing Center for the Arts and Design, The Ohio State University (https://accad.osu.edu)"
    ]
   }
  ],
@@ -4892,7 +4954,7 @@
    "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {
-   "package": "asset-viewer 0.4.4",
+   "package": "asset-viewer 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
@@ -4900,19 +4962,23 @@
    "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {
-   "package": "avalanche-game 0.4.4",
+   "package": "avalanche-game 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "avalanche-launcher 0.4.4",
+   "package": "avalanche-launcher 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "avalanche-master 0.4.4",
+   "package": "avalanche-master 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "avalanche-server 0.4.4",
+   "package": "avalanche-publish 0.5.0-dev",
+   "reason": "a package of this workspace"
+  },
+  {
+   "package": "avalanche-server 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
@@ -4993,6 +5059,10 @@
   },
   {
    "package": "cc 1.6.0",
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
+  },
+  {
+   "package": "cdivsufsort 2.0.0",
    "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {
@@ -5081,7 +5151,7 @@
   },
   {
    "package": "crossbeam-deque 0.8.8",
-   "reason": "only for other platforms (not Windows x64 or Linux x64)"
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {
    "package": "crossbeam-epoch 0.9.21",
@@ -5780,6 +5850,10 @@
    "reason": "only with a feature the shipped builds leave off (development builds)"
   },
   {
+   "package": "qbsdiff 1.4.4",
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
+  },
+  {
    "package": "quinn 0.11.12",
    "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
@@ -5821,11 +5895,11 @@
   },
   {
    "package": "rayon 1.12.0",
-   "reason": "only for other platforms (not Windows x64 or Linux x64)"
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {
    "package": "rayon-core 1.13.0",
-   "reason": "only for other platforms (not Windows x64 or Linux x64)"
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {
    "package": "rcgen 0.14.10",
@@ -5865,6 +5939,10 @@
   },
   {
    "package": "rusticata-macros 4.1.0",
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
+  },
+  {
+   "package": "sacabase 2.0.0",
    "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {
@@ -5940,87 +6018,99 @@
    "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {
-   "package": "ssx-assets 0.4.4",
+   "package": "ssx-assets 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-bevy 0.4.4",
+   "package": "ssx-bevy 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-content 0.4.4",
+   "package": "ssx-content 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-core 0.4.4",
+   "package": "ssx-core 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-discord 0.4.4",
+   "package": "ssx-discord 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-files 0.4.4",
+   "package": "ssx-files 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-formats 0.4.4",
+   "package": "ssx-formats 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-gameplay 0.4.4",
+   "package": "ssx-gameplay 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-lua 0.4.4",
+   "package": "ssx-install 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-modindex 0.4.4",
+   "package": "ssx-lua 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-movie 0.4.4",
+   "package": "ssx-modindex 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-net 0.4.4",
+   "package": "ssx-movie 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-net-join 0.4.4",
+   "package": "ssx-net 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-net-lan 0.4.4",
+   "package": "ssx-net-join 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-net-ops 0.4.4",
+   "package": "ssx-net-lan 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-net-portmap 0.4.4",
+   "package": "ssx-net-ops 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-net-proto 0.4.4",
+   "package": "ssx-net-portmap 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-physics 0.4.4",
+   "package": "ssx-net-proto 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-rules 0.4.4",
+   "package": "ssx-physics 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-script 0.4.4",
+   "package": "ssx-rules 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
-   "package": "ssx-ui 0.4.4",
+   "package": "ssx-script 0.5.0-dev",
+   "reason": "a package of this workspace"
+  },
+  {
+   "package": "ssx-ui 0.5.0-dev",
+   "reason": "a package of this workspace"
+  },
+  {
+   "package": "ssx-update 0.5.0-dev",
+   "reason": "a package of this workspace"
+  },
+  {
+   "package": "ssx-winres 0.5.0-dev",
    "reason": "a package of this workspace"
   },
   {
@@ -6029,6 +6119,10 @@
   },
   {
    "package": "steamworks-sys 0.13.0",
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
+  },
+  {
+   "package": "suffix_array 0.5.0",
    "reason": "not linked by the game or the launcher (tools, tests, builds)"
   },
   {
@@ -6308,6 +6402,10 @@
    "reason": "only for other platforms (not Windows x64 or Linux x64)"
   },
   {
+   "package": "winresource 0.1.34",
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
+  },
+  {
    "package": "wit-bindgen 0.57.1",
    "reason": "only for other platforms (not Windows x64 or Linux x64)"
   },
@@ -6353,6 +6451,18 @@
   },
   {
    "package": "zlib-rs 0.6.8",
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
+  },
+  {
+   "package": "zstd 0.14.5",
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
+  },
+  {
+   "package": "zstd-safe 8.4.0",
+   "reason": "not linked by the game or the launcher (tools, tests, builds)"
+  },
+  {
+   "package": "zstd-sys 2.2.0+zstd.1.6.0",
    "reason": "not linked by the game or the launcher (tools, tests, builds)"
   }
  ]

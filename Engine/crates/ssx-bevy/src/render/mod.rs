@@ -1,4 +1,5 @@
 pub mod alloc_report;
+pub mod anisotropy;
 pub mod avalanche;
 pub mod bind_cache;
 pub mod buffers;
@@ -25,8 +26,8 @@ pub mod snow_tracks;
 pub mod surface_guard;
 pub mod swap_chain;
 pub mod terrain;
-pub mod thermal;
 #[cfg(test)]
 mod texture_slots_tests;
+pub mod thermal;
 pub mod uploads;
 pub mod warm_up;

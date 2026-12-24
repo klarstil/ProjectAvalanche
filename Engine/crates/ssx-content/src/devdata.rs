@@ -89,10 +89,7 @@ impl DevManifest {
         }
         let computed = Self::from_entries(entries);
         if computed.generation != generation {
-            return Err(err(format!(
-                "the generation says {generation}, the rows hash to {}",
-                computed.generation
-            )));
+            return Err(err(format!("the generation says {generation}, the rows hash to {}", computed.generation)));
         }
         Ok(computed)
     }
@@ -112,9 +109,8 @@ fn rows(entries: &BTreeMap<String, Entry>) -> String {
 }
 
 fn parse_size(text: &str) -> Option<u64> {
-    let canonical = !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_digit())
-        && (text == "0" || !text.starts_with('0'));
+    let canonical =
+        !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) && (text == "0" || !text.starts_with('0'));
     canonical.then(|| text.parse::<u64>().ok()).flatten()
 }
 
@@ -149,9 +145,9 @@ pub fn decode_path(encoded: &str) -> Result<String, String> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
-            let byte = hex.and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or_else(|| {
-                format!("bad percent escape at byte {i} of {:?}", ssx_core::text::quoted(encoded))
-            })?;
+            let byte = hex
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or_else(|| format!("bad percent escape at byte {i} of {:?}", ssx_core::text::quoted(encoded)))?;
             out.push(byte);
             i += 3;
         } else {
@@ -189,16 +185,21 @@ mod tests {
     #[test]
     fn rejects_bad_manifests() {
         let good = manifest(&[("big/a", b"a")]).to_text();
-        let forged = good.replacen(&manifest(&[("big/a", b"a")]).generation.to_string(), &ContentHash::of(b"x").to_string(), 1);
+        let forged =
+            good.replacen(&manifest(&[("big/a", b"a")]).generation.to_string(), &ContentHash::of(b"x").to_string(), 1);
         assert!(DevManifest::parse(&forged).unwrap_err().0.contains("generation"));
         assert!(DevManifest::parse("").is_err());
         assert!(DevManifest::parse("path\tsize\tblake3\n").is_err());
         let hash = ContentHash::of(b"a");
         for path in ["../big/a", "/big/a", "big//a", "big/a/", "big/./a", "big\\a"] {
-            let text = format!("{HEADER_PREFIX} {}\n{path}\t1\t{hash}\n", DevManifest::from_entries(BTreeMap::new()).generation);
+            let text = format!(
+                "{HEADER_PREFIX} {}\n{path}\t1\t{hash}\n",
+                DevManifest::from_entries(BTreeMap::new()).generation
+            );
             assert!(DevManifest::parse(&text).is_err(), "path {path:?}");
         }
-        let bad_size = format!("{HEADER_PREFIX} {}\nbig/a\t01\t{hash}\n", DevManifest::from_entries(BTreeMap::new()).generation);
+        let bad_size =
+            format!("{HEADER_PREFIX} {}\nbig/a\t01\t{hash}\n", DevManifest::from_entries(BTreeMap::new()).generation);
         assert!(DevManifest::parse(&bad_size).is_err());
     }
 

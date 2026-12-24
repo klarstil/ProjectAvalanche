@@ -2,6 +2,7 @@ pub mod clip;
 pub mod fe;
 pub mod feed;
 pub mod hud;
+pub mod icons;
 pub mod input;
 pub mod kept;
 pub mod leaderboard;
@@ -112,10 +113,12 @@ pub struct GameUi {
     pub port: Option<port::PortFe>,
     fe_clock: f64,
     pub display: display_class::DisplayClass,
+    pub window_ratio: f64,
     relayout_due: bool,
     relayout: Option<relayout::Relayout>,
     views_display: display_class::DisplayClass,
     stops: stops::Stops,
+    icons: icons::IconPatch,
     pub published: plain::Published,
     pub scripted: scripted::ScriptProviders,
 }
@@ -161,10 +164,12 @@ impl GameUi {
             port: None,
             fe_clock: 0.0,
             display: display_class::DisplayClass::WIDESCREEN,
+            window_ratio: 16.0 / 9.0,
             relayout_due: false,
             relayout: None,
             views_display: display_class::DisplayClass::WIDESCREEN,
             stops: stops::Stops::default(),
+            icons: icons::IconPatch::default(),
             published: plain::Published::default(),
             scripted: scripted::ScriptProviders::default(),
         })
@@ -178,6 +183,7 @@ impl GameUi {
         display: display_class::DisplayClass,
     ) -> Result<usize> {
         let boot = lib.load_movie("bootstrapper.gfx")?;
+        self.icons = icons::IconPatch::default();
         vm.load_level(lib, player, boot, 0);
         self.set_display(vm, lib, player, display);
         let mut frames = 0;
@@ -309,6 +315,7 @@ impl GameUi {
             }
             let asked = explicit.contains(&dp);
             let objects = HUD_DATA.iter().chain(hud::results::RESULTS_DATA).chain(fe::data::FE_DATA);
+            let reads = self.loc.worded_reads();
             let value = if let Some(obj) = objects.clone().find(|o| o.name == dp) {
                 if served && !obj.dirty(&self.values) && !asked {
                     continue;
@@ -340,6 +347,7 @@ impl GameUi {
             let ok = invoke_path(cx, &format!("{path}.Publish"), &[Value::str(&name), value]).is_some();
             self.stats.published.push(format!("{name} → {path}{}", if ok { "" } else { " (no Publish)" }));
             self.store.subscribers[i].served = true;
+            self.store.subscribers[i].worded = self.loc.worded_reads() != reads;
             self.stats.publishes += 1;
         }
         if heard {
@@ -394,6 +402,7 @@ pub fn apply_package_strings(files: &dyn FileSource, loc: &mut Localization) -> 
 impl GameUi {
     pub fn reload_strings(&mut self, files: &dyn FileSource) -> Result<usize> {
         let mut loc = Localization::load(files, self.loc.language)?;
+        loc.set_button_icons(self.loc.button_icons());
         for (key, text) in port::builtin_strings()? {
             loc.add_port_string(&key, &text)?;
         }

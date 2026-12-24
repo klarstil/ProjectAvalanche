@@ -38,11 +38,7 @@ fn srgb_channel_to_linear(c: f32) -> f32 {
 /// An sRGB code colour in linear Display P3 (the same matrix as `render/post/edr.wesl`'s `linear_srgb_to_p3`).
 pub fn code_to_linear_p3(rgb: [f32; 3]) -> [f32; 3] {
     let (r, g, b) = (srgb_channel_to_linear(rgb[0]), srgb_channel_to_linear(rgb[1]), srgb_channel_to_linear(rgb[2]));
-    [
-        0.82246197 * r + 0.03319410 * g + 0.01708263 * b,
-        0.17753803 * r + 0.96680590 * g + 0.07239744 * b,
-        0.91051993 * b,
-    ]
+    [0.82246197 * r + 0.03319410 * g + 0.01708263 * b, 0.17753803 * r + 0.96680590 * g + 0.07239744 * b, 0.91051993 * b]
 }
 
 /// Project Avalanche patch T56 bridge: set the EDR headroom from the TV's `UIScreen.currentEDRHeadroom`.

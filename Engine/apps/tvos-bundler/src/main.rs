@@ -17,8 +17,8 @@
 
 mod bundle;
 mod check;
-mod device;
 mod devdata;
+mod device;
 mod extract;
 mod paths;
 mod sim;

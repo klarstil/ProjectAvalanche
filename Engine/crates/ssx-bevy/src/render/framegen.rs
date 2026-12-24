@@ -9,14 +9,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use bevy::camera::CameraOutputMode;
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
-#[cfg(target_os = "tvos")]
-use bevy::render::renderer::RenderDevice;
-use bevy::render::render_resource::ShaderType;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::camera::CameraOutputMode;
+use bevy::render::render_resource::ShaderType;
+#[cfg(target_os = "tvos")]
+use bevy::render::renderer::RenderDevice;
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::time::{Real, Virtual};
 
@@ -129,11 +129,7 @@ impl FrameGenState {
                 if support.frame_interpolator && self.config.enabled(support) && !self.interp_failed() {
                     return UpscaleMode::MetalFxTemporalInterpolated;
                 }
-                if support.temporal_scaler {
-                    UpscaleMode::MetalFxTemporal
-                } else {
-                    UpscaleMode::Off
-                }
+                if support.temporal_scaler { UpscaleMode::MetalFxTemporal } else { UpscaleMode::Off }
             }
         }
     }
@@ -226,11 +222,7 @@ impl Plugin for FrameGenPlugin {
         };
         let render_support = support;
         let render_interp_failure = interp_failure.clone();
-        let requested = app
-            .world()
-            .get_resource::<UpscaleMode>()
-            .copied()
-            .unwrap_or_else(UpscaleMode::from_env);
+        let requested = app.world().get_resource::<UpscaleMode>().copied().unwrap_or_else(UpscaleMode::from_env);
         app.init_resource::<FrameGenState>();
         app.insert_resource(state);
         app.insert_resource(UpscaleRequest(requested));
@@ -363,15 +355,8 @@ fn step_cadence(cadence: FrameCadence, fi: bool, paused: bool, dt: f32) -> Frame
     let started = !cadence.active;
     let heavy = paused || cadence.phase % 2 == 0;
     let mut since_heavy = cadence.since_heavy + dt;
-    let delta_secs = if heavy {
-        if started || since_heavy <= 0.0 {
-            1.0 / 30.0
-        } else {
-            since_heavy
-        }
-    } else {
-        cadence.delta_secs
-    };
+    let delta_secs =
+        if heavy { if started || since_heavy <= 0.0 { 1.0 / 30.0 } else { since_heavy } } else { cadence.delta_secs };
     if heavy {
         since_heavy = 0.0;
     }
@@ -604,11 +589,7 @@ pub(crate) mod ffi {
             motion: *mut u64,
             output: *mut u64,
         );
-        pub fn avalanche_framegen_temporal_scaler_take_gpu_stats(
-            count: *mut u64,
-            sum_ns: *mut u64,
-            max_ns: *mut u64,
-        );
+        pub fn avalanche_framegen_temporal_scaler_take_gpu_stats(count: *mut u64, sum_ns: *mut u64, max_ns: *mut u64);
         pub fn avalanche_framegen_interpolator_create(
             device: *mut c_void,
             input_width: i32,
@@ -648,16 +629,8 @@ pub(crate) mod ffi {
             spatial: *mut c_void,
             spatial_output: *mut c_void,
         );
-        pub fn avalanche_framegen_frame_take_gpu_stats(
-            count: *mut u64,
-            sum_ns: *mut u64,
-            max_ns: *mut u64,
-        );
-        pub fn avalanche_framegen_take_stage_gpu_stats(
-            counts: *mut u64,
-            sums: *mut u64,
-            maxes: *mut u64,
-        );
+        pub fn avalanche_framegen_frame_take_gpu_stats(count: *mut u64, sum_ns: *mut u64, max_ns: *mut u64);
+        pub fn avalanche_framegen_take_stage_gpu_stats(counts: *mut u64, sums: *mut u64, maxes: *mut u64);
     }
 }
 

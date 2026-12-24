@@ -2,6 +2,7 @@ target/
 /dist/
 /Game-Data/
 *.iso
+*.zip
 *.xex
 *.big
 .DS_Store

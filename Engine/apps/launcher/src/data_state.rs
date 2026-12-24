@@ -12,11 +12,16 @@ pub fn status(state: &State) -> (Color32, &'static str) {
         State::Unfinished => (theme::WARN, "Setup unfinished"),
         State::NoIndex | State::IndexDamaged(_) => (theme::WARN, "Repair needed"),
         State::NoMovies | State::MarkerDamaged(_) | State::FilesDamaged(_) => (theme::ERROR, "Repair needed"),
+        State::Newer(_) => (theme::ERROR, "A newer version's"),
     }
 }
 
 pub fn button(state: &State) -> &'static str {
     if state.needs_repair() { "Repair game data" } else { "Extract game data" }
+}
+
+pub fn may_set_up(state: &State) -> bool {
+    !matches!(state, State::Newer(_))
 }
 
 pub fn notice(state: &State) -> Option<(Color32, String)> {
@@ -51,6 +56,12 @@ pub fn notice(state: &State) -> Option<(Color32, String)> {
              file is compared with the image, only what differs is written again.",
             detail(why)
         ),
+        State::Newer(n) => format!(
+            "A newer version of Project Avalanche set this folder up (format {n}; this version reads formats up to \
+             {}). Nothing is wrong with it, and this version leaves it as it is: use that version, or choose another \
+             data folder for this one.",
+            ssx_assets::setup::MARKER_FORMAT
+        ),
         State::FilesDamaged(why) => format!(
             "Files of this folder are missing or damaged ({}): the game cannot start on it. Select your disc image \
              and click Repair game data: the archives (or the movies) that hold them are read from the image again, \
@@ -77,45 +88,20 @@ pub fn folder_line(state: &State) -> String {
     }
 }
 
-pub fn hero_unplayable(state: &State) -> (&'static str, &'static str, &'static str) {
+pub fn unplayable_line(state: &State) -> &'static str {
     match state {
-        State::NoMovies => (
-            "REPAIR GAME DATA",
-            "This data folder was set up by an earlier version: select your disc image and repair it.",
-            "REPAIR NEEDED",
-        ),
-        State::MarkerDamaged(_) => (
-            "REPAIR GAME DATA",
-            "The setup record of this data folder is damaged: repair it from your disc image.",
-            "REPAIR NEEDED",
-        ),
-        State::FilesDamaged(_) => (
-            "REPAIR GAME DATA",
-            "Files of this data folder are missing or damaged: repair it from your disc image.",
-            "REPAIR NEEDED",
-        ),
-        State::Unfinished => {
-            ("SET UP GAME DATA", "The setup stopped before it finished: start it again to resume.", "SETUP NEEDED")
+        State::NoMovies => "This data folder was set up by an earlier version: select your disc image and repair it.",
+        State::MarkerDamaged(_) => "The setup record of this data folder is damaged: repair it from your disc image.",
+        State::FilesDamaged(_) => "Files of this data folder are missing or damaged: repair it from your disc image.",
+        State::Newer(_) => {
+            "A newer version set this data folder up: use that version, or choose another folder for this one."
         }
-        _ => (
-            "SET UP GAME DATA",
-            "Choose your SSX (2012) disc image: the game data is unpacked from it once.",
-            "SETUP NEEDED",
-        ),
+        State::Unfinished => "The setup stopped before it finished: start it again to resume.",
+        _ => "Choose your SSX (2012) disc image: the game data is unpacked from it once.",
     }
 }
 
-pub fn menu_play(state: &State) -> &'static str {
-    if state.playable() {
-        "START THE GAME"
-    } else if state.needs_repair() {
-        "REPAIR THE GAME DATA FIRST"
-    } else {
-        "SET UP THE GAME DATA FIRST"
-    }
-}
-
-pub const HERO_JOIN_REPAIR: &str = "Multiplayer needs a repair of the game data first: Content, Game data.";
+pub const HERO_JOIN_REPAIR: &str = "Multiplayer needs a repair of the game data first: Settings, Game data.";
 
 #[cfg(test)]
 mod tests {
@@ -138,16 +124,22 @@ mod tests {
         assert_eq!(button(&State::Missing), "Extract game data");
         assert_eq!(button(&State::Unfinished), "Extract game data");
         assert!(notice(&State::Missing).is_none());
-        assert_eq!(hero_unplayable(&State::FilesDamaged("z".into())).0, "REPAIR GAME DATA");
         for state in [State::NoMovies, State::MarkerDamaged("y".into()), State::FilesDamaged("z".into())] {
-            assert_eq!(hero_unplayable(&state).0, "REPAIR GAME DATA", "{state:?}");
-            assert_eq!(menu_play(&state), "REPAIR THE GAME DATA FIRST", "{state:?}");
+            assert!(unplayable_line(&state).contains("repair"), "{state:?}");
         }
-        for state in [State::Missing, State::Unfinished] {
-            assert_eq!(hero_unplayable(&state).0, "SET UP GAME DATA", "{state:?}");
-            assert_eq!(menu_play(&state), "SET UP THE GAME DATA FIRST", "{state:?}");
-        }
-        assert_eq!(menu_play(&State::NoIndex), "START THE GAME");
+        assert!(unplayable_line(&State::Unfinished).contains("resume"));
+    }
+
+    #[test]
+    fn a_newer_versions_folder_is_left_alone() {
+        let newer = State::Newer(3);
+        assert!(!newer.needs_repair() && !newer.playable() && !may_set_up(&newer));
+        assert!(may_set_up(&State::Missing) && may_set_up(&State::MarkerDamaged("x".into())));
+        let (_, text) = notice(&newer).unwrap();
+        assert!(text.contains("format 3") && text.contains("choose another data folder"), "{text}");
+        assert!(!text.contains("epair") && !text.contains("damaged"), "{text}");
+        assert!(unplayable_line(&newer).contains("choose another folder"));
+        assert!(folder_line(&newer).starts_with("Set up by a newer version"), "{}", folder_line(&newer));
     }
 
     #[test]

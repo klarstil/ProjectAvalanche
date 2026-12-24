@@ -6,7 +6,7 @@
 //! `govern`: it sheds particle emission and, only if pacing still misses 60 Hz, drops the render to 900p and lets the
 //! MetalFX upscaler bring it back to 1080p. `SSX_THERMAL=log` only logs; `off` disables.
 
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use bevy::prelude::*;
 
@@ -155,7 +155,14 @@ impl ThermalGovernor {
     /// Advance the governor's shed stage by `dt` seconds: particles first, then the 900p MetalFX fallback, restoring
     /// in reverse order with hysteresis. `can_downscale` is false when the MetalFX upscaler is unavailable (then only
     /// particles may be shed). Returns the stage/state before the tick when it changed.
-    fn tick(&mut self, state: ThermalState, gpu: f32, frame: f32, dt: f32, can_downscale: bool) -> Option<(ThermalState, u8)> {
+    fn tick(
+        &mut self,
+        state: ThermalState,
+        gpu: f32,
+        frame: f32,
+        dt: f32,
+        can_downscale: bool,
+    ) -> Option<(ThermalState, u8)> {
         let before = (self.state, self.shed);
         self.state = state;
         self.gpu_ms = gpu;
@@ -209,9 +216,7 @@ pub struct ThermalPlugin;
 
 impl Plugin for ThermalPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ThermalGovernor>()
-            .init_resource::<ActiveRenderHeight>()
-            .add_systems(Update, governor);
+        app.init_resource::<ThermalGovernor>().init_resource::<ActiveRenderHeight>().add_systems(Update, governor);
     }
 }
 
@@ -251,9 +256,9 @@ fn governor(
             dt = d;
         }
     }
-    let can_downscale = metalfx.as_ref().is_some_and(|s| {
-        s.resolved() && !s.failed() && s.support().temporal_scaler && crate::render::edr::enabled()
-    });
+    let can_downscale = metalfx
+        .as_ref()
+        .is_some_and(|s| s.resolved() && !s.failed() && s.support().temporal_scaler && crate::render::edr::enabled());
     let changed = gov.tick(state, gpu, frame, dt, can_downscale);
     EMISSION_MILLI.store((gov.emission_scale() * 1000.0).round() as u32, Ordering::Relaxed);
     if let Some((was_state, was_shed)) = changed {

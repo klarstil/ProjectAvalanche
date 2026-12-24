@@ -154,11 +154,7 @@ fn fade_pipeline(
 
 fn fade_pass(
     view: ViewQuery<
-        (
-            &ViewTarget,
-            Has<crate::render::post::GamePostCamera>,
-            Has<crate::render::framegen::MetalFxUiCamera>,
-        ),
+        (&ViewTarget, Has<crate::render::post::GamePostCamera>, Has<crate::render::framegen::MetalFxUiCamera>),
         FadeViews,
     >,
     mode: Option<Res<crate::render::post::UpscaleMode>>,

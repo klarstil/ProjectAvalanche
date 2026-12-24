@@ -8,6 +8,8 @@ use bevy::prelude::AppExit;
 use clap::Parser;
 
 fn main() -> AppExit {
+    ssx_core::self_check::answer();
+    ssx_core::program_build!();
     match run(Cli::parse()) {
         Ok(exit) => exit,
         Err(e) => {
