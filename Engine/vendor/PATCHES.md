@@ -695,6 +695,9 @@ the drawable itself must be 1080p.
 - `WinitView::new` sets `contentScaleFactor = 1.0` on tvOS before the platform-specific override, so the logical
   bounds stay 1920x1080 points while the physical/window size and drawable become 1920x1080. iOS and macOS are
   unchanged.
+- The `setContentScaleFactor:` override clamps to 1.0 on tvOS: on a real Apple TV UIKit sets the view's scale back to
+  the screen's 2x once it joins the screen, which would otherwise restore the 3840x2160 drawable (the Simulator stays
+  at 1 and did not exercise this).
 - `layoutSubviews` reports the `WindowEvent::Resized` size using the view's own `contentScaleFactor` on tvOS (the
   screen's `nativeScale` on iOS), so Bevy learns the 1920x1080 physical size instead of 3840x2160.
 - `window.rs` sends the creation-time `ScaleFactorChanged`/`Resized` events on tvOS even though `contentScaleFactor` is

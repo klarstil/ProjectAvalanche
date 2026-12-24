@@ -122,6 +122,10 @@ declare_class!(
         #[method(setContentScaleFactor:)]
         fn set_content_scale_factor(&self, untrusted_scale_factor: CGFloat) {
             let mtm = MainThreadMarker::new().unwrap();
+            // Project Avalanche patch T59: on a real Apple TV UIKit resets the view's `contentScaleFactor` to the
+            // screen's 2x scale once it joins the screen, so clamp it back to 1 to keep the 1920x1080 drawable.
+            #[cfg(target_os = "tvos")]
+            let untrusted_scale_factor = 1.0;
             let _: () =
                 unsafe { msg_send![super(self), setContentScaleFactor: untrusted_scale_factor] };
 
