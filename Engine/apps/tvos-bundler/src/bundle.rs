@@ -32,6 +32,8 @@ pub enum Action {
     Sim,
     SimDemo,
     BuildSim,
+    DevData,
+    Dev,
 }
 
 /// The app's configuration: the Simulator or the Apple TV.
@@ -138,6 +140,13 @@ pub struct Options {
     pub no_game_center: bool,
     /// Omit the iCloud key-value store entitlement (`--no-icloud`; Personal Teams cannot sign it).
     pub no_icloud: bool,
+    /// Dev loop: the Mac's dev-data server URL (`--dev-data`, or the default mDNS URL for `dev`).
+    pub dev_data: Option<String>,
+    /// `dev-data`'s port and bind address.
+    pub dev_port: u16,
+    pub dev_host: Option<String>,
+    /// `dev --no-stage`: use the stage as it is.
+    pub no_stage: bool,
 }
 
 impl Options {
@@ -179,6 +188,10 @@ impl Options {
             no_extended_va: false,
             no_game_center: false,
             no_icloud: false,
+            dev_data: None,
+            dev_port: 8000,
+            dev_host: None,
+            no_stage: false,
         }
     }
 
@@ -361,6 +374,7 @@ impl Bundle {
                     extended_va: !o.no_extended_va,
                     game_center: !o.no_game_center,
                     icloud: !o.no_icloud,
+                    dev_data: None,
                 }));
                 steps.push(Step::Archive(device::Archive {
                     project_dir: o.project_folder(),
@@ -387,6 +401,7 @@ impl Bundle {
                     ipa: o.ipa_path(),
                     bundle_id: o.resolved_bundle_id(),
                     backup: Some(o.game_data.join("save-backups").join(util::timestamp())),
+                    launch: true,
                 }));
                 steps
             }
@@ -460,6 +475,73 @@ impl Bundle {
                 steps.push(Step::Sim(self.sim_step()?));
                 steps
             }
+            Action::DevData => vec![Step::DevData(crate::devdata::DevData {
+                stage: o.stage.clone(),
+                host: o.dev_host.clone().unwrap_or_else(|| "0.0.0.0".to_string()),
+                port: o.dev_port,
+            })],
+            Action::Dev => {
+                let mut steps = Vec::new();
+                if !o.no_stage {
+                    if !is_extracted(&o.data) {
+                        let iso = o.iso.clone().context(
+                            "dev needs --iso <path> the first time: the extraction in Extracted/ is missing or \
+                             unfinished (or pass --no-stage to use an existing stage)",
+                        )?;
+                        steps.push(Step::Extract(extract::Extract { iso, out: o.data.clone() }));
+                    } else {
+                        println!("using the extraction in {}", o.data.display());
+                    }
+                    steps.push(Step::Stage(stage::Stage {
+                        data: o.data.clone(),
+                        out: o.stage.clone(),
+                        lang: o.lang.clone(),
+                        fonts: o.fonts_folder()?,
+                        dlc: o.dlc_source(),
+                        no_dlc: o.no_dlc,
+                        astc_max_side: o.astc_max_side,
+                        no_astc: o.no_astc,
+                    }));
+                }
+                let team = o.team_or_detect()?;
+                let url = o.dev_data.clone().unwrap_or_else(|| crate::devdata::default_url(o.dev_port));
+                let project_dir = o.project_folder();
+                steps.push(Step::Xcode(xcode::Xcode {
+                    stage: o.stage.clone(),
+                    config: Config::Device,
+                    bundle_id: o.resolved_bundle_id(),
+                    team: Some(team),
+                    package: o.package.clone(),
+                    project_dir: project_dir.clone(),
+                    platform_dir: o.platform_folder()?,
+                    staticlib: o.staticlib.clone(),
+                    build: true,
+                    extended_va: !o.no_extended_va,
+                    game_center: !o.no_game_center,
+                    icloud: !o.no_icloud,
+                    dev_data: Some(url),
+                }));
+                let console = o.seconds.is_some();
+                steps.push(Step::Install(device::Install {
+                    device: o.device.clone().unwrap_or_default(),
+                    ipa: xcode::app_path(&project_dir, Config::Device),
+                    bundle_id: o.resolved_bundle_id(),
+                    backup: Some(o.game_data.join("save-backups").join(util::timestamp())),
+                    launch: !console,
+                }));
+                if let Some(seconds) = o.seconds {
+                    steps.push(Step::Logs(device::Logs {
+                        device: o.device.clone().unwrap_or_default(),
+                        bundle_id: o.resolved_bundle_id(),
+                        out: o.demo_folder(),
+                        seconds: Some(seconds),
+                        perf: o.perf,
+                        env: o.env.clone(),
+                        args: o.game_args.clone(),
+                    }));
+                }
+                steps
+            }
         };
         Ok(Plan { steps })
     }
@@ -479,6 +561,7 @@ impl Bundle {
             extended_va: !o.no_extended_va,
             game_center: !o.no_game_center,
             icloud: !o.no_icloud,
+            dev_data: o.dev_data.clone(),
         })
     }
 
@@ -528,6 +611,7 @@ pub enum Step {
     Stage(stage::Stage),
     Xcode(xcode::Xcode),
     Sim(sim::Sim),
+    DevData(crate::devdata::DevData),
 }
 
 impl Step {
@@ -543,6 +627,7 @@ impl Step {
             Step::Stage(step) => step.run(),
             Step::Xcode(step) => step.run(cx),
             Step::Sim(step) => step.run(cx),
+            Step::DevData(step) => step.run(cx),
         }
     }
 }
@@ -579,6 +664,7 @@ impl Step {
             Step::Stage(_) => "stage",
             Step::Xcode(_) => "xcode",
             Step::Sim(_) => "sim",
+            Step::DevData(_) => "dev-data",
         }
     }
 }
@@ -628,5 +714,86 @@ mod tests {
         opts.data = PathBuf::from("/definitely/not/extracted");
         let err = Bundle::new(opts).plan().err().expect("no --iso must fail").to_string();
         assert!(err.contains("--iso"), "{err}");
+    }
+
+    #[test]
+    fn dev_plans_a_dev_xcode_build_and_installs_the_app_directly() {
+        let mut opts = Options::new(Action::Dev);
+        opts.team = Some("AB12CD34EF".into());
+        opts.stage = PathBuf::from("/tmp/stage");
+        opts.platform_dir = Some(PathBuf::from("/tmp"));
+        opts.no_stage = true;
+        opts.dev_data = Some("http://mac.local:8000".into());
+        opts.seconds = Some(30);
+        let plan = Bundle::new(opts).plan().unwrap();
+        let names: Vec<&str> = plan.steps.iter().map(Step::name).collect();
+        assert_eq!(names, ["xcode", "install", "logs"], "no stage, no archive/export, console after install");
+        match &plan.steps[0] {
+            Step::Xcode(x) => {
+                assert_eq!(x.config, Config::Device);
+                assert!(x.build, "the dev build runs xcodebuild build (not archive + export)");
+                assert_eq!(x.dev_data.as_deref(), Some("http://mac.local:8000"));
+            }
+            other => panic!("expected xcode, got {}", other.name()),
+        }
+        match &plan.steps[1] {
+            Step::Install(i) => {
+                assert!(i.ipa.ends_with("ProjectAvalanche.app"), "{}", i.ipa.display());
+                assert!(!i.launch, "the console step launches instead");
+            }
+            other => panic!("expected install, got {}", other.name()),
+        }
+    }
+
+    #[test]
+    fn dev_uses_a_default_dev_data_url_and_launches_without_a_console() {
+        let mut opts = Options::new(Action::Dev);
+        opts.team = Some("AB12CD34EF".into());
+        opts.stage = PathBuf::from("/tmp/stage");
+        opts.platform_dir = Some(PathBuf::from("/tmp"));
+        opts.no_stage = true;
+        opts.dev_port = 9123;
+        let plan = Bundle::new(opts).plan().unwrap();
+        let names: Vec<&str> = plan.steps.iter().map(Step::name).collect();
+        assert_eq!(names, ["xcode", "install"]);
+        match &plan.steps[0] {
+            Step::Xcode(x) => {
+                let url = x.dev_data.as_deref().expect("a default dev-data url");
+                assert!(url.starts_with("http://") && url.ends_with(":9123"), "{url}");
+            }
+            other => panic!("expected xcode, got {}", other.name()),
+        }
+        match &plan.steps[1] {
+            Step::Install(i) => assert!(i.launch),
+            other => panic!("expected install, got {}", other.name()),
+        }
+    }
+
+    #[test]
+    fn dev_needs_an_iso_only_when_staging_and_nothing_is_extracted() {
+        let mut opts = Options::new(Action::Dev);
+        opts.team = Some("AB12CD34EF".into());
+        opts.data = PathBuf::from("/definitely/not/extracted");
+        opts.stage = PathBuf::from("/tmp/stage");
+        opts.platform_dir = Some(PathBuf::from("/tmp"));
+        let err = Bundle::new(opts).plan().err().expect("no --iso must fail").to_string();
+        assert!(err.contains("--iso"), "{err}");
+    }
+
+    #[test]
+    fn dev_data_plans_the_server_step() {
+        let mut opts = Options::new(Action::DevData);
+        opts.stage = PathBuf::from("/tmp/stage");
+        opts.dev_port = 8123;
+        let plan = Bundle::new(opts).plan().unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        match &plan.steps[0] {
+            Step::DevData(server) => {
+                assert_eq!(server.stage, PathBuf::from("/tmp/stage"));
+                assert_eq!(server.port, 8123);
+                assert_eq!(server.host, "0.0.0.0");
+            }
+            other => panic!("expected dev-data, got {}", other.name()),
+        }
     }
 }

@@ -270,6 +270,8 @@ pub fn archive_args(project_dir: &Path, archive: &Path, team: &str, unsigned: bo
         args.push(os(format!("DEVELOPMENT_TEAM={team}")));
         args.push(os("CODE_SIGN_STYLE=Automatic"));
     }
+    // Skip dSYM generation: the debug symbols are not part of the loop's output.
+    args.push(os("DEBUG_INFORMATION_FORMAT=dwarf"));
     args.push(os("archive"));
     args
 }
@@ -311,25 +313,33 @@ fn export_options(team: &str) -> String {
     )
 }
 
-/// `install`: the save is backed up, the IPA installed and launched.
+/// `install`: the save is backed up, the IPA (or signed `.app` of a dev build) installed, and optionally launched.
 pub struct Install {
     pub device: String,
+    /// The IPA or a signed `.app` directory (`devicectl install app` takes either).
     pub ipa: PathBuf,
     pub bundle_id: String,
     /// Where the save is copied to before the install; `None` skips the backup.
     pub backup: Option<PathBuf>,
+    /// Launch after installing (the `dev` command leaves this off when its console step launches instead).
+    pub launch: bool,
 }
 
 impl Install {
     pub fn run(&self) -> Result<()> {
-        if !self.ipa.is_file() {
-            bail!("{} is not there: run `tvos-bundler build-device` first", self.ipa.display());
+        let is_app = self.ipa.is_dir();
+        if !self.ipa.exists() {
+            bail!(
+                "{} is not there: run `tvos-bundler build-device` (or `tvos-bundler dev`) first",
+                self.ipa.display()
+            );
         }
         let device = resolve(&self.device)?;
         if let Some(backup) = &self.backup {
             backup_save(&device, &self.bundle_id, backup)?;
         }
-        println!("installing {} on {}", self.ipa.display(), device.describe());
+        let kind = if is_app { "app" } else { "IPA" };
+        println!("installing {kind} {} on {}", self.ipa.display(), device.describe());
         devicectl(&[
             os("device"),
             os("install"),
@@ -338,15 +348,18 @@ impl Install {
             os(device.udid.clone()),
             self.ipa.as_os_str().to_os_string(),
         ])?;
-        println!("launching {}", self.bundle_id);
-        devicectl(&[
-            os("device"),
-            os("process"),
-            os("launch"),
-            os("--device"),
-            os(device.udid),
-            os(self.bundle_id.clone()),
-        ])
+        if self.launch {
+            println!("launching {}", self.bundle_id);
+            devicectl(&[
+                os("device"),
+                os("process"),
+                os("launch"),
+                os("--device"),
+                os(device.udid),
+                os(self.bundle_id.clone()),
+            ])?;
+        }
+        Ok(())
     }
 }
 

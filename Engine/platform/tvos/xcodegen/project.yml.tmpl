@@ -33,15 +33,15 @@ targets:
         excludes:
           - "Info.plist.tmpl"
       # The staged game data as a folder reference: it stays one folder in the bundle (13 000 files, not 13 000
-      # resources), and the app reads it at its path.
-      - path: "{{STAGE}}/GameData"
-        name: GameData
-        type: folder
+      # resources), and the app reads it at its path. Dev builds (`xcode --dev-data`, `dev`) leave it out: the app
+      # syncs Stage/GameData from the Mac into Library/Caches instead (Engine/apps/game/src/devdata.rs).
+{{GAME_DATA_RESOURCE}}
       - path: "{{STAGE}}/fonts"
         name: fonts
         type: folder
       - path: "{{STAGE}}/launch.json"
         name: launch.json
+{{DEV_DATA_RESOURCE}}
     settings:
       base:
         PRODUCT_NAME: {{APP_NAME}}

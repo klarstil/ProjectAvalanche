@@ -65,6 +65,9 @@ pub struct Xcode {
     pub game_center: bool,
     /// Include the iCloud key-value store entitlement (off with `--no-icloud` for teams that cannot sign it).
     pub icloud: bool,
+    /// Dev loop: the Mac's dev-data server URL (`--dev-data`). When set, `GameData` stays out of the app bundle and
+    /// `<stage>/devdata.json` names the server instead (the app mirrors the data into Caches).
+    pub dev_data: Option<String>,
 }
 
 impl Xcode {
@@ -165,6 +168,8 @@ impl Xcode {
         let info_plist = absolute(&info_plist)?;
         let entitlements = absolute(&entitlements)?;
         let shell = absolute(&shell)?;
+        let game_data_resource = game_data_resource(&stage, self.dev_data.is_none());
+        let dev_data_resource = dev_data_resource(&stage, self.dev_data.as_deref());
         let values = [
             ("APP_NAME", APP_NAME.to_string()),
             ("BUNDLE_PREFIX", bundle_prefix),
@@ -176,6 +181,8 @@ impl Xcode {
             ("SHELL_SRC", shell),
             ("INFO_PLIST", info_plist.clone()),
             ("ENTITLEMENTS", entitlements.clone()),
+            ("GAME_DATA_RESOURCE", game_data_resource),
+            ("DEV_DATA_RESOURCE", dev_data_resource),
             ("VERSION", env!("CARGO_PKG_VERSION").to_string()),
             ("BUILD", "1".to_string()),
             // The Simulator app is unsigned (`CODE_SIGNING_ALLOWED=NO`), so its entitlements never reach the app:
@@ -198,6 +205,19 @@ impl Xcode {
         fs::write(&info_plist, rendered_plist).with_context(|| format!("writing {info_plist}"))?;
         fs::write(&entitlements, rendered_entitlements).with_context(|| format!("writing {entitlements}"))?;
         println!("wrote {}, {} and {}", self.project_dir.join("project.yml").display(), info_plist, entitlements);
+        let devdata = self.stage.join("devdata.json");
+        match &self.dev_data {
+            Some(url) => {
+                let url = url.trim().trim_end_matches('/');
+                let mut bytes = serde_json::to_vec_pretty(&serde_json::json!({ "url": url }))?;
+                bytes.push(b'\n');
+                fs::write(&devdata, bytes).with_context(|| format!("writing {}", devdata.display()))?;
+                println!("wrote {} (dev data from {url}; GameData stays out of the bundle)", devdata.display());
+            }
+            None => {
+                let _ = fs::remove_file(&devdata);
+            }
+        }
         Ok(())
     }
 
@@ -259,8 +279,27 @@ pub fn xcodebuild_args(project_dir: &Path, config: Config, team: Option<&str>) -
             args.push(OsString::from("-allowProvisioningUpdates"));
         }
     }
+    // Skip dSYM generation: the debug symbols are not part of the loop's output.
+    args.push(OsString::from("DEBUG_INFORMATION_FORMAT=dwarf"));
     args.push(OsString::from("build"));
     Ok(args)
+}
+
+/// The `sources:` entries of the staged `GameData` folder reference, or nothing for a dev build.
+fn game_data_resource(stage: &str, in_bundle: bool) -> String {
+    if in_bundle {
+        format!("      - path: \"{stage}/GameData\"\n        name: GameData\n        type: folder")
+    } else {
+        String::new()
+    }
+}
+
+/// The `sources:` entry of the bundle's `devdata.json`, or nothing for a full build.
+fn dev_data_resource(stage: &str, dev_data: Option<&str>) -> String {
+    match dev_data {
+        Some(_) => format!("      - path: \"{stage}/devdata.json\"\n        name: devdata.json"),
+        None => String::new(),
+    }
 }
 
 /// `<engine>/target/<triple>/release/lib<crate>.a`.
@@ -348,6 +387,9 @@ mod tests {
     #[test]
     fn the_real_project_template_renders_with_no_placeholder_left() {
         let text = fs::read_to_string(platform().join("xcodegen/project.yml.tmpl")).unwrap();
+        let stage = "/tmp/stage";
+        let game_resource = game_data_resource(stage, true);
+        let dev_resource = dev_data_resource(stage, None);
         let values = [
             ("APP_NAME", APP_NAME),
             ("BUNDLE_PREFIX", "org.projavalanche.tvos"),
@@ -355,10 +397,12 @@ mod tests {
             ("TEAM", "AB12CD34EF"),
             ("DEPLOYMENT_TARGET", DEPLOYMENT_TARGET),
             ("STATICLIB", "/tmp/libavalanche_game.a"),
-            ("STAGE", "/tmp/stage"),
+            ("STAGE", stage),
             ("SHELL_SRC", "/tmp/shell"),
             ("INFO_PLIST", "/tmp/stage/xcode/Info.plist"),
             ("ENTITLEMENTS", "/tmp/stage/xcode/ProjectAvalanche.entitlements"),
+            ("GAME_DATA_RESOURCE", game_resource.as_str()),
+            ("DEV_DATA_RESOURCE", dev_resource.as_str()),
             ("VERSION", "0.4.1"),
             ("BUILD", "1"),
         ];
@@ -368,6 +412,39 @@ mod tests {
         assert!(out.contains("/tmp/libavalanche_game.a"));
         assert!(out.contains("GameKit.framework"));
         assert!(out.contains("deploymentTarget:"));
+        assert!(out.contains("/tmp/stage/GameData"), "a full build bundles the data");
+    }
+
+    #[test]
+    fn the_dev_project_omits_game_data_and_includes_devdata_json() {
+        let text = fs::read_to_string(platform().join("xcodegen/project.yml.tmpl")).unwrap();
+        let stage = "/tmp/stage";
+        let game_resource = game_data_resource(stage, false);
+        let dev_resource = dev_data_resource(stage, Some("http://mac.local:8000"));
+        assert!(game_resource.is_empty());
+        let values = [
+            ("APP_NAME", APP_NAME),
+            ("BUNDLE_PREFIX", "org.projavalanche.tvos"),
+            ("BUNDLE_ID", "org.projavalanche.tvos.ab12"),
+            ("TEAM", "AB12CD34EF"),
+            ("DEPLOYMENT_TARGET", DEPLOYMENT_TARGET),
+            ("STATICLIB", "/tmp/libavalanche_game.a"),
+            ("STAGE", stage),
+            ("SHELL_SRC", "/tmp/shell"),
+            ("INFO_PLIST", "/tmp/stage/xcode/Info.plist"),
+            ("ENTITLEMENTS", "/tmp/stage/xcode/ProjectAvalanche.entitlements"),
+            ("GAME_DATA_RESOURCE", game_resource.as_str()),
+            ("DEV_DATA_RESOURCE", dev_resource.as_str()),
+            ("VERSION", "0.4.1"),
+            ("BUILD", "1"),
+        ];
+        let out = crate::template::render(&text, &values).unwrap();
+        assert!(!out.contains("path: \"/tmp/stage/GameData\""), "a dev build leaves GameData out of the bundle:\n{out}");
+        assert!(!out.contains("name: GameData"), "{out}");
+        assert!(out.contains("\"/tmp/stage/devdata.json\""), "{out}");
+        assert!(out.contains("name: devdata.json"), "{out}");
+        assert!(game_data_resource(stage, true).contains("\"/tmp/stage/GameData\""));
+        assert!(dev_data_resource(stage, None).is_empty());
     }
 
     #[test]
@@ -388,6 +465,53 @@ mod tests {
         assert!(out.contains("<key>AvalancheGameCenterEnabled</key>\n\t<true/>"));
         assert!(out.contains("<key>AvalancheICloudEnabled</key>\n\t<false/>"));
         assert!(out.contains("<key>MetalHudEnabled</key>\n\t<false/>"));
+        assert!(
+            out.contains("<key>NSLocalNetworkUsageDescription</key>"),
+            "the dev-data sync needs the local network reason"
+        );
+    }
+
+    #[test]
+    fn writing_a_dev_project_writes_devdata_json_and_removes_it_for_a_full_build() {
+        let root = std::env::temp_dir().join(format!("tvos-bundler-xcode-devdata-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let stage = root.join("Stage");
+        fs::create_dir_all(stage.join("GameData")).unwrap();
+        fs::create_dir_all(stage.join("fonts")).unwrap();
+        fs::write(stage.join("launch.json"), b"[]").unwrap();
+        let mut step = Xcode {
+            stage: stage.clone(),
+            config: Config::Device,
+            bundle_id: "org.projavalanche.tvos.ab12".into(),
+            team: Some("AB12CD34EF".into()),
+            package: "avalanche-game".into(),
+            project_dir: stage.join("xcode"),
+            platform_dir: platform(),
+            staticlib: None,
+            build: false,
+            extended_va: true,
+            game_center: false,
+            icloud: false,
+            dev_data: Some("http://mac.local:8000/".into()),
+        };
+        step.write_project(Path::new("/tmp/libavalanche_game.a")).unwrap();
+        let dev_project = fs::read_to_string(stage.join("xcode/project.yml")).unwrap();
+        assert!(
+            !dev_project.contains("name: GameData"),
+            "dev mode leaves GameData out:\n{dev_project}"
+        );
+        assert!(dev_project.contains("devdata.json"), "{dev_project}");
+        let config: serde_json::Value =
+            serde_json::from_slice(&fs::read(stage.join("devdata.json")).unwrap()).unwrap();
+        assert_eq!(config["url"], "http://mac.local:8000");
+
+        step.dev_data = None;
+        step.write_project(Path::new("/tmp/libavalanche_game.a")).unwrap();
+        let full_project = fs::read_to_string(stage.join("xcode/project.yml")).unwrap();
+        assert!(full_project.contains("name: GameData"), "full mode bundles GameData:\n{full_project}");
+        assert!(!full_project.contains("devdata.json"), "{full_project}");
+        assert!(!stage.join("devdata.json").exists(), "a stale devdata.json is removed");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

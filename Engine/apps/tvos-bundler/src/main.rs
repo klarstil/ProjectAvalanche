@@ -7,6 +7,8 @@
 //! tvos-bundler xcode --config sim                      # Stage/ → xcode/ (project, static library, .app)
 //! tvos-bundler sim --seconds 90 -- --boot-movie skip   # install and run in the Simulator
 //! tvos-bundler build-sim --iso ~/ssx.iso --seconds 90  # all of it, extracting only when needed
+//! tvos-bundler dev-data                                # serve Stage/GameData over the LAN for the device loop
+//! tvos-bundler dev --device "Living Room"              # stage, build a small dev .app, install it, run against dev-data
 //! ```
 //!
 //! The folders come from `$AVALANCHE_GAME_DATA`, default `<main checkout>/Game-Data`; see `bundle.rs`.
@@ -16,6 +18,7 @@
 mod bundle;
 mod check;
 mod device;
+mod devdata;
 mod extract;
 mod paths;
 mod sim;
@@ -235,6 +238,83 @@ enum Command {
         /// An already-built static library: skip the `cargo build` (it must match the configuration's triple).
         #[arg(long, value_name = "FILE")]
         staticlib: Option<PathBuf>,
+        /// Dev loop: serve GameData from the Mac at this URL instead of bundling it (the app writes the URL to
+        /// `<stage>/devdata.json` and syncs `Stage/GameData` into Library/Caches).
+        #[arg(long, value_name = "URL")]
+        dev_data: Option<String>,
+    },
+    /// Serve `Stage/GameData` to the Apple TV (and Simulator) over the local network for the device loop.
+    DevData {
+        /// The stage root (default `<game data>/Stage`).
+        #[arg(long, value_name = "DIR")]
+        stage: Option<PathBuf>,
+        /// The port to listen on (default 8000).
+        #[arg(long, value_name = "PORT", default_value_t = 8000)]
+        port: u16,
+        /// The bind address (default `0.0.0.0`: the local network).
+        #[arg(long, value_name = "ADDR")]
+        host: Option<String>,
+    },
+    /// Fast device loop: stage, build a dev app (no GameData in its bundle), install the `.app` directly and run it
+    /// against a running `dev-data` server. The app mirrors only changed data files into Library/Caches.
+    Dev {
+        /// The ISO; needed only when `Extracted/` is missing or unfinished.
+        #[arg(long, value_name = "ISO")]
+        iso: Option<PathBuf>,
+        /// The extraction to stage (default `<game data>/Extracted`).
+        #[arg(long, value_name = "DIR")]
+        data: Option<PathBuf>,
+        /// The stage root (default `<game data>/Stage`).
+        #[arg(long, value_name = "DIR")]
+        stage: Option<PathBuf>,
+        /// The Apple TV's UDID or name (default the first paired one).
+        #[arg(long, value_name = "UDID|NAME")]
+        device: Option<String>,
+        /// The app's bundle id (default `org.projavalanche.tvos.<team>`, stable across runs).
+        #[arg(long, value_name = "ID")]
+        bundle_id: Option<String>,
+        /// The Apple Developer Team ID (default: the Mac's first Apple Development identity).
+        #[arg(long, value_name = "TEAM")]
+        team: Option<String>,
+        /// The crate with the `staticlib`.
+        #[arg(long, value_name = "PACKAGE", default_value = "avalanche-game")]
+        package: String,
+        /// The Mac's dev-data URL (default `http://<LocalHostName>.local:<port>`).
+        #[arg(long, value_name = "URL")]
+        dev_data: Option<String>,
+        /// The port the `dev-data` server listens on (default 8000).
+        #[arg(long, value_name = "PORT", default_value_t = 8000)]
+        port: u16,
+        /// Use the stage as it is (do not stage again).
+        #[arg(long)]
+        no_stage: bool,
+        /// An already-built static library: skip the `cargo build`.
+        #[arg(long, value_name = "FILE")]
+        staticlib: Option<PathBuf>,
+        /// Omit the Extended Virtual Addressing entitlement (Personal Teams cannot sign it).
+        #[arg(long)]
+        no_extended_va: bool,
+        /// Omit the Game Center entitlement (Personal Teams cannot sign it).
+        #[arg(long)]
+        no_game_center: bool,
+        /// Omit the iCloud key-value store entitlement (Personal Teams cannot sign it).
+        #[arg(long)]
+        no_icloud: bool,
+        /// Where the console log goes when --seconds is given (default `demos/S5/<timestamp>`).
+        #[arg(long, value_name = "DIR")]
+        demo: Option<PathBuf>,
+        /// Capture the app's console for this many seconds after installing (the first sync's progress is there).
+        #[arg(long, value_name = "N")]
+        seconds: Option<u64>,
+        /// Collect the perf tables beside `console.log` (with --seconds).
+        #[arg(long)]
+        perf: bool,
+        /// A variable for the app, `K=V` (repeatable).
+        #[arg(long = "env", value_name = "K=V")]
+        env: Vec<String>,
+        /// The game's own arguments, after `--`.
+        #[arg(last = true)]
+        args: Vec<String>,
     },
     /// Install the app on a booted Apple TV Simulator, run it, and keep its console.
     Sim {
@@ -460,6 +540,7 @@ fn options(command: Command) -> Options {
             no_icloud,
             platform_dir,
             staticlib,
+            dev_data,
         } => {
             let mut o = Options::new(Action::Xcode);
             o.config = config;
@@ -469,6 +550,7 @@ fn options(command: Command) -> Options {
             o.project_dir = project_dir;
             o.platform_dir = platform_dir;
             o.staticlib = staticlib;
+            o.dev_data = dev_data;
             if let Some(stage) = stage {
                 o.stage = stage;
             }
@@ -476,6 +558,62 @@ fn options(command: Command) -> Options {
             o.no_extended_va = no_extended_va;
             o.no_game_center = no_game_center;
             o.no_icloud = no_icloud;
+            o
+        }
+        Command::DevData { stage, port, host } => {
+            let mut o = Options::new(Action::DevData);
+            if let Some(stage) = stage {
+                o.stage = stage;
+            }
+            o.dev_port = port;
+            o.dev_host = host;
+            o
+        }
+        Command::Dev {
+            iso,
+            data,
+            stage,
+            device,
+            bundle_id,
+            team,
+            package,
+            dev_data,
+            port,
+            no_stage,
+            staticlib,
+            no_extended_va,
+            no_game_center,
+            no_icloud,
+            demo,
+            seconds,
+            perf,
+            env,
+            args,
+        } => {
+            let mut o = Options::new(Action::Dev);
+            o.iso = iso;
+            if let Some(data) = data {
+                o.data = data;
+            }
+            if let Some(stage) = stage {
+                o.stage = stage;
+            }
+            o.device = device;
+            o.bundle_id = bundle_id;
+            o.team = team;
+            o.package = package;
+            o.dev_data = dev_data;
+            o.dev_port = port;
+            o.no_stage = no_stage;
+            o.staticlib = staticlib;
+            o.no_extended_va = no_extended_va;
+            o.no_game_center = no_game_center;
+            o.no_icloud = no_icloud;
+            o.demo = demo;
+            o.seconds = seconds;
+            o.perf = perf;
+            o.env = env;
+            o.game_args = args;
             o
         }
         Command::Sim { app, bundle_id, demo, seconds, device, stage, perf, env, args } => {

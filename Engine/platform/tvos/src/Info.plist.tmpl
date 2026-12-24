@@ -31,6 +31,11 @@
 	     MTL_HUD_ENABLED=1 / MTL_HUD_LOG_ENABLED=1 / MTL_HUD_ENCODER_TIMING_ENABLED=1 in its environment. -->
 	<key>MetalHudEnabled</key>
 	{{METAL_HUD_BOOL}}
+	<!-- Dev loop: the app syncs development game data from the Mac over the local network
+	     (Engine/apps/game/src/devdata.rs). tvOS asks the player once; deny it and a dev build falls back to its
+	     bundle (a full build) or fails to boot (a dev build). -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Loads development game data from the Mac on the local network.</string>
 	<!-- The app is an arm64 tvOS app; the Apple TV 4K (A19) is arm64. -->
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>
