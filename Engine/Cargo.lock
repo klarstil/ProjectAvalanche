@@ -666,12 +666,14 @@ version = "0.4.4"
 dependencies = [
  "anyhow",
  "bevy",
+ "blake3",
  "block2 0.6.2",
  "clap",
  "objc2-foundation 0.3.2",
  "serde_json",
  "ssx-assets",
  "ssx-bevy",
+ "ssx-content",
  "ssx-core",
  "ssx-files",
 ]

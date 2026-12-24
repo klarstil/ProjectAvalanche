@@ -2,7 +2,9 @@
 //!
 //! What tvOS has no equivalent of, and what this does instead (plan D9):
 //! - No current directory with the checkout: the data are inside the app bundle (`<App>.app/GameData`, staged by
-//!   `tvos-bundler`), passed as `--big-root`.
+//!   `tvos-bundler`), passed as `--big-root`. For the fast device loop (`tvos-bundler dev`), a dev-data URL
+//!   (`SSX_DEV_DATA` or the bundle's `devdata.json`) makes the app mirror `Stage/GameData` from the Mac's
+//!   `tvos-bundler dev-data` server into `Library/Caches/ProjectAvalanche/DevData` instead and pass that as the root.
 //! - No writable home: `Library/Caches/ProjectAvalanche` is the writable folder (settings and saves). The game reads
 //!   `PROJECT_AVALANCHE_HOME` before anything else, so it is set here first; `ssx_assets::setup::app_dir()` has the same
 //!   tvOS branch for a caller that arrives without it.
@@ -163,10 +165,11 @@ fn run_from_bundle() -> Result<()> {
     watch_cloud_changes();
     report_achievements_file(&paths);
 
+    let data = data_root(&resources, &home)?;
     let mut args = vec![
         "avalanche-game".to_string(),
         "--big-root".to_string(),
-        resources.join("GameData/big").to_string_lossy().into_owned(),
+        data.join("big").to_string_lossy().into_owned(),
         "--save".to_string(),
         paths.save.to_string_lossy().into_owned(),
         "--no-mods".to_string(),
@@ -175,7 +178,7 @@ fn run_from_bundle() -> Result<()> {
     ];
     // The bundler installs the user's DLC dump into `GameData/DLC`; mount it as the game's base content. The title
     // update, when the same dump had one, is the folder `DLC/Title Updates`.
-    let dlc = resources.join("GameData/DLC");
+    let dlc = data.join("DLC");
     if dlc.is_dir() && !env_off("SSX_DLC") {
         args.push("--dlc-root".into());
         args.push(dlc.to_string_lossy().into_owned());
@@ -185,7 +188,7 @@ fn run_from_bundle() -> Result<()> {
             args.push(tu.to_string_lossy().into_owned());
         }
     }
-    let odr = resources.join("GameData/Odr/index.tsv");
+    let odr = data.join("Odr/index.tsv");
     if odr.is_file() && !env_off("SSX_ODR") {
         args.push("--odr-index".into());
         args.push(odr.to_string_lossy().into_owned());
@@ -207,6 +210,35 @@ fn run_from_bundle() -> Result<()> {
 /// Whether `key` is set to a value that means off (`off`, `0`, `false`), like the game's other `SSX_*` switches.
 fn env_off(key: &str) -> bool {
     std::env::var(key).is_ok_and(|v| matches!(v.as_str(), "off" | "0" | "false"))
+}
+
+/// The game data folder: the dev-data mirror in Caches when `SSX_DEV_DATA` or the bundle's `devdata.json` names a
+/// server, else the bundle's `GameData`. A failed sync uses the bundle when it carries data; a dev build (no bundle
+/// data) fails with the sync's error.
+fn data_root(resources: &Path, home: &Path) -> Result<PathBuf> {
+    let Some(url) = crate::devdata::configured_url(resources)? else {
+        return Ok(resources.join("GameData"));
+    };
+    let root = home.join("DevData");
+    match crate::devdata::sync(&url, &root) {
+        Ok(report) => {
+            ssx_core::eprintln!(
+                "tvos: dev data {}: {} file(s), {} downloaded ({}), {} kept, {} removed",
+                report.generation,
+                report.checked,
+                report.downloaded,
+                report.downloaded_bytes,
+                report.kept,
+                report.removed
+            );
+            Ok(root)
+        }
+        Err(e) if resources.join("GameData/big").is_dir() => {
+            ssx_core::eprintln!("tvos: dev data sync failed; using the bundle's GameData: {e:#}");
+            Ok(resources.join("GameData"))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The app bundle's resource folder: `<App>.app`, where the stage put `GameData/`, `fonts/` and `launch.json`.
