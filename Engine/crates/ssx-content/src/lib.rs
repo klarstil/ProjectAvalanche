@@ -5,6 +5,7 @@ pub mod check;
 pub mod data;
 pub mod delivery;
 pub mod deps;
+pub mod devdata;
 pub mod font;
 pub mod gamemode;
 pub mod glob;
