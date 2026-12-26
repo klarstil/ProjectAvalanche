@@ -120,6 +120,51 @@ the launcher offers to copy your files in from the system's folder, which it lea
 RecompLauncher, the game keeps them in RecompLauncher's data folder for it. `PROJECT_AVALANCHE_HOME` names a folder
 over both. **Extras, Files** says which folder is in use and why.
 
+## Play SSX 2012 on macOS
+
+The macOS app is built from source on a Mac; it is not one of the downloads. **The app contains your own disc's
+data: never share it.**
+
+You need a Mac with **Xcode** and the command line tools (`xcode-select --install`), **XcodeGen**
+(`brew install xcodegen`), a Rust toolchain with the macOS target (`rustup target add aarch64-apple-darwin`), and
+your own SSX (2012) Xbox 360 ISO. The app targets macOS 27.0, where MetalFX frame interpolation's APIs are
+available.
+
+1. Build the standalone bundler (`Engine/apps/macos-bundler`), the Mac-side tool that turns your ISO into a
+   self-contained `.app`:
+   ```sh
+   cd Engine && cargo build -p macos-bundler --release && cd ..
+   ```
+2. Build the app. `build` extracts the disc the first time, stages the data lower-cased (with the shipped fonts,
+   `launch.json` and the staged DLC), builds the `avalanche-game` static library, generates the XcodeGen macOS
+   project and outputs `Game-Data/Stage/macos/DerivedData/Build/Products/Release/ProjectAvalanche.app`:
+   ```sh
+   Engine/target/release/macos-bundler build --iso "$AVALANCHE_GAME_DATA/ssx.iso"
+   ```
+   A local build has no team: it is unsigned (ad-hoc signed so arm64 runs) and its Game Center/iCloud capability
+   flags are off. `--team <TEAM ID>` opts into Xcode automatic signing with those entitlements; `--no-game-center`
+   and `--no-icloud` omit them. `GameData` is bundled inside `Contents/Resources/GameData` and the fonts in
+   `Contents/Resources/fonts`; saves and settings live in `~/Library/Application Support/Project Avalanche`. The
+   mod/intro movie decoder `avalanche-movie` is built and bundled beside the executable; the generated project (`Game-Data/Stage/macos/ProjectAvalanche.xcodeproj`) opens in Xcode too.
+3. Run it with a console capture:
+   ```sh
+   Engine/target/release/macos-bundler run --seconds 60 \
+     --env SSX_MEMORY_LOG=10 \
+     -- --boot-movie skip --launch exp_alps_grandgolliat_drop_1_race@12 --autoplay
+   ```
+   The console goes to `Game-Data/demos/macos/<timestamp>/console.log`; `--env K=V` passes a switch and arguments
+   after `--` go to the game. `--app <path>` runs an already built `.app`.
+4. DLC (optional): a `Game-Data/dlc.zip` is installed by `stage` (and `build`) automatically; pass `--dlc <file|folder>`
+   for another dump or `--no-dlc` to leave it out. The app mounts it at startup; `SSX_DLC=off` / `SSX_TU=off` skip it.
+5. Rendering and telemetry match the tvOS app where macOS supports them: HDR/EDR (`SSX_EDR=0` disables), MetalFX
+   upscaling/frame interpolation (`SSX_UPSCALE=metalfx|metalfx-fg`, `SSX_FRAMEGEN=auto|0|1`, runtime support probe),
+   the thermal governor (`SSX_THERMAL=log|govern`, driven by `NSProcessInfo.thermalState`) and memory footprint /
+   pressure logging (`SSX_MEMORY_LOG`, memory-pressure dispatch source). macOS uses BC textures; the bundler does not
+   prebake ASTC.
+
+The app shell, signing/iCloud notes and the full layout are in `Engine/platform/macos/README.md`. Developer ID
+signing and notarization are not part of this build.
+
 ## Play SSX 2012 on tvOS
 
 The tvOS build is made from source on a Mac; it is not one of the downloads. **The app and any IPA made from it
@@ -397,9 +442,9 @@ Project Avalanche covers SSX (2012) only.
 
 ### Which systems does it run on?
 
-Windows x64 and Linux x86-64, plus a headless dedicated server for both. The Apple TV (tvOS) build is made from
-source on a Mac (see [Play SSX 2012 on tvOS](#play-ssx-2012-on-tvos)). There is no macOS desktop build at the
-moment.
+Windows x64 and Linux x86-64, plus a headless dedicated server for both. The Apple TV (tvOS) and native macOS builds
+are made from source on a Mac (see [Play SSX 2012 on macOS](#play-ssx-2012-on-macos) and
+[Play SSX 2012 on tvOS](#play-ssx-2012-on-tvos)).
 
 ### Is Project Avalanche affiliated with EA?
 

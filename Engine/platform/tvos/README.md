@@ -223,13 +223,14 @@ Status: the code and simulator-facing hooks above are implemented; the Living Ro
 
 ## Shell sources, frameworks and HDR/MetalFX
 
-The app shell is `src/main.m` (scene/Game Center/iCloud/memory-warning/thermal-state observers), `src/hdr.m` (the
-main-thread `AVDisplayManager` display criterion, `UIScreen.currentEDRHeadroom` poller and display-switch observer)
-and `src/framegen.m` (the MetalFX `MTLFXFrameInterpolator` / `MTLFXTemporalScaler` bridge, tvOS 27.2+, runtime
-`supportsDevice:` gated). `xcodegen/project.yml.tmpl` links `AVKit` and `CoreMedia` beside the existing frameworks and
-weak-links `MetalFX` on the device SDK only (`OTHER_LDFLAGS[sdk=appletvos*]`); the Simulator SDK has no MetalFX
-framework, so `framegen.m` compiles as an unsupported no-op there and the app still starts on tvOS 26. `SHELL_SRC`
-compiles every `.m` file in this folder.
+The app shell is `src/main.m` (scene/Game Center/iCloud/memory-warning/thermal-state observers) and `src/hdr.m` (the
+main-thread `AVDisplayManager` display criterion, `UIScreen.currentEDRHeadroom` poller and display-switch observer).
+The MetalFX `MTLFXFrameInterpolator` / `MTLFXTemporalScaler` bridge (tvOS 27.2+, runtime `supportsDevice:` gated) is
+the shared `Engine/platform/apple/src/framegen.m`, compiled into both the tvOS and macOS app targets.
+`xcodegen/project.yml.tmpl` links `AVKit` and `CoreMedia` beside the existing frameworks and weak-links `MetalFX` on
+the device SDK only (`OTHER_LDFLAGS[sdk=appletvos*]`); the Simulator SDK has no MetalFX framework, so `framegen.m`
+compiles as an unsupported no-op there and the app still starts on tvOS 26. `SHELL_SRC` compiles every `.m` file in
+this folder; `APPLE_SRC` compiles the shared bridge.
 
 The tvOS build enables HDR/EDR output by default when supported (`SSX_EDR=0` forces the SDR 8-bit path), exposes
 MetalFX upscaling/frame generation opt-in (`SSX_UPSCALE=metalfx|metalfx-fg`, `SSX_FRAMEGEN=1` until the device gate

@@ -4,9 +4,10 @@ Reference for the environment switches and CLI flag added by the tvOS Metal
 texture optimization work (`docs/tvos-porting.md` §7). Most are opt-in diagnostics
 or A/B switches; unset, the game behaves exactly as before.
 
-Set them for a simulator run with `tvos-bundler sim --env SSX_...=...`, for the
-game directly as environment variables, or via `launch.json`. The tvOS app also
-reads `SSX_DLC` / `SSX_TU` / `SSX_DEV_DATA` (see `Engine/platform/tvos/README.md`).
+Set them for a simulator run with `tvos-bundler sim --env SSX_...=...`, for the macOS app with
+`macos-bundler run --env SSX_...=...`, for the game directly as environment variables, or via `launch.json`. The
+tvOS app also reads `SSX_DLC` / `SSX_TU` / `SSX_DEV_DATA` (see `Engine/platform/tvos/README.md`); the macOS app reads
+`SSX_DLC` / `SSX_TU` / `SSX_DEV_DATA` too (see `Engine/platform/macos/README.md`).
 
 ---
 
@@ -73,7 +74,7 @@ reads `SSX_DLC` / `SSX_TU` / `SSX_DEV_DATA` (see `Engine/platform/tvos/README.md
   frame per tick, so a hitch cannot skip frames or reset history. `SSX_FRAMEGEN=auto` (the default) enables
   interpolation when `metalfx-fg` is requested and the interpolator is supported (`SSX_FRAMEGEN=0` resolves
   `metalfx-fg` to `metalfx`; it also stays off on a fixed clock). The MetalFX bridge is
-  `Engine/platform/tvos/src/framegen.m` (tvOS 27.2+, runtime `supportsDevice:` check; the startup log names the
+  `Engine/platform/apple/src/framegen.m` (tvOS 27.2+ / macOS 27.0, runtime `supportsDevice:` check; the startup log names the
   supported scalers). Unsupported platforms, `SSX_EDR=0`, or a failed scaler creation log `framegen: upscale requested
   metalfx -> active off` and run the existing `off` path.
 - **Command-buffer labels and profiling.** wgpu labels its scene/present command buffers and encoders; the raw

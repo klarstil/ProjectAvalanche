@@ -1116,7 +1116,7 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   (`max(GPUEndTime) − min(GPUStartTime)`, Apple's recommended whole-frame GPU interval — command buffers on one queue
   overlap, so summing their durations overcounts). `perf.tsv` and the perf overlay show that number (per-pass splits
   stay 0). The benchmark report distinguishes "measured (whole-frame completion)".
-- **MetalFX (PR-3):** `Engine/platform/tvos/src/framegen.m` wraps the descriptors/scaler/interpolator (runtime
+- **MetalFX (PR-3):** `Engine/platform/apple/src/framegen.m` wraps the descriptors/scaler/interpolator (runtime
   availability + `supportsDevice:`), weak-linked on the device SDK only (`-weak_framework MetalFX`); the Simulator SDK
   has no MetalFX framework, so the bridge compiles as an unsupported no-op there (verified: the simulator startup log
   reports temporal scaler false, frame interpolator false, and `SSX_UPSCALE=metalfx` resolves `requested metalfx ->
