@@ -1128,8 +1128,12 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   delta convention); the interpolator's jitter is converted to MetalFX's image-space pixel shift. The renderer caps
   presentation at 1080p and lets the TV upscale to 4K: winit T59 makes the window and drawable 1920x1080, `hdr.m`
   requests a 1920x1080 HEVC PQ/BT.2020 60 Hz display criterion (a hint), and `render_scale` keeps the scene/output at
-  1080p (only the MetalFX path may drop to 900p under the governor and MetalFX-upscale back to 1080p).
-  `SSX_UPSCALE=metalfx-fg` runs frame interpolation at the current render resolution: the interpolator follows
+  1080p (only the MetalFX path may drop to 900p under the governor and MetalFX-upscale back to 1080p). `metalfx` is
+  the tvOS default: at native 1080p `MetalFxSizes.active` is false (no scaler, scene capture, isolated UI or present
+  camera; the level camera renders the window directly like `off`), and the MetalFX path activates only for the
+  governor's 900p fallback (or frame interpolation); `FrameGenPlugin`'s follow systems run after
+  `render_scale::follow` so the retarget and camera handoff happen in one frame. `SSX_UPSCALE=metalfx-fg` runs frame
+  interpolation at the current render resolution: the interpolator follows
   Apple's sample contract (`requiresPrevColorTexture` YES with explicit ping-pong `prevColorTexture` over two real
   1080p slots; descriptor input = depth/motion render size, output = 1080p), so at native 1080p it runs without a
   temporal scaler and a 900p fallback runs the temporal scaler (900→1080) for real frames and the interpolator
@@ -1152,11 +1156,19 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   command buffers with completion handlers and write a per-frame TSV (presented source, heavy tick, drawable/render
   sizes, present interval, drawable acquire wait, encode/present CPU ms, wgpu GPU ms, raw MetalFX GPU ms, reset
   reason, per-stage GPU ms). `SSX_METAL_CAPTURE` captures a `.gputrace` from `SSX_METAL_CAPTURE_FRAME` for
-  `SSX_METAL_CAPTURE_FRAMES` frames; `SSX_METAL_HUD=1` puts `MetalHudEnabled` into the built Info.plist.
+  `SSX_METAL_CAPTURE_FRAMES` frames (the app also needs `MTL_CAPTURE_ENABLED=1`; without it Metal reports `Capture
+  layer is not inserted`); `SSX_METAL_HUD=1` puts `MetalHudEnabled` into the built Info.plist, or the app can take
+  `MTL_HUD_ENABLED=1 MTL_HUD_LOG_ENABLED=1 MTL_HUD_ENCODER_TIMING_ENABLED=1` at launch. Device checks on 2026-12-26:
+  `MTL_HUD_LOG_ENABLED=1` prints the `metal-HUD:` frame-interval/GPU series; xctrace Metal System Trace shows the
+  temporal scaler phases at roughly pre 0.9 ms + mid 2.0 ms + post 1.9 ms per frame (about 4.7 ms total) versus the
+  main opaque pass ~1.2 ms; `SSX_METAL_CAPTURE` with `MTL_CAPTURE_ENABLED=1` wrote a 12-frame `.gputrace` whose
+  decoded 1920×1080 outputs are valid scene images (not white).
 - **Thermals / dynamic resolution (PR-5):** `main.m` observes `NSProcessInfoThermalStateDidChangeNotification`;
   `render/thermal.rs` defaults to `govern` (use `SSX_THERMAL=log` for diagnostics, `off` to disable). A 3 s warmup
   after each level load ignores the load hitch and single outliers. Sustained hot conditions (`Serious`/`Critical`,
-  smoothed frame time > 18 ms for 1 s, or GPU > 22 ms) multiply particles first (0.65), then — only when the MetalFX
+  smoothed frame time > 18 ms for 1 s, GPU > 22 ms, or at least 3 of the last 120 raw frames missing a 60 Hz interval
+  — a frame over 20 ms, so repeated 33 ms frames count even when the smoothed time stays below 18 ms) multiply
+  particles first (0.65), then — only when the MetalFX
   temporal scaler is available — drop the render from 1080p to 900p (jumping straight to 900p above 24 ms/frame) and
   restore in reverse after 3 s cool (frame < 16.8 ms, GPU < 18 ms). `perf.tsv` carries `thermal` and `render_h`
   (the actual rendered height, published by the display path as `ActiveRenderHeight`); the detailed overlay adds a
@@ -1169,6 +1181,21 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   the old 1080p target size for one frame while its main texture was shared with the level camera's 900p target,
   and the Core2d pass paired a 1600×900 color attachment with a 1920×1080 depth attachment (wgpu validation error on
   the transition).
+- **Screenshots, EDR and world check:** the window texture is linear Display P3 scaled by `paper_white`; the screenshot
+  observer now converts `Rgba16Float` captures back through the inverse Display P3 matrix, divides by `paper_white` and
+  applies the sRGB transfer function before building the 8-bit PNG (previously the raw linear values were written and
+  every capture looked near-black, making the centre-region world check fail). Ride shots taken while the NIS sets
+  `BLN_DisableWorldRender` are not world-checked (a dark cinematic is expected); the gameplay shots pass the check.
+  The heightfield's periodic `contact false` log appears only during the NIS and in air; it stamps normally (`contact
+  true`) as soon as the rider lands.
+- **Device validation (2026-12-24..26):** the A–E matrix ran with `--autoplay` (real riding). At native 1080p the off /
+  `metalfx` direct path averages ~117 frames/2 s with occasional 33 ms frames; the default tvOS `metalfx` run stepped
+  to 900p after the missed-vsync governor and held 120 frames/2 s in 17 of 18 ride windows at nominal thermal (16.68
+  ms avg, p95 ≤16.88 ms, GPU 13.6–16.3 ms, no validation errors). `metalfx-fg` is net-negative on this device at both
+  1080p and 900p (25/23.6 ms average frame; raw MetalFX GPU ~17 ms under load), staying opt-in; its 900p path
+  (1600×900→1920×1080 scaler + interpolator) runs cleanly with alternating real/interpolated frames and only the
+  startup resets. Back-to-back runs drive the Apple TV into `Serious`/`Critical` thermal state; those runs are
+  recorded in `perf.tsv`'s `thermal` column and are slower for every mode.
 - **Budget matrix:** see the merged plan's §9 and `docs/tvos-flags.md`; output is capped at 1080p (the TV upscales to
   4K), with 900p only as the governor fallback.
 

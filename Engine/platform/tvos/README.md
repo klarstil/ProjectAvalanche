@@ -158,6 +158,21 @@ tvos-bundler dev --device "Living Room" --seconds 120
   `Stage/.devdata-cache.tsv`). Later code-only runs download nothing and install only the ~125 MB `.app`; a changed data
   file downloads just that file, and files the manifest no longer lists are removed from the mirror. The console
   (`--seconds`) shows the sync progress.
+- **Fresh-container first sync:** the in-app sync of ~18,569 files takes longer than tvOS's 20 s launch watchdog, so
+  `dev` seeds a container that has no `Library/Caches/ProjectAvalanche/DevData/.sync.tsv` itself: it copies the staged
+  `GameData` and the server manifest state over CoreDevice before launching (first run takes a few minutes; later runs
+  see `.sync.tsv` and go back to the fast in-app changed-file sync). A manually installed dev build without that seed
+  can do the same once (substitute the port and bundle id):
+  ```sh
+  curl -s http://<Mac-IP>:8000/manifest -o /tmp/devseed.sync.tsv
+  xcrun devicectl device copy to --device "Living Room" --domain-type appDataContainer \
+    --domain-identifier org.projavalanche.tvos.<team> --remove-existing-content true \
+    --source Game-Data/Stage/GameData --destination Library/Caches/ProjectAvalanche/DevData
+  xcrun devicectl device copy to --device "Living Room" --domain-type appDataContainer \
+    --domain-identifier org.projavalanche.tvos.<team> --source /tmp/devseed.sync.tsv \
+    --destination Library/Caches/ProjectAvalanche/DevData/.sync.tsv
+  ```
+  The next run reports `0 downloaded (...) kept` and boots normally.
 - `dev` writes `Stage/devdata.json` (the server URL) into the dev `.app` and renders the Xcode project without the
   `GameData` folder reference; `xcodebuild build` signs the `.app` and `devicectl install app` installs that directory
   directly — no `archive`, `-exportArchive` or IPA. `--dev-data <URL>` overrides the default
@@ -232,11 +247,12 @@ the device SDK only (`OTHER_LDFLAGS[sdk=appletvos*]`); the Simulator SDK has no 
 compiles as an unsupported no-op there and the app still starts on tvOS 26. `SHELL_SRC` compiles every `.m` file in
 this folder; `APPLE_SRC` compiles the shared bridge.
 
-The tvOS build enables HDR/EDR output by default when supported (`SSX_EDR=0` forces the SDR 8-bit path), exposes
-MetalFX upscaling/frame generation opt-in (`SSX_UPSCALE=metalfx|metalfx-fg`, `SSX_FRAMEGEN=1` until the device gate
-passes), reads whole-frame GPU times from Metal completion handlers (T55), and logs the thermal state
-(`SSX_THERMAL=log|govern`). The flags are documented in `docs/tvos-flags.md` and the architecture in
-`docs/tvos-porting.md` §7.12/§7.16.
+The tvOS build enables HDR/EDR output by default when supported (`SSX_EDR=0` forces the SDR 8-bit path) and defaults
+`SSX_UPSCALE` to `metalfx` (`metalfx-fg` frame generation stays opt-in; `off` forces the plain 1080p path). `metalfx`
+renders native 1080p frames directly without the scaler and only activates the MetalFX temporal scaler when the
+thermal governor drops to 900p (tvOS 27.2+ and runtime support; otherwise resolves to `off`). The build reads
+whole-frame GPU times from Metal completion handlers (T55) and logs the thermal state (`SSX_THERMAL=log|govern`). The
+flags are documented in `docs/tvos-flags.md` and the architecture in `docs/tvos-porting.md` §7.12/§7.16.
 
 ## Notes
 

@@ -241,9 +241,10 @@ The platform notes, the app shell and the full device checklist are in `Engine/p
 the SDR 8-bit path): an `Rgba16Float` extended-linear Display P3 swapchain, a 1920×1080 window and Metal drawable
 (`winit` T59, so the TV performs the 4K upscale and the renderer never targets 3840×2160), an EDR display mapper over
 the unchanged SSX code-space look, an isolated linear UI texture, and a hardware GPU timing source (Metal
-command-buffer completion handlers, whole-frame). `SSX_UPSCALE=metalfx|metalfx-fg` selects MetalFX temporal
-upscaling / frame interpolation (tvOS 27.2+; frame interpolation uses explicit ping-pong previous-color textures and
-alternates 30 Hz render / 60 Hz present). The thermal governor (`SSX_THERMAL=log|govern`, default `govern`) logs
+command-buffer completion handlers, whole-frame). `SSX_UPSCALE=metalfx` is the tvOS default: native 1080p frames
+render directly (no scaler) and the governor may drop to 900p, where MetalFX temporal upscales back to 1080p;
+`metalfx-fg` opts into frame interpolation (tvOS 27.2+; explicit ping-pong previous-color textures and deterministic
+30 Hz render / 60 Hz present). The thermal governor (`SSX_THERMAL=log|govern`, default `govern`) logs
 `NSProcessInfo.thermalState` and, after a 3 s level-load warmup, sheds particles and then drops the MetalFX render
 from 1080p to 900p only when the MetalFX scaler is available (no 810p). FIFO present pacing is the sole pacer on tvOS
 (`bevy_framepace` and `SSX_FPS_CAP` are gone; `SSX_PRESENT_MIN_MS` remains opt-in). The full flag list is in
@@ -286,12 +287,16 @@ end took about 2.0–2.6 s.
 Across all runs `devicectl` found no `JetsamEvent` for the app. Those runs predate T55: the perf tables then
 carried no GPU times because Metal reported no timestamp queries inside encoders. Since T55 the
 `MTLCommandBuffer` completion handler (`GPUStartTime`/`GPUEndTime`) fills `perf.tsv`'s `gpu_frame`/`gpu_p95` and the
-overlay's `Detailed` GPU line with whole-frame completion times (the per-pass columns stay 0). A device validation
-run on 2026-12-24 confirmed the 1920×1080 window and drawable, native 1080p `metalfx-fg` alternating
-real/interpolated at 60 Hz (present interval p50 16.88 ms, p95 19.4 ms; 422 real / 421 interpolated frames, only the
-two startup history resets) and the 900p thermal fallback (`metalfx` 1600×900→1920×1080, 16.68 ms average frame
-after the step, no validation errors). The full measurement matrix (including 900p `metalfx-fg` and `xctrace`) is
-still pending; `SSX_FRAMEGEN_TSV`, `SSX_METAL_CAPTURE` and `SSX_METAL_HUD=1` provide the profiling instrumentation.
+overlay's `Detailed` GPU line with whole-frame completion times (the per-pass columns stay 0). Device validation runs
+on 2026-12-24/26 confirmed the 1920×1080 window and drawable, the default tvOS `metalfx` mode renders native 1080p
+directly (no scaler) and its missed-vsync governor steps to 900p, where a cooled 60 s ride held 120 frames/2 s in 17
+of 18 windows (16.68 ms average, p95 ≤16.88 ms, GPU 13.6–16.3 ms, no validation errors). The A–E matrix (snow off/on)
+shows `metalfx-fg` is net-negative at 1080p and 900p on this device (25/23.6 ms average frame, raw MetalFX GPU ~17 ms
+under load) so it stays opt-in; 900p `metalfx-fg` alternation/reset cadence and its 1600×900→1920×1080 path were
+verified. HUD logging (`MTL_HUD_LOG_ENABLED=1`) works, and xctrace Metal System Trace measured the temporal scaler
+phases at ~4.7 ms/frame (pre 0.9 / mid 2.0 / post 1.7 ms) versus the main opaque pass ~1.2 ms. The full matrix tables
+and traces are in `Game-Data/demos/S5/2026-12-26-matrix`; `SSX_FRAMEGEN_TSV`, `SSX_METAL_CAPTURE` (with
+`MTL_CAPTURE_ENABLED=1`), `SSX_METAL_HUD` and `SSX_THERMAL_FORCE=900` provide the profiling instrumentation.
 
 ## SSX 2012 DLC, title update and level 15
 
