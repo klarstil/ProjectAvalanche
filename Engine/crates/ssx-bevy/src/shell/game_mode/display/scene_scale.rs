@@ -263,6 +263,18 @@ mod tests {
 
     #[test]
     fn a_levels_ui_moves_to_the_scaled_scenes_camera_and_back() {
+        // This exercises the FSR (SDR) scene-scale path; Apple platforms now default EDR on (T61).
+        struct EdrOff(Option<std::ffi::OsString>);
+        impl Drop for EdrOff {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => unsafe { std::env::set_var("SSX_EDR", v) },
+                    None => unsafe { std::env::remove_var("SSX_EDR") },
+                }
+            }
+        }
+        let _edr = EdrOff(std::env::var_os("SSX_EDR"));
+        unsafe { std::env::set_var("SSX_EDR", "0") };
         let mut app = App::new();
         app.insert_resource(Assets::<Image>::default()).insert_resource(RenderScale::off());
         register(&mut app, ResolutionScale::Quality);
