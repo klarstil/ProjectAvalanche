@@ -114,6 +114,14 @@ pub fn folder() -> Option<&'static Path> {
             if let Some(dir) = files.map(|d| d.join(FOLDER)).filter(|d| d.is_dir()) {
                 return Some(dir);
             }
+            // The macOS app bundle keeps the fonts in `Contents/Resources/fonts` (Xcode copies them before signing).
+            if let Some(dir) = files
+                .and_then(|d| d.parent())
+                .map(|contents| contents.join("Resources").join(FOLDER))
+                .filter(|d| holds_this_manifest(d))
+            {
+                return Some(dir);
+            }
             let mut starts: Vec<PathBuf> = Vec::new();
             starts.extend(std::env::current_dir().ok());
             starts.extend(files.map(Path::to_path_buf));

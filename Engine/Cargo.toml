@@ -28,6 +28,7 @@ members = [
     "crates/ssx-discord",
     "apps/tvos-smoke",
     "apps/tvos-bundler",
+    "apps/macos-bundler",
     "crates/ssx-modindex",
     "crates/ssx-winres",
     "crates/ssx-update",

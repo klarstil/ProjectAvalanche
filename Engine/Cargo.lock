@@ -6386,6 +6386,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "macos-bundler"
+version = "0.5.0-dev"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "serde_json",
+ "ssx-assets",
+ "ssx-content",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
