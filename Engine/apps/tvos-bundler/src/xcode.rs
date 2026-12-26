@@ -168,6 +168,7 @@ impl Xcode {
         let info_plist = absolute(&info_plist)?;
         let entitlements = absolute(&entitlements)?;
         let shell = absolute(&shell)?;
+        let apple = absolute(&self.platform_dir.join("../apple/src"))?;
         let game_data_resource = game_data_resource(&stage, self.dev_data.is_none());
         let dev_data_resource = dev_data_resource(&stage, self.dev_data.as_deref());
         let values = [
@@ -179,6 +180,7 @@ impl Xcode {
             ("STATICLIB", staticlib),
             ("STAGE", stage),
             ("SHELL_SRC", shell),
+            ("APPLE_SRC", apple),
             ("INFO_PLIST", info_plist.clone()),
             ("ENTITLEMENTS", entitlements.clone()),
             ("GAME_DATA_RESOURCE", game_data_resource),
@@ -396,6 +398,7 @@ mod tests {
             ("STATICLIB", "/tmp/libavalanche_game.a"),
             ("STAGE", stage),
             ("SHELL_SRC", "/tmp/shell"),
+            ("APPLE_SRC", "/tmp/apple"),
             ("INFO_PLIST", "/tmp/stage/xcode/Info.plist"),
             ("ENTITLEMENTS", "/tmp/stage/xcode/ProjectAvalanche.entitlements"),
             ("GAME_DATA_RESOURCE", game_resource.as_str()),
@@ -428,6 +431,7 @@ mod tests {
             ("STATICLIB", "/tmp/libavalanche_game.a"),
             ("STAGE", stage),
             ("SHELL_SRC", "/tmp/shell"),
+            ("APPLE_SRC", "/tmp/apple"),
             ("INFO_PLIST", "/tmp/stage/xcode/Info.plist"),
             ("ENTITLEMENTS", "/tmp/stage/xcode/ProjectAvalanche.entitlements"),
             ("GAME_DATA_RESOURCE", game_resource.as_str()),

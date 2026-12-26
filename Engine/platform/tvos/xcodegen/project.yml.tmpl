@@ -32,6 +32,9 @@ targets:
         name: shell
         excludes:
           - "Info.plist.tmpl"
+      # The shared Apple MetalFX bridge (Engine/platform/apple/src/framegen.m), used by the tvOS and macOS shells.
+      - path: "{{APPLE_SRC}}"
+        name: apple
       # The staged game data as a folder reference: it stays one folder in the bundle (13 000 files, not 13 000
       # resources), and the app reads it at its path. Dev builds (`xcode --dev-data`, `dev`) leave it out: the app
       # syncs Stage/GameData from the Mac into Library/Caches instead (Engine/apps/game/src/devdata.rs).

@@ -1,11 +1,11 @@
-// Project Avalanche tvOS patch (HDR/EDR + MetalFX, PR-3 S-01).
+// Project Avalanche tvOS patch (HDR/EDR + MetalFX, PR-3 S-01); shared Apple platform bridge for tvOS and macOS.
 //
-// The MetalFX bridge (MTLFXFrameInterpolator / MTLFXTemporalScaler are tvOS 27.2+). The Rust side (`render/framegen.rs`)
-// calls these C entry points with raw Metal object pointers obtained through `wgpu-hal`'s `as_hal` accessors (T56):
-// the device, command queue/command buffer, and the textures of the frame. Every entry point is gated on runtime
-// availability and a nil scaler/interpolator is returned when the device does not support MetalFX, so the game keeps
-// its SDR 60 Hz path on older Apple TVs. The Simulator SDK has no MetalFX framework: `__has_include` compiles the
-// bridge as unsupported no-ops there, and the device SDK weak-links MetalFX (project.yml.tmpl).
+// The MetalFX bridge (MTLFXFrameInterpolator / MTLFXTemporalScaler). The Rust side (`render/framegen.rs`) calls these
+// C entry points with raw Metal object pointers obtained through `wgpu-hal`'s `as_hal` accessors (T56): the device,
+// command queue/command buffer, and the textures of the frame. Every entry point is gated on runtime availability and
+// a nil scaler/interpolator is returned when the device does not support MetalFX, so the game keeps its SDR path on
+// older systems. The tvOS Simulator SDK has no MetalFX framework: `__has_include` compiles the bridge as unsupported
+// no-ops there, and the device SDK weak-links MetalFX (project.yml.tmpl).
 
 #import <Metal/Metal.h>
 #if __has_include(<MetalFX/MetalFX.h>)
@@ -13,6 +13,18 @@
 #define AVALANCHE_HAVE_METALFX 1
 #else
 #define AVALANCHE_HAVE_METALFX 0
+#endif
+
+// MetalFX frame interpolation arrived on macOS 26.0 and tvOS 27.2; the macOS 27.0-only content properties and matrices
+// are used by the interpolator. Keep one availability predicate per platform.
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+#define AVALANCHE_METALFX_AVAILABLE @available(macOS 27.0, *)
+#define AVALANCHE_METAL4FX_AVAILABLE @available(macOS 27.0, *)
+#define AVALANCHE_METAL_CAPTURE_AVAILABLE @available(macOS 10.15, *)
+#else
+#define AVALANCHE_METALFX_AVAILABLE @available(tvOS 27.2, *)
+#define AVALANCHE_METAL4FX_AVAILABLE @available(tvOS 27.2, *)
+#define AVALANCHE_METAL_CAPTURE_AVAILABLE @available(tvOS 13.0, *)
 #endif
 
 // The per-stage GPU durations of the raw MetalFX command buffers (0 real/temporal, 1 interpolator, 2 spatial).
@@ -112,7 +124,7 @@ static void avalanche_capture_tick(id<MTLDevice> device) {
         return;
     }
     frame++;
-    if (@available(tvOS 13.0, *)) {
+    if (AVALANCHE_METAL_CAPTURE_AVAILABLE) {
         MTLCaptureManager *manager = [MTLCaptureManager sharedCaptureManager];
         if (frame == start) {
             [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
@@ -205,10 +217,10 @@ AvalancheMetalFxSupport avalanche_framegen_supports(void *device) {
         return out;
     }
     id<MTLDevice> dev = (__bridge id<MTLDevice>)device;
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         out.temporal_scaler = [MTLFXTemporalScalerDescriptor supportsDevice:dev] ? 1 : 0;
         out.frame_interpolator = [MTLFXFrameInterpolatorDescriptor supportsDevice:dev] ? 1 : 0;
-        if (@available(tvOS 27.0, *)) {
+        if (AVALANCHE_METAL4FX_AVAILABLE) {
             out.metal4_fx = [MTLFXTemporalScalerDescriptor supportsMetal4FX:dev] &&
                                     [MTLFXFrameInterpolatorDescriptor supportsMetal4FX:dev]
                                 ? 1
@@ -229,7 +241,7 @@ void *avalanche_framegen_temporal_scaler_create(void *device,
     if (device == NULL) {
         return NULL;
     }
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         id<MTLDevice> dev = (__bridge id<MTLDevice>)device;
         MTLFXTemporalScalerDescriptor *desc = [[MTLFXTemporalScalerDescriptor alloc] init];
         desc.colorTextureFormat = (MTLPixelFormat)color_format;
@@ -266,7 +278,7 @@ void avalanche_framegen_temporal_scaler_set_content(void *scaler, int width, int
     if (scaler == NULL) {
         return;
     }
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         id<MTLFXTemporalScaler> s = (__bridge id<MTLFXTemporalScaler>)scaler;
         s.inputContentWidth = (NSUInteger)width;
         s.inputContentHeight = (NSUInteger)height;
@@ -287,7 +299,7 @@ void avalanche_framegen_temporal_scaler_encode(void *scaler,
     if (scaler == NULL || command_buffer == NULL) {
         return;
     }
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         id<MTLFXTemporalScaler> s = (__bridge id<MTLFXTemporalScaler>)scaler;
         id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)command_buffer;
         s.colorTexture = (__bridge id<MTLTexture>)color;
@@ -368,7 +380,7 @@ void avalanche_framegen_temporal_scaler_usage(void *scaler,
     if (scaler == NULL) {
         return;
     }
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         id<MTLFXTemporalScaler> s = (__bridge id<MTLFXTemporalScaler>)scaler;
         if (color != NULL) {
             *color = (unsigned long long)s.colorTextureUsage;
@@ -399,7 +411,7 @@ void *avalanche_framegen_interpolator_create(void *device,
     if (device == NULL) {
         return NULL;
     }
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         id<MTLDevice> dev = (__bridge id<MTLDevice>)device;
         MTLFXFrameInterpolatorDescriptor *desc = [[MTLFXFrameInterpolatorDescriptor alloc] init];
         desc.colorTextureFormat = (MTLPixelFormat)color_format;
@@ -434,7 +446,7 @@ void *avalanche_framegen_spatial_scaler_create(void *device,
     if (device == NULL) {
         return NULL;
     }
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         id<MTLDevice> dev = (__bridge id<MTLDevice>)device;
         MTLFXSpatialScalerDescriptor *desc = [[MTLFXSpatialScalerDescriptor alloc] init];
         desc.colorTextureFormat = (MTLPixelFormat)color_format;
@@ -491,7 +503,7 @@ void avalanche_framegen_interpolator_encode(void *interp,
     if (interp == NULL || command_buffer == NULL) {
         return;
     }
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         id<MTLFXFrameInterpolator> i = (__bridge id<MTLFXFrameInterpolator>)interp;
         id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)command_buffer;
         i.colorTexture = (__bridge id<MTLTexture>)color;
@@ -527,7 +539,7 @@ static void avalanche_encode_temporal_stage(id<MTLCommandBuffer> cb,
                                             int reset,
                                             float motion_scale_x,
                                             float motion_scale_y) {
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         if (temporal != NULL) {
             id<MTLFXTemporalScaler> s = (__bridge id<MTLFXTemporalScaler>)temporal;
             s.colorTexture = (__bridge id<MTLTexture>)color;
@@ -606,7 +618,7 @@ static void avalanche_encode_spatial_stage(id<MTLCommandBuffer> cb,
                                            void *spatial,
                                            void *input,
                                            void *output) {
-    if (@available(tvOS 27.2, *)) {
+    if (AVALANCHE_METALFX_AVAILABLE) {
         if (spatial != NULL && output != NULL) {
             id<MTLFXSpatialScaler> sp = (__bridge id<MTLFXSpatialScaler>)spatial;
             sp.colorTexture = (__bridge id<MTLTexture>)input;
@@ -715,7 +727,7 @@ void avalanche_framegen_frame_submit(void *queue,
             return;
         }
         cb.label = @"ssx_framegen_frame";
-        if (@available(tvOS 27.2, *)) {
+        if (AVALANCHE_METALFX_AVAILABLE) {
             avalanche_encode_temporal_stage(cb,
                                             temporal,
                                             color,
