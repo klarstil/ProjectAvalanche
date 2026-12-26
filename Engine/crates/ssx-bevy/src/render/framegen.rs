@@ -243,7 +243,9 @@ impl Plugin for FrameGenPlugin {
             .add_systems(PreUpdate, resolve_upscale)
             .add_systems(
                 Update,
-                (follow_cadence, follow_fi_camera, follow_jitter, follow_ui_camera, follow_present_camera).chain(),
+                (follow_cadence, follow_fi_camera, follow_jitter, follow_ui_camera, follow_present_camera)
+                    .chain()
+                    .after(crate::shell::game_mode::Retarget),
             );
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -311,12 +313,13 @@ pub fn metal_jitter(offset: Vec2) -> Vec2 {
 
 fn follow_jitter(
     mode: Option<Res<UpscaleMode>>,
+    sizes: Option<Res<MetalFxSizes>>,
     cadence: Option<Res<FrameCadence>>,
     mut cameras: Query<(Entity, Option<&mut TemporalJitter>), With<GamePostCamera>>,
     mut commands: Commands,
     mut count: Local<u32>,
 ) {
-    let active = mode.is_some_and(|m| m.is_metalfx());
+    let active = mode.is_some_and(|m| m.is_metalfx()) && sizes.as_ref().is_some_and(|s| s.active);
     if active {
         if cadence.as_ref().is_none_or(|c| c.heavy) {
             *count = count.wrapping_add(1).max(1);
@@ -402,10 +405,13 @@ fn follow_fi_camera(
 fn follow_ui_camera(
     mut commands: Commands,
     mode: Option<Res<UpscaleMode>>,
+    sizes: Option<Res<MetalFxSizes>>,
     levels: Query<(Entity, Has<crate::ui::UiCamera>), With<GamePostCamera>>,
     mut ui_cams: Query<(Entity, &mut Camera, Has<crate::ui::UiCamera>), With<MetalFxUiCamera>>,
 ) {
-    let active = mode.is_some_and(|m| m.is_metalfx()) && !levels.is_empty();
+    let active = mode.is_some_and(|m| m.is_metalfx())
+        && sizes.as_ref().is_some_and(|s| s.active)
+        && !levels.is_empty();
     let level = levels.iter().next();
     for (ui_entity, mut camera, ui_has) in &mut ui_cams {
         if camera.is_active != active {
@@ -437,11 +443,14 @@ fn follow_ui_camera(
 
 fn follow_present_camera(
     mode: Option<Res<UpscaleMode>>,
+    sizes: Option<Res<MetalFxSizes>>,
     level: Query<(), With<GamePostCamera>>,
     mut cameras: Query<&mut Camera, With<MetalFxPresentCamera>>,
     mut logged: Local<Option<bool>>,
 ) {
-    let active = mode.is_some_and(|m| m.is_metalfx()) && !level.is_empty();
+    let active = mode.is_some_and(|m| m.is_metalfx())
+        && sizes.as_ref().is_some_and(|s| s.active)
+        && !level.is_empty();
     if *logged != Some(active) {
         let previous = *logged;
         *logged = Some(active);

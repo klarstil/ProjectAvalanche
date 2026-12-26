@@ -809,7 +809,9 @@ fn post_rest(
     }
     let (composite, bind) = &rest.composite;
     fullscreen_pass(&mut ctx, "ssx_post_composite", &rest.destination, composite, bind);
-    if mode.as_deref().is_some_and(|m| m.is_metalfx()) {
+    let metalfx_active = mode.as_deref().is_some_and(|m| m.is_metalfx())
+        && sizes.as_ref().is_some_and(|s| s.active);
+    if metalfx_active {
         // The window main textures are shared with the UI and MetalFX present cameras, which render later in the
         // frame and overwrite the destination with the presented composite/fade. Copy the finished scene into the
         // dedicated MetalFX capture target here, before those cameras run; otherwise MetalFX encodes the present

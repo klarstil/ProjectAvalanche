@@ -36,7 +36,7 @@ struct PresentCamera;
 struct PresentSprite;
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Retarget;
+pub(crate) struct Retarget;
 
 pub(super) fn register(app: &mut App, display: &DisplaySettings, window: (u32, u32)) {
     let size = render_size(window, display.render_height).map_or(UVec2::ONE, |(w, h)| UVec2::new(w, h));
@@ -120,6 +120,7 @@ fn follow(
     // upscale back to 1080p under the thermal governor while still pacing at 60 Hz. Desktop keeps its configured
     // render height.
     let metalfx_mode = mode.as_ref().is_some_and(|m| m.is_metalfx());
+    let interpolated = mode.as_ref().is_some_and(|m| m.is_interpolated());
     let render_height = if cfg!(target_os = "tvos") {
         let native_cap = (physical.y != 1080).then_some(1080u32);
         if metalfx_mode {
@@ -169,7 +170,7 @@ fn follow(
         let next = crate::render::framegen::MetalFxSizes {
             scene: size.unwrap_or(UVec2::new(physical.x, physical.y)),
             output: UVec2::new(physical.x, physical.y),
-            active: mode.as_ref().is_some_and(|m| m.is_metalfx()) && !level.is_empty(),
+            active: metalfx_mode && !level.is_empty() && (interpolated || size.is_some()),
         };
         if *sizes != next {
             *sizes = next;
@@ -222,5 +223,105 @@ fn same_target(a: &RenderTarget, b: &RenderTarget) -> bool {
         (RenderTarget::Window(WindowRef::Entity(a)), RenderTarget::Window(WindowRef::Entity(b))) => a == b,
         (RenderTarget::Image(a), RenderTarget::Image(b)) => a == b,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::change_detection::DetectChanges;
+    use bevy::window::PrimaryWindow;
+
+    fn display_state(render_height: Option<u32>) -> DisplayState {
+        let settings = DisplaySettings { render_height, ..default() };
+        DisplayState {
+            settings: settings.clone(),
+            kept: settings,
+            keeper: None,
+            physical: false,
+            follow_focus: false,
+            notes: Vec::new(),
+            applied: None,
+            waited: 0,
+            backend: None,
+            suspended: false,
+            changed_at: 0.0,
+            requests: Vec::new(),
+            steps: super::super::surface::SurfaceSteps::default(),
+            surface_wait: 0,
+        }
+    }
+
+    #[test]
+    fn a_retargeted_camera_refreshes_its_projection_while_the_metal_fx_ui_camera_stays_on_the_window() {
+        let mut app = App::new();
+        app.insert_resource(Assets::<Image>::default())
+            .insert_resource(RenderScale::off())
+            .insert_resource(display_state(None))
+            .add_systems(Update, follow);
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        let level = app
+            .world_mut()
+            .spawn((Camera3d::default(), crate::render::post::GamePostCamera, Projection::default()))
+            .id();
+        let ui = app
+            .world_mut()
+            .spawn((Camera2d, crate::render::framegen::MetalFxUiCamera, Projection::default()))
+            .id();
+
+        app.update();
+        let before_level = app.world().entity(level).get_ref::<Projection>().unwrap().last_changed();
+        let before_ui = app.world().entity(ui).get_ref::<Projection>().unwrap().last_changed();
+
+        app.world_mut().resource_mut::<DisplayState>().settings.render_height = Some(480);
+        app.update();
+
+        let w = app.world();
+        let level_target = w.entity(level).get::<RenderTarget>();
+        assert!(matches!(level_target, Some(RenderTarget::Image(_))), "the level camera follows the scaled image");
+        assert_ne!(w.entity(level).get_ref::<Projection>().unwrap().last_changed(), before_level);
+        let ui_target = w.entity(ui).get::<RenderTarget>();
+        assert!(
+            matches!(ui_target, Some(RenderTarget::Window(WindowRef::Primary))),
+            "the MetalFX UI camera stays on the 1080p window"
+        );
+        assert_eq!(w.entity(ui).get_ref::<Projection>().unwrap().last_changed(), before_ui);
+        let scale = w.resource::<RenderScale>();
+        assert_eq!(scale.size, UVec2::new(853, 480));
+        assert_eq!(w.resource::<Assets<Image>>().get(&scale.image).map(Image::size), Some(UVec2::new(853, 480)));
+    }
+
+    #[test]
+    fn metalfx_activates_only_for_a_downscale_or_frame_interpolation() {
+        let mut app = App::new();
+        app.insert_resource(Assets::<Image>::default())
+            .insert_resource(RenderScale::off())
+            .insert_resource(display_state(None))
+            .insert_resource(crate::render::post::UpscaleMode::MetalFxTemporal)
+            .insert_resource(crate::render::framegen::MetalFxSizes::default())
+            .add_systems(Update, follow);
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app.world_mut().spawn((Camera3d::default(), crate::render::post::GamePostCamera, Projection::default()));
+
+        app.update();
+        let sizes = *app.world().resource::<crate::render::framegen::MetalFxSizes>();
+        assert!(!sizes.active, "native 1080p temporal-scaler mode presents directly, without the MetalFX path");
+        assert_eq!(sizes.scene, UVec2::new(1280, 720));
+        assert_eq!(sizes.output, UVec2::new(1280, 720));
+
+        app.world_mut().resource_mut::<DisplayState>().settings.render_height = Some(480);
+        app.update();
+        let sizes = *app.world().resource::<crate::render::framegen::MetalFxSizes>();
+        assert!(sizes.active, "a downscale activates the temporal-scaler path");
+        assert_eq!(sizes.scene, UVec2::new(853, 480));
+        assert_eq!(sizes.output, UVec2::new(1280, 720));
+
+        app.world_mut().resource_mut::<DisplayState>().settings.render_height = None;
+        *app.world_mut().resource_mut::<crate::render::post::UpscaleMode>()
+            = crate::render::post::UpscaleMode::MetalFxTemporalInterpolated;
+        app.update();
+        let sizes = *app.world().resource::<crate::render::framegen::MetalFxSizes>();
+        assert!(sizes.active, "frame interpolation runs the MetalFX path even without upscaling");
+        assert_eq!(sizes.scene, sizes.output);
     }
 }

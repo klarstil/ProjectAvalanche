@@ -24,8 +24,18 @@ impl UpscaleMode {
         }
     }
 
+    /// The default when `SSX_UPSCALE` is unset: MetalFX temporal on tvOS (the native 1080p path skips the scaler
+    /// and only the governor's 900p fallback uses it; `active_upscale` resolves back to `off` without support), and
+    /// `off` elsewhere.
+    pub fn default_for_platform(tvos: bool) -> UpscaleMode {
+        if tvos { UpscaleMode::MetalFxTemporal } else { UpscaleMode::Off }
+    }
+
     pub fn from_env() -> UpscaleMode {
-        std::env::var("SSX_UPSCALE").ok().and_then(|v| UpscaleMode::parse(&v)).unwrap_or(UpscaleMode::Off)
+        std::env::var("SSX_UPSCALE")
+            .ok()
+            .and_then(|v| UpscaleMode::parse(&v))
+            .unwrap_or_else(|| UpscaleMode::default_for_platform(cfg!(target_os = "tvos")))
     }
 
     pub fn is_fsr(self) -> bool {
@@ -67,6 +77,8 @@ mod tests {
         assert_eq!(UpscaleMode::parse("metalfx-fg"), Some(UpscaleMode::MetalFxTemporalInterpolated));
         assert_eq!(UpscaleMode::parse("off"), Some(UpscaleMode::Off));
         assert_eq!(UpscaleMode::parse("wat"), None);
+        assert_eq!(UpscaleMode::default_for_platform(true), UpscaleMode::MetalFxTemporal);
+        assert_eq!(UpscaleMode::default_for_platform(false), UpscaleMode::Off);
         for mode in [UpscaleMode::Fsr, UpscaleMode::MetalFxTemporal, UpscaleMode::MetalFxTemporalInterpolated] {
             assert!(!(mode.is_fsr() && mode.is_metalfx()));
         }

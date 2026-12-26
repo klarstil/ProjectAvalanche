@@ -11,6 +11,7 @@ pub use scene_scale::{SceneScale, SupersamplingHolds};
 mod tests;
 
 pub(super) use render_scale::RenderScale;
+pub(crate) use render_scale::Retarget;
 
 use std::path::{Path, PathBuf};
 

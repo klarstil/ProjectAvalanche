@@ -60,6 +60,7 @@ pub use crate::ride::PadScript;
 pub use capture::MenuCapture;
 pub use check::{UiPipelinesReady, WorldCheck, report_pipelines, ride_shot_path, screenshot, ui_cover};
 pub use display::{DisplayCli, DisplayState, WindowSpec, alt_held, print_displays};
+pub(crate) use display::Retarget;
 use frame::{shell_input, shell_step};
 pub use ghosts::ghosts_path;
 pub use live::shown_text;

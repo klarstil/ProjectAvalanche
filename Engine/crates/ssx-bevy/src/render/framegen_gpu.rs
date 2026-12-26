@@ -805,7 +805,7 @@ fn prepare(
         return;
     }
     let key = (sizes.scene, sizes.output);
-    let need_scaler = !fi || upscale;
+    let need_scaler = upscale;
     if need_scaler && (gpu.scaler == 0 || gpu.scaler_key != Some(key)) {
         let replaced = gpu.scaler_key;
         release_fi(&mut gpu);
