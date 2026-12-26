@@ -167,11 +167,12 @@ fn depth_prepass(add: On<Add<GamePostCamera>>, mut commands: Commands) {
 fn follow_gbuffer(
     level: Option<Res<TopogridLevel>>,
     mode: Option<Res<crate::render::post::UpscaleMode>>,
+    sizes: Option<Res<crate::render::framegen::MetalFxSizes>>,
     cameras: Query<(Entity, Has<NormalPrepass>, Has<MotionVectorPrepass>), With<GamePostCamera>>,
     mut commands: Commands,
 ) {
     let wanted = level.is_some_and(|l| l.gbuffer);
-    let motion = mode.is_some_and(|m| m.is_metalfx());
+    let motion = crate::render::framegen::MetalFxSizes::active(mode.as_deref(), sizes.as_deref());
     for (camera, has, has_motion) in &cameras {
         if wanted && !has {
             commands.entity(camera).insert(NormalPrepass);

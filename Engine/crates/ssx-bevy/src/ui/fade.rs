@@ -158,6 +158,7 @@ fn fade_pass(
         FadeViews,
     >,
     mode: Option<Res<crate::render::post::UpscaleMode>>,
+    sizes: Option<Res<crate::render::framegen::MetalFxSizes>>,
     gpu: Option<Res<FadeGpu>>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -167,7 +168,10 @@ fn fade_pass(
         return;
     }
     let (target, has_game_post, is_metalfx_ui) = view.into_inner();
-    if is_metalfx_ui || (has_game_post && mode.as_ref().is_some_and(|m| m.is_metalfx())) {
+    if is_metalfx_ui
+        || (has_game_post
+            && crate::render::framegen::MetalFxSizes::active(mode.as_deref(), sizes.as_deref()))
+    {
         return;
     }
     let Some(uniform) = gpu.uniform.as_ref() else { return };

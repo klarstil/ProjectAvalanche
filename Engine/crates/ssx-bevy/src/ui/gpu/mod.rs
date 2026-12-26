@@ -528,6 +528,7 @@ fn ui_pass(
     >,
     frame: Option<Res<UiFrame>>,
     mode: Option<Res<crate::render::post::UpscaleMode>>,
+    sizes: Option<Res<crate::render::framegen::MetalFxSizes>>,
     pipelines: Option<Res<UiPipelines>>,
     gpu: Res<UiGpu>,
     composited: Option<Res<super::IsUiTextureComposited>>,
@@ -545,7 +546,9 @@ fn ui_pass(
     };
     let get = |id: CachedRenderPipelineId| cache.get_render_pipeline(id).cloned();
     let hdr = crate::render::edr::hdr_ui_enabled();
-    let level_metalfx = is_metalfx_ui || (is_level && mode.as_ref().is_some_and(|m| m.is_metalfx()));
+    let level_metalfx = is_metalfx_ui
+        || (is_level
+            && crate::render::framegen::MetalFxSizes::active(mode.as_deref(), sizes.as_deref()));
     if level_metalfx != *level_log {
         *level_log = level_metalfx;
         if level_metalfx {

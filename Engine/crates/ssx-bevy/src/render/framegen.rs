@@ -148,6 +148,14 @@ pub struct MetalFxSizes {
     pub active: bool,
 }
 
+impl MetalFxSizes {
+    /// Whether the MetalFX path is actually driving this frame (not merely selected): at the native output size it
+    /// is inactive and the ordinary scene/present cameras and UI compositing stay in charge.
+    pub(crate) fn active(mode: Option<&UpscaleMode>, sizes: Option<&MetalFxSizes>) -> bool {
+        mode.is_some_and(|m| m.is_metalfx()) && sizes.is_some_and(|s| s.active)
+    }
+}
+
 /// A one-frame request to reset MetalFX temporal history (camera cut, stage change, resize, display switch).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, ExtractResource)]
 #[extract_app(RenderApp)]
@@ -736,6 +744,17 @@ mod tests {
             UpscaleMode::MetalFxTemporal,
             "a failed interpolator falls back to the temporal scaler"
         );
+    }
+
+    #[test]
+    fn the_metalfx_output_is_active_only_while_the_scaler_path_runs() {
+        let inactive = MetalFxSizes { scene: UVec2::new(1920, 1080), output: UVec2::new(1920, 1080), active: false };
+        let active = MetalFxSizes { scene: UVec2::new(1600, 900), output: UVec2::new(1920, 1080), active: true };
+        assert!(!MetalFxSizes::active(Some(&UpscaleMode::MetalFxTemporal), None));
+        assert!(!MetalFxSizes::active(Some(&UpscaleMode::MetalFxTemporal), Some(&inactive)));
+        assert!(!MetalFxSizes::active(Some(&UpscaleMode::Off), Some(&active)));
+        assert!(MetalFxSizes::active(Some(&UpscaleMode::MetalFxTemporal), Some(&active)));
+        assert!(MetalFxSizes::active(Some(&UpscaleMode::MetalFxTemporalInterpolated), Some(&active)));
     }
 
     #[test]
