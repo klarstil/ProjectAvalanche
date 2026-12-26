@@ -272,7 +272,7 @@ pub(super) fn bevy_mesh(mesh: ObjectMesh) -> Mesh {
         let tangents: Vec<[f32; 4]> = tangents
             .into_iter()
             .enumerate()
-            .map(|(i, [x, y, z])| [x, y, z, signs.get(i).copied().unwrap_or(1.0)])
+            .map(|(i, xyz)| super::tangent_vector(xyz, signs.get(i).copied().unwrap_or(1.0)))
             .collect();
         out.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
     }

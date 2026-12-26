@@ -39,6 +39,28 @@ use ssx_assets::texture_slots::SHADOW_EFFECT;
 
 const ALPHA_CUTOFF: f32 = 0.25;
 
+/// A vertex tangent for Bevy's mesh pipeline: zero-length or non-finite tangents become the all-zero vec4 that
+/// `mesh_tangent_local_to_world` skips normalizing (a zero xyz with a non-zero sign would become NaN).
+pub(crate) fn tangent_vector([x, y, z]: [f32; 3], sign: f32) -> [f32; 4] {
+    if x.is_finite() && y.is_finite() && z.is_finite() && x * x + y * y + z * z > 1e-12 {
+        [x, y, z, sign]
+    } else {
+        [0.0; 4]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tangent_vector;
+
+    #[test]
+    fn zero_or_non_finite_tangents_become_the_all_zero_vec4() {
+        assert_eq!(tangent_vector([0.0, 0.0, 0.0], 1.0), [0.0; 4]);
+        assert_eq!(tangent_vector([f32::NAN, 0.0, 1.0], -1.0), [0.0; 4]);
+        assert_eq!(tangent_vector([1.0, 2.0, 3.0], -1.0), [1.0, 2.0, 3.0, -1.0]);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EffectKind {
     Opaque,

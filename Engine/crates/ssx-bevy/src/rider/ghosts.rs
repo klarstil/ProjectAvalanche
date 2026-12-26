@@ -515,7 +515,10 @@ fn part_mesh(p: &ssx_assets::ghosts::GhostPart) -> Result<Mesh> {
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv.clone());
     }
     if let Some(t) = &m.tangents {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, t.iter().map(|&[x, y, z]| [x, y, z, 1.0]).collect::<Vec<_>>());
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_TANGENT,
+            t.iter().map(|&xyz| crate::render::objects::tangent_vector(xyz, 1.0)).collect::<Vec<_>>(),
+        );
     }
     mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(p.skin.joints.clone()));
     mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, p.skin.weights.clone());
