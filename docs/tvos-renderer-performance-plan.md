@@ -210,11 +210,17 @@ Runs lived in `Game-Data/demos/S5/2026-12-26-matrix` (real `--autoplay` rides, 5
   tvOS, desktop-size fullscreen on macOS), they skipped UI compositing/screen fades and added an unused prepass.
   `MetalFxSizes::active()` now gates all three; the native direct run logs no isolated UI or MetalFX present camera and
   the macOS native smoke run composites normally.
-- **Device validation (`MTL_DEBUG_LAYER=1`, `MTL_SHADER_VALIDATION=1`, report to stderr):** the device logs confirm
-  `Metal API Validation Enabled` and `Metal GPU Validation Enabled`. A short run and a longer run exercised 1 and 19
-  ride windows (45–56 frames/2 s under GPU validation overhead) with **no validation errors**. Under validation the
-  footprint reached ~1.98 GiB with ~115 MiB headroom and the 58 s run ended with signal 9 from memory pressure; no
-  ProjectAvalanche JetsamEvent was written, and the normal runs show no memory warnings and no Jetsam.
+- **Device validation / tangent NaN fix:** global API + GPU validation (`MTL_DEBUG_LAYER=1`, `MTL_SHADER_VALIDATION=1`,
+  report to stderr) surfaced 194 reports of `Invalid Metal usage: INF or NAN detected in interpolant 'world_tangent'`
+  on `pbr_opaque_mesh_pipeline` (`main_opaque_pass_3d`) during ~4 s of the ride. The cause was game meshes (rock
+  boulders, helicopter, bots) carrying zero xyz tangents with a non-zero sign, which passed Bevy's
+  `any(vertex_tangent != vec4(0))` guard and reached `normalize(0)`; fixed in `77f145b` by sanitizing zero/non-finite
+  tangents to the all-zero vec4 (unit-tested). Global validation adds ~2 GiB footprint (~1.98 GiB, 46–115 MiB headroom;
+  signal 9 from memory pressure at ~58 s, no ProjectAvalanche JetsamEvent; normal runs have no memory warnings or
+  Jetsam). Targeted validation (`MTL_SHADER_VALIDATION_DEFAULT_STATE=none`,
+  `MTL_SHADER_VALIDATION_ENABLE_PIPELINES=pbr_opaque_mesh_pipeline`) is the lower-memory re-check; the device re-run is
+  pending because the Apple TV went offline after the Mac moved to a new subnet (earlier validation runs before this
+  fix should not be cited as error-free).
 - **Time Profiler / Metal trace / HUD / GPU capture:** the first Time Profiler capture covered level load/NIS (dominated
   by audio decode and rider/bot loading). A new 8 s steady-ride Time Profiler capture (native 1080p, governor off) shows
   no CPU bottleneck: render thread ≈1.38 s/8 s, four compute pools mostly parked with snow tracks ≈0.2 s/8 s total,
@@ -228,20 +234,26 @@ Runs lived in `Game-Data/demos/S5/2026-12-26-matrix` (real `--autoplay` rides, 5
   seconds with every frame's GPU below 18 ms; the 900p run's GPU p95 was 17.6–18.8 ms with occasional spikes over 18 ms,
   which reset the cool timer. Holding 900p avoids oscillation; 900→1080 recovery remains unobserved on device (covered
   by unit tests; `SSX_THERMAL_FORCE=900` ignores recovery by design).
-- **macOS smoke test:** rebuilt the native app and ran 30–35 s `metalfx` autoplay rides (`SSX_THERMAL=govern`). EDR
-  reported headroom 1.2 (potential 16.0), MetalFX reported temporal scaler + interpolator + Metal 4 FX support, the
-  fullscreen 2992×1878 output stayed on the native direct path (no scaler/present camera), and the app exited cleanly
-  with no render errors. macOS still defaults `SSX_UPSCALE` to `off`; decide whether to cap macOS fullscreen with
-  `--render-height 1080` (it currently renders the display's own resolution).
+- **macOS smoke test / flicker recording:** rebuilt the native app and ran 30–38 s `metalfx` autoplay rides
+  (`SSX_THERMAL=govern`). EDR reported headroom 1.2 (potential 16.0), MetalFX reported temporal scaler + interpolator +
+  Metal 4 FX support, the fullscreen 2992×1878 output stayed on the native direct path (no scaler/present camera), and
+  the app exited cleanly with no render errors. A `--window 1920x1080 --render-height 900` run with
+  `SSX_UPSCALE=metalfx-fg --record-clock real --record` captured 1099 frames; real→interpolated vs interpolated→real
+  adjacent-frame MAD (160×90 gray) had matched medians 5.09 vs 4.91 and p95 15.8 vs 15.3, with no one-sided
+  high-motion spikes and only the four startup history resets (the recorder repeated ~20% of slots due capture
+  jitter, so this is supporting evidence rather than a frame-by-frame visual sign-off). `--render-height 1080` at
+  1920×1080 stayed native direct; macOS still defaults `SSX_UPSCALE=off` and fullscreen display resolution (`--window`
+  and `--render-height` remain available; decide whether to default a 1080 cap).
 - **Screenshots / world check:** float linear-P3 captures are now converted to sRGB; ride shots are no longer dark.
   The `world check` failures at 3 s were NIS frames with `BLN_DisableWorldRender` (dark cinematic, not a covered
   world); gameplay ride shots pass after the conversion. Heightfield `contact false` logs coincide with NIS/air.
 - **Remaining open points:** native 1080p rides still miss occasional vsyncs (GPU-limited; governor's 900p step
-  produces the stable 60 Hz result); frame-interpolation visual flicker diff remains open; 900→1080 recovery and its
-  cool-timer spike policy need a decision; heightfield material-center publishing cost is not separately measured (8
-  material updates every 4 m, ~5/s; tile snow is ~1.0–1.5 ms/frame smoothed) and the default snow mode is still the
-  tile system; validation memory overhead means a clean short/selective validation run is preferable; macOS
-  render-height cap decision and `metalfx-fg` smoke remain; the fast dev loop's in-app first sync exceeds the 20 s
-  launch watchdog on a fresh container, so `tvos-bundler dev` now seeds the mirror over CoreDevice once before
-  launching (the auto-seed code is implemented and the seeded skip path is verified; the fresh-container seed path
-  itself has not been re-run end to end).
+  produces the stable 60 Hz result); the automated FI flicker diff is clean but a human visual sign-off remains;
+  900→1080 recovery and its cool-timer spike policy need a decision; heightfield remains opt-in (tile snow is
+  ~1.0–1.5 ms/frame smoothed; heightfield-center publishing updates 8 terrain materials per 4 m step —
+  observed across the heightfield matrix logs, no dedicated per-update timing; decide default after visual parity);
+  global shader validation's ~2 GiB overhead means the targeted pipeline allow-list is the right check, and the
+  post-`77f145b` device re-validation is pending the Apple TV reconnecting; macOS render-height cap decision remains;
+  the fast dev loop's in-app first sync exceeds the 20 s launch watchdog on a fresh container, so `tvos-bundler dev`
+  now seeds the mirror over CoreDevice once before launching (the auto-seed code is implemented and the seeded skip
+  path is verified; the fresh-container seed path itself has not been re-run end to end).

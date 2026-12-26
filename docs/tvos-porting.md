@@ -1205,13 +1205,21 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   startup resets. Back-to-back runs drive the Apple TV into `Serious`/`Critical` thermal state; those runs are
   recorded in `perf.tsv`'s `thermal` column and are slower for every mode.
 - **Metal validation, profiles and macOS smoke:** launching with `MTL_DEBUG_LAYER=1` and `MTL_SHADER_VALIDATION=1`
-  (report to stderr) logged both validation layers enabled and produced no validation errors over 19 ride windows;
-  validation overhead raised footprint to ~1.98 GiB / 115 MiB headroom and the long run ended with signal 9 from memory
-  pressure (no ProjectAvalanche JetsamEvent; normal runs have no memory warnings or Jetsam). A steady 8 s native-1080p
-  Time Profiler trace shows no CPU bottleneck (render thread ~1.38 s/8 s, snow tiles ~0.2 s/8 s total, audio mixer
+  (report to stderr) logged both validation layers enabled and surfaced 194 reports of `Invalid Metal usage: INF or
+  NAN detected in interpolant 'world_tangent'` on `pbr_opaque_mesh_pipeline` during ~4 s of the ride. Game meshes
+  (rock boulders, helicopter, bots) carry zero xyz tangents with a non-zero sign, which bypassed Bevy's
+  `any(vertex_tangent != vec4(0))` guard and hit `normalize(0)`; `77f145b` sanitizes zero/non-finite tangents to the
+  all-zero vec4 and unit-tests it. Global validation raised footprint to ~1.98 GiB / 46–115 MiB headroom and ended in
+  signal 9 from memory pressure (no ProjectAvalanche JetsamEvent; normal runs have no memory warnings or Jetsam); use
+  `MTL_SHADER_VALIDATION_DEFAULT_STATE=none` + `MTL_SHADER_VALIDATION_ENABLE_PIPELINES=pbr_opaque_mesh_pipeline` for a
+  lower-memory re-check (device re-run pending the Apple TV reconnecting on the new subnet). A steady 8 s native-1080p
+  Time Profiler trace shows no CPU bottleneck (render thread ~1.38 s/8 s, snow tracks ~0.2 s/8 s total, audio mixer
   ~0.8 s/8 s); GPU whole-frame spikes align with the missed frames. The native macOS app rebuilt and ran `metalfx`
   autoplay rides with EDR headroom 1.2/16.0, MetalFX support, the 2992×1878 fullscreen native path (no scaler/present),
-  no render errors, and a clean exit; macOS still defaults `SSX_UPSCALE=off`.
+  no render errors, and a clean exit; a `metalfx-fg` 900p run recorded 1099 frames on the real clock and adjacent
+  real↔interpolated MAD was balanced (medians 5.09 vs 4.91, p95 15.8 vs 15.3, no one-sided spikes; only the four
+  startup resets; ~20% repeated slots from capture jitter). macOS still defaults `SSX_UPSCALE=off` and fullscreen
+  display resolution (`--window 1920x1080`, `--render-height` available).
 - **Budget matrix:** see the merged plan's §9 and `docs/tvos-flags.md`; output is capped at 1080p (the TV upscales to
   4K), with 900p only as the governor fallback.
 
