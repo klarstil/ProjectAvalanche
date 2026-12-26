@@ -110,12 +110,14 @@ pub fn level_frame(
         );
         l.next_log += 10.0;
     }
+    let world_hidden = ride.world_hidden;
     while l.shots.first().is_some_and(|(t, _)| secs >= *t) {
         let (_, path) = l.shots.remove(0);
-        if let Some(op) = game_mode::ui_cover(&ui_frame) {
+        if !world_hidden && let Some(op) = game_mode::ui_cover(&ui_frame) {
             world_check.covered_by_ui(&path, op);
         }
-        game_mode::screenshot(&mut commands, path, true);
+        // NIS frames set BLN_DisableWorldRender: the cinematic (not a covered world) is meant to be dark/hidden.
+        game_mode::screenshot(&mut commands, path, !world_hidden);
     }
     l.clock += dt;
     match l.prompts.as_mut() {
