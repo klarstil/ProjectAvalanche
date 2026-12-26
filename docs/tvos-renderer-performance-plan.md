@@ -187,33 +187,61 @@ Before changing the renderer behavior, get complete, comparable numbers.
 Runs lived in `Game-Data/demos/S5/2026-12-26-matrix` (real `--autoplay` rides, 55–60 s each, Apple TV 4K 4th gen,
 1920×1080 drawable).
 
-- **Default tvOS mode (`metalfx`, native 1080p direct, governor govern, cool device):** started without the MetalFX
-  path at 1080p (no scaler/scene capture), the new missed-vsync governor (≥3 of the last 120 raw frame intervals over
-  20 ms) shed particles and then stepped to 900p within ~2 s of the ride start; after the step it held 120 frames/2 s
-  in 17 of 18 windows (16.68 ms average, p95 ≤16.88 ms, GPU 13.6–16.3 ms, exit 0, no validation errors).
+- **Default tvOS mode (`metalfx`, governor govern, cool device, run M):** started on the native 1080p direct path and
+  stepped to 900p during the ride start (`thermal:` logs: 1080p step 0 → 900p step 1 as missed frames accumulated).
+  All 20 ride windows then recorded `render_h=900`: 18 windows at exactly 120 frames/2 s, one at 119, the first
+  transition window 105; 16.68 ms average, p95 16.75–16.88 ms, GPU 13.65–16.48 ms, exit 0, no validation errors and no
+  Jetsam event.
+- **Native 1080p direct path (governor off, today's steady run):** 24 ride windows, all `render_h=1080`; 8 at 120
+  frames/2 s, 14 at ≥119, p99 33 ms in 10 windows; GPU 14.3–18.5 ms average, p95 17.6–18.8 ms with spikes. The
+  occasional missed vsync persists without MetalFX, so the governor's 900p step is currently what produces the stable
+  60 Hz result. The earlier A–E `off`/`metalfx` 1080p runs showed the same ~117 frame/2 s pattern.
 - **A–E matrix (snow off / heightfield):**
-  - `off` and `metalfx` native 1080p at nominal: ~117 frames/2 s average (58.5 fps), 17.1 ms average, p95 19.3 ms,
-    GPU ~15.6 ms, with occasional 33 ms frames (no steady 60 Hz).
   - Forced 900p `metalfx` at nominal: 120 frames in most windows, ~15.5 ms GPU; heightfield cut snow CPU from
     ~1.4–1.9 ms/frame to 0.01–0.05 ms/frame with similar GPU and live stamping (`contact true` on ground, `contact
-    false` only in air/NIS).
+    false` only in air/NIS). The tile snow system's smoothed log was ~1.0–1.5 ms/frame in today's steady ride.
   - `metalfx-fg` is net-negative on this device: native 1080p ~80 frames/2 s (25.0 ms average frame, raw MetalFX GPU
     ~17 ms), 900p ~85 frames/2 s (23.6 ms average). It stays opt-in. Its 900p path (1600×900→1920×1080 scaler +
     interpolator) runs cleanly with alternating real/interpolated frames and only the startup resets.
   - Back-to-back runs pushed the Apple TV into `Serious`/`Critical` thermal state; every mode slowed
     (`off` 1080p ~105 frames/2 s, 900p ~96 frames/2 s), recorded in the `thermal` column.
-- **HUD / xctrace / GPU capture:** `MTL_HUD_LOG_ENABLED=1` prints the `metal-HUD:` frame-interval/GPU series on
-  device. xctrace Metal System Trace + Time Profiler traces were captured (Metal trace shows temporal scaler phases
-  ~4.7 ms/frame: pre ~0.9, mid ~2.0, post ~1.9 ms vs main opaque ~1.2 ms). `SSX_METAL_CAPTURE` works with
-  `MTL_CAPTURE_ENABLED=1`; the `.gputrace` output textures (1920×1080 RGBA16F) were decoded and are valid scene
-  images. Full encoder-level breakdown and a human visual flicker comparison remain open (the capture has one state
-  per texture, not a per-frame sequence).
+- **Native-path UI/fade regression (fixed in `99fb821`):** the HDR UI pass, fade pass and motion-vector prepass gated on
+  `UpscaleMode::is_metalfx()` alone. When the mode was selected but `MetalFxSizes.active` was false (native 1080p on
+  tvOS, desktop-size fullscreen on macOS), they skipped UI compositing/screen fades and added an unused prepass.
+  `MetalFxSizes::active()` now gates all three; the native direct run logs no isolated UI or MetalFX present camera and
+  the macOS native smoke run composites normally.
+- **Device validation (`MTL_DEBUG_LAYER=1`, `MTL_SHADER_VALIDATION=1`, report to stderr):** the device logs confirm
+  `Metal API Validation Enabled` and `Metal GPU Validation Enabled`. A short run and a longer run exercised 1 and 19
+  ride windows (45–56 frames/2 s under GPU validation overhead) with **no validation errors**. Under validation the
+  footprint reached ~1.98 GiB with ~115 MiB headroom and the 58 s run ended with signal 9 from memory pressure; no
+  ProjectAvalanche JetsamEvent was written, and the normal runs show no memory warnings and no Jetsam.
+- **Time Profiler / Metal trace / HUD / GPU capture:** the first Time Profiler capture covered level load/NIS (dominated
+  by audio decode and rider/bot loading). A new 8 s steady-ride Time Profiler capture (native 1080p, governor off) shows
+  no CPU bottleneck: render thread ≈1.38 s/8 s, four compute pools mostly parked with snow tracks ≈0.2 s/8 s total,
+  audio mixer ≈0.80 s/8 s, main thread mostly parked; whole-frame GPU p95 was 17.6–18.8 ms with spikes matching the
+  missed frames, so native 1080p is GPU-limited. The Metal System Trace (900p metalfx) shows temporal scaler phases
+  ~4.7 ms/frame (pre ~0.9, mid ~2.0, post ~1.9 ms) vs main opaque ~1.2 ms. `MTL_HUD_LOG_ENABLED=1` prints the
+  `metal-HUD:` frame-interval/GPU series. `SSX_METAL_CAPTURE` works with `MTL_CAPTURE_ENABLED=1`; the `.gputrace`
+  output textures (1920×1080 RGBA16F) were decoded and are valid scene images. Full encoder-level breakdown and a
+  human visual flicker comparison remain open (the capture has one state per texture, not a per-frame sequence).
+- **Thermal recovery:** the 900p ride stayed at 900p despite 120-frame windows because recovery requires 3 s of cool
+  seconds with every frame's GPU below 18 ms; the 900p run's GPU p95 was 17.6–18.8 ms with occasional spikes over 18 ms,
+  which reset the cool timer. Holding 900p avoids oscillation; 900→1080 recovery remains unobserved on device (covered
+  by unit tests; `SSX_THERMAL_FORCE=900` ignores recovery by design).
+- **macOS smoke test:** rebuilt the native app and ran 30–35 s `metalfx` autoplay rides (`SSX_THERMAL=govern`). EDR
+  reported headroom 1.2 (potential 16.0), MetalFX reported temporal scaler + interpolator + Metal 4 FX support, the
+  fullscreen 2992×1878 output stayed on the native direct path (no scaler/present camera), and the app exited cleanly
+  with no render errors. macOS still defaults `SSX_UPSCALE` to `off`; decide whether to cap macOS fullscreen with
+  `--render-height 1080` (it currently renders the display's own resolution).
 - **Screenshots / world check:** float linear-P3 captures are now converted to sRGB; ride shots are no longer dark.
   The `world check` failures at 3 s were NIS frames with `BLN_DisableWorldRender` (dark cinematic, not a covered
   world); gameplay ride shots pass after the conversion. Heightfield `contact false` logs coincide with NIS/air.
-- **Remaining open points:** native 1080p rides still miss occasional vsyncs (the governor's 900p step produces the
-  stable 60 Hz result); frame-interpolation visual flicker diff and shader validation are not yet run; heightfield
-  material-center publishing cost is not separately measured (it is 8 material updates every 4 m, ~5/s);
-  time-profiler trace analysis is pending; the fast dev loop's in-app first sync exceeds the 20 s launch watchdog on a
-  fresh container, so `tvos-bundler dev` now seeds the mirror over CoreDevice once before launching (subsequent runs
-  keep the fast incremental sync).
+- **Remaining open points:** native 1080p rides still miss occasional vsyncs (GPU-limited; governor's 900p step
+  produces the stable 60 Hz result); frame-interpolation visual flicker diff remains open; 900→1080 recovery and its
+  cool-timer spike policy need a decision; heightfield material-center publishing cost is not separately measured (8
+  material updates every 4 m, ~5/s; tile snow is ~1.0–1.5 ms/frame smoothed) and the default snow mode is still the
+  tile system; validation memory overhead means a clean short/selective validation run is preferable; macOS
+  render-height cap decision and `metalfx-fg` smoke remain; the fast dev loop's in-app first sync exceeds the 20 s
+  launch watchdog on a fresh container, so `tvos-bundler dev` now seeds the mirror over CoreDevice once before
+  launching (the auto-seed code is implemented and the seeded skip path is verified; the fresh-container seed path
+  itself has not been re-run end to end).

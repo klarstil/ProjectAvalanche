@@ -1173,7 +1173,10 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   restore in reverse after 3 s cool (frame < 16.8 ms, GPU < 18 ms). `perf.tsv` carries `thermal` and `render_h`
   (the actual rendered height, published by the display path as `ActiveRenderHeight`); the detailed overlay adds a
   `thermal <state> · <height>p` line. MetalFX encode skips a job whose scaler/interpolator size key no longer matches
-  the target, so a resolution transition cannot feed mismatched textures.
+  the target, so a resolution transition cannot feed mismatched textures. On the device the 900p ride's GPU p95 was
+  17.6–18.8 ms with occasional frames over 18 ms, resetting the 3 s cool timer, so recovery to 1080p was not observed
+  during the ride (the fallback holds 900p without oscillating; recovery is unit-tested and `SSX_THERMAL_FORCE=900`
+  deliberately ignores recovery).
 - **900p fallback retarget:** when the governor steps to 900p, the level camera switches to the 1600×900 `RenderScale`
   image and `MetalFxGpu.scene` resizes to match, while the isolated `MetalFxUiCamera` stays on the 1080p window target
   so the UI is not rendered at 900p. `render_scale::follow` marks each retargeted camera's `Projection` changed in
@@ -1181,6 +1184,10 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   the old 1080p target size for one frame while its main texture was shared with the level camera's 900p target,
   and the Core2d pass paired a 1600×900 color attachment with a 1920×1080 depth attachment (wgpu validation error on
   the transition).
+- **Native-path gating:** MetalFX can be selected (`SSX_UPSCALE=metalfx`) while the scene renders at the native output
+  size, where `MetalFxSizes.active` is false and no scaler/present camera runs. The HDR UI pass, screen-fade pass and
+  `MotionVectorPrepass` now gate on `MetalFxSizes::active(mode, sizes)` instead of `UpscaleMode::is_metalfx()`, so the
+  native tvOS 1080p and macOS desktop-fullscreen paths composite UI and fades normally and skip the unused prepass.
 - **Screenshots, EDR and world check:** the window texture is linear Display P3 scaled by `paper_white`; the screenshot
   observer now converts `Rgba16Float` captures back through the inverse Display P3 matrix, divides by `paper_white` and
   applies the sRGB transfer function before building the 8-bit PNG (previously the raw linear values were written and
@@ -1188,14 +1195,23 @@ but `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` give a whole-frame GPU time.
   `BLN_DisableWorldRender` are not world-checked (a dark cinematic is expected); the gameplay shots pass the check.
   The heightfield's periodic `contact false` log appears only during the NIS and in air; it stamps normally (`contact
   true`) as soon as the rider lands.
-- **Device validation (2026-12-24..26):** the A–E matrix ran with `--autoplay` (real riding). At native 1080p the off /
-  `metalfx` direct path averages ~117 frames/2 s with occasional 33 ms frames; the default tvOS `metalfx` run stepped
-  to 900p after the missed-vsync governor and held 120 frames/2 s in 17 of 18 ride windows at nominal thermal (16.68
-  ms avg, p95 ≤16.88 ms, GPU 13.6–16.3 ms, no validation errors). `metalfx-fg` is net-negative on this device at both
+- **Device validation (2026-12-24..26):** the A–E matrix ran with `--autoplay` (real riding). At native 1080p with the
+  governor off, a steady ride stayed at `render_h=1080` for 24 windows (8 at 120 frames/2 s, 14 at ≥119, p99 33 ms in
+  10 windows; GPU p95 17.6–18.8 ms), so the occasional missed vsync is GPU-limited. The default tvOS `metalfx` run
+  stepped to 900p before the steady windows (20 ride windows: 18 at 120, one at 119, first transition window 105;
+  16.68 ms avg, p95 ≤16.88 ms, GPU 13.65–16.48 ms, exit 0). `metalfx-fg` is net-negative on this device at both
   1080p and 900p (25/23.6 ms average frame; raw MetalFX GPU ~17 ms under load), staying opt-in; its 900p path
   (1600×900→1920×1080 scaler + interpolator) runs cleanly with alternating real/interpolated frames and only the
   startup resets. Back-to-back runs drive the Apple TV into `Serious`/`Critical` thermal state; those runs are
   recorded in `perf.tsv`'s `thermal` column and are slower for every mode.
+- **Metal validation, profiles and macOS smoke:** launching with `MTL_DEBUG_LAYER=1` and `MTL_SHADER_VALIDATION=1`
+  (report to stderr) logged both validation layers enabled and produced no validation errors over 19 ride windows;
+  validation overhead raised footprint to ~1.98 GiB / 115 MiB headroom and the long run ended with signal 9 from memory
+  pressure (no ProjectAvalanche JetsamEvent; normal runs have no memory warnings or Jetsam). A steady 8 s native-1080p
+  Time Profiler trace shows no CPU bottleneck (render thread ~1.38 s/8 s, snow tiles ~0.2 s/8 s total, audio mixer
+  ~0.8 s/8 s); GPU whole-frame spikes align with the missed frames. The native macOS app rebuilt and ran `metalfx`
+  autoplay rides with EDR headroom 1.2/16.0, MetalFX support, the 2992×1878 fullscreen native path (no scaler/present),
+  no render errors, and a clean exit; macOS still defaults `SSX_UPSCALE=off`.
 - **Budget matrix:** see the merged plan's §9 and `docs/tvos-flags.md`; output is capped at 1080p (the TV upscales to
   4K), with 900p only as the governor fallback.
 

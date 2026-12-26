@@ -289,14 +289,19 @@ carried no GPU times because Metal reported no timestamp queries inside encoders
 `MTLCommandBuffer` completion handler (`GPUStartTime`/`GPUEndTime`) fills `perf.tsv`'s `gpu_frame`/`gpu_p95` and the
 overlay's `Detailed` GPU line with whole-frame completion times (the per-pass columns stay 0). Device validation runs
 on 2026-12-24/26 confirmed the 1920×1080 window and drawable, the default tvOS `metalfx` mode renders native 1080p
-directly (no scaler) and its missed-vsync governor steps to 900p, where a cooled 60 s ride held 120 frames/2 s in 17
-of 18 windows (16.68 ms average, p95 ≤16.88 ms, GPU 13.6–16.3 ms, no validation errors). The A–E matrix (snow off/on)
-shows `metalfx-fg` is net-negative at 1080p and 900p on this device (25/23.6 ms average frame, raw MetalFX GPU ~17 ms
-under load) so it stays opt-in; 900p `metalfx-fg` alternation/reset cadence and its 1600×900→1920×1080 path were
-verified. HUD logging (`MTL_HUD_LOG_ENABLED=1`) works, and xctrace Metal System Trace measured the temporal scaler
-phases at ~4.7 ms/frame (pre 0.9 / mid 2.0 / post 1.7 ms) versus the main opaque pass ~1.2 ms. The full matrix tables
-and traces are in `Game-Data/demos/S5/2026-12-26-matrix`; `SSX_FRAMEGEN_TSV`, `SSX_METAL_CAPTURE` (with
-`MTL_CAPTURE_ENABLED=1`), `SSX_METAL_HUD` and `SSX_THERMAL_FORCE=900` provide the profiling instrumentation.
+directly (no scaler) and its missed-vsync governor steps to 900p, where the default ride held 18 of 20 windows at 120
+frames/2 s (one at 119, first transition 105; 16.68 ms average, p95 ≤16.88 ms, GPU 13.65–16.48 ms). Native 1080p with
+the governor off stayed at 1080p with 8 of 24 windows at 120 and p99 33 ms in 10 (GPU p95 17.6–18.8 ms); a steady Time
+Profiler trace found no CPU bottleneck, and Metal API + GPU validation produced no errors across 19 ride windows
+(validation's own footprint reached ~1.98 GiB; normal runs have no memory warnings or Jetsam). The A–E matrix (snow
+off/on) shows `metalfx-fg` is net-negative at 1080p and 900p on this device (25/23.6 ms average frame, raw MetalFX GPU
+~17 ms under load) so it stays opt-in; 900p `metalfx-fg` alternation/reset cadence and its 1600×900→1920×1080 path
+were verified. HUD logging (`MTL_HUD_LOG_ENABLED=1`) works, and xctrace Metal System Trace measured the temporal
+scaler phases at ~4.7 ms/frame (pre 0.9 / mid 2.0 / post 1.7 ms) versus the main opaque pass ~1.2 ms. The native
+macOS app also rebuilt and ran clean `metalfx` autoplay rides (EDR headroom 1.2/16.0, MetalFX support, native
+2992×1878 fullscreen, no render errors). The full matrix tables and traces are in
+`Game-Data/demos/S5/2026-12-26-matrix`; `SSX_FRAMEGEN_TSV`, `SSX_METAL_CAPTURE` (with `MTL_CAPTURE_ENABLED=1`),
+`SSX_METAL_HUD` and `SSX_THERMAL_FORCE=900` provide the profiling instrumentation.
 
 ## SSX 2012 DLC, title update and level 15
 
