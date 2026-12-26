@@ -313,6 +313,14 @@ fn export_options(team: &str) -> String {
     )
 }
 
+/// The fast dev loop's one-time mirror seed: a fresh container's in-app sync of ~18,569 files exceeds tvOS's 20 s
+/// launch watchdog (`0x8BADF00D`), so copy the staged tree and its manifest state over CoreDevice once, then let the
+/// app's own sync handle later incremental changes.
+pub struct DevSeed {
+    pub game_data: PathBuf,
+    pub url: String,
+}
+
 /// `install`: the save is backed up, the IPA (or signed `.app` of a dev build) installed, and optionally launched.
 pub struct Install {
     pub device: String,
@@ -323,6 +331,8 @@ pub struct Install {
     pub backup: Option<PathBuf>,
     /// Launch after installing (the `dev` command leaves this off when its console step launches instead).
     pub launch: bool,
+    /// Seed the dev-data mirror when this app container has none yet (`dev`).
+    pub dev_seed: Option<DevSeed>,
 }
 
 impl Install {
@@ -345,6 +355,9 @@ impl Install {
             os(device.udid.clone()),
             self.ipa.as_os_str().to_os_string(),
         ])?;
+        if let Some(seed) = &self.dev_seed {
+            seed_dev_mirror(&device, &self.bundle_id, seed)?;
+        }
         if self.launch {
             println!("launching {}", self.bundle_id);
             devicectl(&[
@@ -358,6 +371,86 @@ impl Install {
         }
         Ok(())
     }
+}
+
+/// Seeds `Library/Caches/ProjectAvalanche/DevData` when the app container has no `.sync.tsv` yet. Once seeded the
+/// app's sync sees the state file and only fetches changed files itself.
+fn seed_dev_mirror(device: &Device, bundle_id: &str, seed: &DevSeed) -> Result<()> {
+    let game_data = &seed.game_data;
+    if !game_data.is_dir() {
+        bail!("the staged GameData is missing at {}: run `tvos-bundler stage` first", game_data.display());
+    }
+    let tmp = std::env::temp_dir().join(format!("avalanche-devdata-{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let copied = devicectl_capture(&[
+        os("device"),
+        os("copy"),
+        os("from"),
+        os("--device"),
+        os(device.udid.clone()),
+        os("--domain-type"),
+        os("appDataContainer"),
+        os("--domain-identifier"),
+        os(bundle_id),
+        os("--source"),
+        os("Library/Caches/ProjectAvalanche/DevData/.sync.tsv"),
+        os("--destination"),
+        tmp.as_os_str().to_os_string(),
+    ]);
+    let seeded = copied.is_ok() && tmp.metadata().is_ok_and(|m| m.len() > 0);
+    let _ = fs::remove_file(&tmp);
+    if seeded {
+        return Ok(());
+    }
+    let manifest = tool::capture(
+        "curl",
+        &[os("-fsS"), os(format!("{}/manifest", seed.url.trim_end_matches('/')))],
+        None,
+    )
+    .context("fetching the dev-data manifest (is `tvos-bundler dev-data` running?)")?
+    .stdout;
+    println!(
+        "dev seed: the app container has no dev-data mirror; seeding {} via CoreDevice (the in-app first sync of \
+         ~18,569 files exceeds tvOS's 20 s launch watchdog)",
+        game_data.display()
+    );
+    devicectl(&[
+        os("device"),
+        os("copy"),
+        os("to"),
+        os("--device"),
+        os(device.udid.clone()),
+        os("--domain-type"),
+        os("appDataContainer"),
+        os("--domain-identifier"),
+        os(bundle_id),
+        os("--remove-existing-content"),
+        os("true"),
+        os("--source"),
+        game_data.as_os_str().to_os_string(),
+        os("--destination"),
+        os("Library/Caches/ProjectAvalanche/DevData"),
+    ])?;
+    fs::write(&tmp, manifest).with_context(|| format!("writing {}", tmp.display()))?;
+    let result = devicectl(&[
+        os("device"),
+        os("copy"),
+        os("to"),
+        os("--device"),
+        os(device.udid.clone()),
+        os("--domain-type"),
+        os("appDataContainer"),
+        os("--domain-identifier"),
+        os(bundle_id),
+        os("--source"),
+        tmp.as_os_str().to_os_string(),
+        os("--destination"),
+        os("Library/Caches/ProjectAvalanche/DevData/.sync.tsv"),
+    ]);
+    let _ = fs::remove_file(&tmp);
+    result.context("copying the dev-data manifest state")?;
+    println!("dev seed: mirror seeded; the next launcher run syncs only changed files");
+    Ok(())
 }
 
 /// Copies the game's save folder out of the app's container (a first install has none: a note, not a failure).

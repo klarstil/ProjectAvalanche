@@ -402,6 +402,7 @@ impl Bundle {
                     bundle_id: o.resolved_bundle_id(),
                     backup: Some(o.game_data.join("save-backups").join(util::timestamp())),
                     launch: true,
+                    dev_seed: None,
                 }));
                 steps
             }
@@ -519,7 +520,7 @@ impl Bundle {
                     extended_va: !o.no_extended_va,
                     game_center: !o.no_game_center,
                     icloud: !o.no_icloud,
-                    dev_data: Some(url),
+                    dev_data: Some(url.clone()),
                 }));
                 let console = o.seconds.is_some();
                 steps.push(Step::Install(device::Install {
@@ -528,6 +529,7 @@ impl Bundle {
                     bundle_id: o.resolved_bundle_id(),
                     backup: Some(o.game_data.join("save-backups").join(util::timestamp())),
                     launch: !console,
+                    dev_seed: Some(device::DevSeed { game_data: o.stage.join("GameData"), url }),
                 }));
                 if let Some(seconds) = o.seconds {
                     steps.push(Step::Logs(device::Logs {
@@ -740,6 +742,10 @@ mod tests {
             Step::Install(i) => {
                 assert!(i.ipa.ends_with("ProjectAvalanche.app"), "{}", i.ipa.display());
                 assert!(!i.launch, "the console step launches instead");
+                assert_eq!(
+                    i.dev_seed.as_ref().map(|s| (s.game_data.as_path(), s.url.as_str())),
+                    Some((Path::new("/tmp/stage/GameData"), "http://mac.local:8000"))
+                );
             }
             other => panic!("expected install, got {}", other.name()),
         }
@@ -764,7 +770,10 @@ mod tests {
             other => panic!("expected xcode, got {}", other.name()),
         }
         match &plan.steps[1] {
-            Step::Install(i) => assert!(i.launch),
+            Step::Install(i) => {
+                assert!(i.launch);
+                assert!(i.dev_seed.is_some(), "a fresh dev container seeds its mirror");
+            }
             other => panic!("expected install, got {}", other.name()),
         }
     }
