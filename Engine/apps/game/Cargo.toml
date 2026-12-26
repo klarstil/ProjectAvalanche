@@ -8,7 +8,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [lib]
-# The tvOS app shell links this as a static library (`Engine/platform/tvos`); the desktop binaries link the rlib.
+# The tvOS and macOS app shells link this as a static library (`Engine/platform/{tvos,macos}`); the desktop binaries
+# link the rlib.
 crate-type = ["rlib", "staticlib"]
 
 [build-dependencies]
@@ -39,9 +40,10 @@ ssx-content.workspace = true
 [lints]
 workspace = true
 
-# Project Avalanche tvOS patch S4: the app shell's Caches folder, the bundle's resource path, the local save mirror
-# (`NSUserDefaults`), iCloud key-value sync (`NSUbiquitousKeyValueStore`) and its change notification observer.
-[target.'cfg(target_os = "tvos")'.dependencies]
+# Project Avalanche tvOS/macOS patches S4: the app shells' bundle resources, application folders, the local save
+# mirror (`NSUserDefaults`, tvOS), iCloud key-value sync (`NSUbiquitousKeyValueStore`) and its change notification
+# observer (shared by `tvos.rs` and `macos.rs` via `cloud_sync.rs`).
+[target.'cfg(any(target_os = "macos", target_os = "tvos"))'.dependencies]
 block2 = "0.6.2"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
