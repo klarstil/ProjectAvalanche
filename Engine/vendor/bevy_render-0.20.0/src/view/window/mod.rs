@@ -25,7 +25,7 @@ use screenshot::ScreenshotPlugin;
 
 pub struct WindowRenderPlugin;
 
-/// Project Avalanche patch T57: whether the tvOS surface opts into the HDR/EDR path (`Rgba16Float` swapchain with
+/// Project Avalanche patch T57/T61: whether the Apple surface opts into the HDR/EDR path (`Rgba16Float` swapchain with
 /// `ExtendedDisplayP3`, falling back to `ExtendedSrgbLinear`). Defaults on; `SSX_EDR=0` forces the SDR/8-bit path.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfacePreference {
@@ -396,7 +396,7 @@ pub fn create_surfaces(
     render_instance: Res<RenderInstance>,
     render_adapter: Res<RenderAdapter>,
     render_device: Res<RenderDevice>,
-    // Project Avalanche patch T57: HDR/EDR surface selection (tvOS).
+    // Project Avalanche patch T57/T61: HDR/EDR surface selection (tvOS, macOS).
     surface_preference: Res<SurfacePreference>,
 ) {
     for (entity, mut window, handle, mut maybe_surface_data) in &mut windows {
@@ -415,9 +415,10 @@ pub fn create_surfaces(
             };
             let caps = surface.get_capabilities(&render_adapter);
             let present_mode = present_mode(&window, &caps);
-            // Project Avalanche patch T57: on tvOS with EDR enabled, prefer the `Rgba16Float` surface and an
-            // extended-linear Display P3 color space (falling back to extended-linear sRGB); otherwise prefer sRGB.
-            let hdr = cfg!(target_os = "tvos") && surface_preference.hdr;
+            // Project Avalanche patch T57/T61: on tvOS or macOS with EDR enabled, prefer the `Rgba16Float` surface
+            // and an extended-linear color space (Display P3, falling back to extended-linear sRGB); otherwise
+            // prefer sRGB.
+            let hdr = cfg!(any(target_os = "macos", target_os = "tvos")) && surface_preference.hdr;
             let hdr_format = hdr
                 .then(|| caps.formats.iter().copied().find(|f| *f == TextureFormat::Rgba16Float))
                 .flatten();
@@ -449,7 +450,7 @@ pub fn create_surfaces(
                 }
                 None => wgpu::SurfaceColorSpace::Auto,
             };
-            if cfg!(target_os = "tvos") {
+            if cfg!(any(target_os = "macos", target_os = "tvos")) {
                 info!("surface: format {format:?}, color space {color_space:?}, present mode {present_mode:?}");
             }
 

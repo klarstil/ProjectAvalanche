@@ -15,7 +15,7 @@ use bevy::render::camera::TemporalJitter;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::ShaderType;
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 use bevy::render::renderer::RenderDevice;
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::time::{Real, Virtual};
@@ -516,7 +516,7 @@ impl FrameGenSupportState {
     }
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn probe_support(device: Res<RenderDevice>, state: Res<FrameGenSupportState>) {
     // SAFETY: `as_hal` is Metal on tvOS; `raw_device_ptr` is the live MTLDevice object pointer.
     let support = unsafe {
@@ -540,12 +540,12 @@ fn probe_support(device: Res<RenderDevice>, state: Res<FrameGenSupportState>) {
     );
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn probe_support(state: Res<FrameGenSupportState>) {
     let _ = state.support.set(FrameGenSupport::default());
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 pub(crate) mod ffi {
     use core::ffi::c_void;
 

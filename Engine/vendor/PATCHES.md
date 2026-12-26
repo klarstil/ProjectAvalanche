@@ -4,7 +4,7 @@ Each directory here is a crate exactly as published on crates.io (the `.crate` c
 `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json`) plus the patches listed below, and nothing else. The
 workspace uses them through `[patch.crates-io]` in `Engine/Cargo.toml`; they are not workspace members (`exclude`), so
 our formatting, lints and tests do not run on them. Every patched place carries a comment that starts with
-`Project Avalanche patch` and names its patch (T1…T60 below; T37 and T58 are intentionally unused — the numbering
+`Project Avalanche patch` and names its patch (T1…T61 below; T37 and T58 are intentionally unused — the numbering
 skips them; T39 restores an upstream file unchanged and carries no patch comment).
 
 **Licenses.** lightyear and bevy_replicon are MIT OR Apache-2.0. lightyear's published crates carry no license file;
@@ -51,7 +51,7 @@ again (or drops it if the release has an equivalent fix); the line numbers below
 | `gilrs` 0.11.2 | T19, T20, T22, T23, T24, T47 (tests), T48 |
 | `gilrs-core` 0.6.8 | T21, T35, T36, T45, T47, T48 (the Wine check), T49 |
 | `winit` 0.30.13 | T25, T26, T41, T43, T45, T59 |
-| `bevy_render` 0.20.0 | T27, T57 |
+| `bevy_render` 0.20.0 | T27, T57, T61 |
 | `bevy_core_pipeline` 0.20.0 | T28 |
 | `bevy_asset` 0.20.0 | T29 |
 | `bevy_log` 0.20.0 | T30 |
@@ -749,6 +749,16 @@ upstream's comparator +8.960), `the_frames_newest_packet_is_kept`, `without_a_la
 behaviour against a running server and two game clients under load, before and after: `Docs/architecture/
 net-protocol.md` §27.6 ("The estimate after a client's stall") and `Docs/research/log.md` (2026-12-18, round netkick1).
 
+
+## T61 — macOS HDR surface selection (`bevy_render`, vendored for it)
+
+**Why.** T57's `Rgba16Float`/extended-linear surface selection was gated to tvOS only. The native macOS app uses the
+same EDR output path (`Engine/platform/macos/src/edr.m` supplies the screen headroom to `ssx_bevy::edr`), so
+`bevy_render` must prefer the 16-bit extended-range surface on macOS too when EDR is enabled.
+
+**What.** `src/view/window/mod.rs`: the T57 surface-preference gate and its format/color-space log now cover
+`any(target_os = "macos", target_os = "tvos")`. `SurfacePreference` and the `Rgba16Float` selection logic are
+unchanged; desktop non-Apple platforms behave as before.
 
 ## Tests of the patched crates
 

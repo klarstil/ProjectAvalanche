@@ -38,11 +38,11 @@ use crate::render::swap_chain::NextFrameImages;
 use crate::ui::fade::ScreenFade;
 
 const SHADER: &str = "embedded://ssx_bevy/render/post/metalfx_present.wgsl";
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 const RGBA16FLOAT: i32 = 115;
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 const DEPTH32FLOAT: i32 = 252;
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 const RG16FLOAT: i32 = 65;
 
 fn trace_enabled() -> bool {
@@ -434,30 +434,30 @@ fn clear_pending(mode: Option<Res<UpscaleMode>>, pending: Res<MetalFxPendingJob>
     }
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn raw_texture(texture: &Texture) -> *mut c_void {
     // SAFETY: Metal is the active backend on tvOS; the raw pointer is live while `texture` is borrowed and the
     // caller keeps the texture alive through the submission.
     unsafe { texture.as_hal::<wgpu::hal::api::Metal>().map_or(core::ptr::null_mut(), |t| t.raw_texture_ptr()) }
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn raw_texture(_texture: &Texture) -> *mut c_void {
     core::ptr::null_mut()
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn raw_queue(queue: &RenderQueue) -> *mut c_void {
     // SAFETY: Metal is the active backend on tvOS; the raw queue is live for the resource's life.
     unsafe { queue.as_hal::<wgpu::hal::api::Metal>().map_or(core::ptr::null_mut(), |q| q.raw_command_queue_ptr()) }
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn raw_queue(_queue: &RenderQueue) -> *mut c_void {
     core::ptr::null_mut()
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn scaler_create(device: *mut c_void, input: UVec2, output: UVec2) -> usize {
     // SAFETY: `device` is the live MTLDevice; the bridge checks availability and returns NULL on failure.
     unsafe {
@@ -474,21 +474,21 @@ fn scaler_create(device: *mut c_void, input: UVec2, output: UVec2) -> usize {
     }
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn scaler_create(_device: *mut c_void, _input: UVec2, _output: UVec2) -> usize {
     0
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn scaler_destroy(scaler: usize) {
     // SAFETY: the pointer came from the bridge and is destroyed once.
     unsafe { crate::render::framegen::ffi::avalanche_framegen_temporal_scaler_destroy(scaler as *mut c_void) }
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn scaler_destroy(_scaler: usize) {}
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn scaler_usage(scaler: usize) -> (u64, u64, u64, u64) {
     let (mut color, mut depth, mut motion, mut output) = (0u64, 0u64, 0u64, 0u64);
     // SAFETY: the scaler pointer is live; the out pointers are valid stack references.
@@ -504,12 +504,12 @@ fn scaler_usage(scaler: usize) -> (u64, u64, u64, u64) {
     (color, depth, motion, output)
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn scaler_usage(_scaler: usize) -> (u64, u64, u64, u64) {
     (0, 0, 0, 0)
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn scaler_gpu_stats() -> (u64, u64, u64) {
     let (mut count, mut sum_ns, mut max_ns) = (0u64, 0u64, 0u64);
     // SAFETY: the out pointers are valid stack references; the bridge drains its lock-free scaler GPU gauge.
@@ -523,12 +523,12 @@ fn scaler_gpu_stats() -> (u64, u64, u64) {
     (count, sum_ns, max_ns)
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn scaler_gpu_stats() -> (u64, u64, u64) {
     (0, 0, 0)
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn interp_create(device: *mut c_void, input: UVec2, output: UVec2) -> usize {
     // SAFETY: `device` is a live Metal object; the bridge checks availability and returns NULL on failure.
     unsafe {
@@ -548,21 +548,21 @@ fn interp_create(device: *mut c_void, input: UVec2, output: UVec2) -> usize {
     }
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn interp_create(_device: *mut c_void, _input: UVec2, _output: UVec2) -> usize {
     0
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn interp_destroy(interp: usize) {
     // SAFETY: the pointer came from the bridge and is destroyed once.
     unsafe { crate::render::framegen::ffi::avalanche_framegen_interpolator_destroy(interp as *mut c_void) }
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn interp_destroy(_interp: usize) {}
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 #[allow(clippy::too_many_arguments)]
 fn frame_submit(
     queue: *mut c_void,
@@ -610,7 +610,7 @@ fn frame_submit(
     }
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 #[allow(clippy::too_many_arguments)]
 fn frame_submit(
     _queue: *mut c_void,
@@ -631,7 +631,7 @@ fn frame_submit(
 ) {
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn frame_gpu_stats() -> (u64, u64, u64) {
     let (mut count, mut sum_ns, mut max_ns) = (0u64, 0u64, 0u64);
     // SAFETY: the out pointers are valid stack references; the bridge drains its lock-free raw-frame GPU gauge.
@@ -641,12 +641,12 @@ fn frame_gpu_stats() -> (u64, u64, u64) {
     (count, sum_ns, max_ns)
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn frame_gpu_stats() -> (u64, u64, u64) {
     (0, 0, 0)
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 fn stage_gpu_stats() -> [(u64, u64, u64); 3] {
     let (mut counts, mut sums, mut maxes) = ([0u64; 3], [0u64; 3], [0u64; 3]);
     // SAFETY: the out pointers are valid stack references; the bridge drains its per-stage GPU gauges.
@@ -660,12 +660,12 @@ fn stage_gpu_stats() -> [(u64, u64, u64); 3] {
     [(counts[0], sums[0], maxes[0]), (counts[1], sums[1], maxes[1]), (counts[2], sums[2], maxes[2])]
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 fn stage_gpu_stats() -> [(u64, u64, u64); 3] {
     [(0, 0, 0); 3]
 }
 
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "macos", target_os = "tvos"))]
 #[allow(clippy::too_many_arguments)]
 fn scaler_submit(
     queue: *mut c_void,
@@ -696,7 +696,7 @@ fn scaler_submit(
     }
 }
 
-#[cfg(not(target_os = "tvos"))]
+#[cfg(not(any(target_os = "macos", target_os = "tvos")))]
 #[allow(clippy::too_many_arguments)]
 fn scaler_submit(
     _queue: *mut c_void,
@@ -787,11 +787,11 @@ fn prepare(
     let upscale = sizes.scene != sizes.output;
     let device_ptr: *mut c_void = {
         // SAFETY: Metal is the active backend on tvOS.
-        #[cfg(target_os = "tvos")]
+        #[cfg(any(target_os = "macos", target_os = "tvos"))]
         unsafe {
             device.wgpu_device().as_hal::<wgpu::hal::api::Metal>().map_or(core::ptr::null_mut(), |d| d.raw_device_ptr())
         }
-        #[cfg(not(target_os = "tvos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "tvos")))]
         core::ptr::null_mut()
     };
     if device_ptr.is_null() {

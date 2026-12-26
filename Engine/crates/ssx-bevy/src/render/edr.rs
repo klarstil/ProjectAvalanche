@@ -1,4 +1,4 @@
-//! Project Avalanche tvOS EDR/HDR support: the display-mapper configuration, the host-bridge state and the shader
+//! Project Avalanche Apple EDR/HDR support: the display-mapper configuration, the host-bridge state and the shader
 //! uniform of `render/post/edr.wesl`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,12 +14,12 @@ fn env_off(key: &str) -> bool {
     std::env::var(key).is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false"))
 }
 
-/// Whether the tvOS HDR/EDR output path is enabled: tvOS only, unless `SSX_EDR=0`.
+/// Whether the EDR/HDR output path is enabled: Apple platforms (tvOS unless `SSX_EDR=0`; macOS unless `SSX_EDR=0`).
 pub fn enabled() -> bool {
-    cfg!(target_os = "tvos") && !env_off("SSX_EDR")
+    cfg!(any(target_os = "macos", target_os = "tvos")) && !env_off("SSX_EDR")
 }
 
-/// Whether the isolated linear-premultiplied `Rgba16Float` UI texture is used on HDR/tvOS views (`SSX_HDR_UI=0`
+/// Whether the isolated linear-premultiplied `Rgba16Float` UI texture is used on HDR/EDR views (`SSX_HDR_UI=0`
 /// keeps the legacy `Rgba8Unorm` UI path).
 pub fn hdr_ui_enabled() -> bool {
     enabled() && !env_off("SSX_HDR_UI")
@@ -41,7 +41,8 @@ pub fn code_to_linear_p3(rgb: [f32; 3]) -> [f32; 3] {
     [0.82246197 * r + 0.03319410 * g + 0.01708263 * b, 0.17753803 * r + 0.96680590 * g + 0.07239744 * b, 0.91051993 * b]
 }
 
-/// Project Avalanche patch T56 bridge: set the EDR headroom from the TV's `UIScreen.currentEDRHeadroom`.
+/// Project Avalanche patch T56/T61 bridge: set the EDR headroom from the host shell's display headroom poller
+/// (`UIScreen.currentEDRHeadroom` on tvOS, `NSScreen` on macOS).
 pub fn set_edr_headroom(headroom: f32) {
     if headroom.is_finite() && headroom > 0.0 {
         let milli = (headroom * 1000.0).round().clamp(1.0, 100_000.0);
